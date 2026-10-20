@@ -89,6 +89,9 @@ const WM_RBUTTONUP: usize = 0x0205;
 const WM_MBUTTONDOWN: usize = 0x0207;
 const WM_MOUSEWHEEL: usize = 0x020A;
 const WH_MOUSE_LL: i32 = 14;
+/// Timer that wakes the hook thread so it can re-check whether the hook
+/// should be installed.
+const TIMER_ID: usize = 1;
 
 #[link(name = "user32")]
 extern "system" {
@@ -128,6 +131,9 @@ extern "system" {
     fn EnumWindows(lpEnumFunc: unsafe extern "system" fn(HWND, LPARAM) -> BOOL, lParam: LPARAM) -> BOOL;
     fn SetCursor(hCursor: *mut c_void) -> *mut c_void;
     fn LoadCursorW(hInstance: *mut c_void, lpCursorName: usize) -> *mut c_void;
+    fn PeekMessageW(lpMsg: *mut MSG, hWnd: HWND, min: u32, max: u32, remove: u32) -> BOOL;
+    fn SetTimer(hWnd: HWND, id: usize, elapsed: u32, callback: *mut c_void) -> usize;
+    fn KillTimer(hWnd: HWND, id: usize) -> BOOL;
 }
 
 #[link(name = "kernel32")]
@@ -701,7 +707,11 @@ pub fn toggle_roll_up(root: HWND) {
     }
     unsafe {
         let id = root as usize;
-        let mut rolled_map = ROLLED_WINDOWS.lock().unwrap();
+        // Never `unwrap()` a mutex here: this runs inside the low-level mouse
+        // hook, and a panic in an `extern "system"` callback aborts the
+        // process — which would leave the user without a mouse. A poisoned
+        // lock still holds the data we need, so recover from it instead.
+        let mut rolled_map = ROLLED_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
         let map = rolled_map.get_or_insert_with(HashMap::new);
 
         if let Some(orig_h) = map.remove(&id) {
@@ -747,7 +757,9 @@ pub fn cycle_transparency(root: HWND, step_percent: u8) {
         return;
     }
     let id = root as usize;
-    let mut op_map = WINDOW_OPACITY.lock().unwrap();
+    // Never `unwrap()` a mutex here: this can run inside the low-level mouse
+    // hook, and a panic in an `extern "system"` callback aborts the process.
+    let mut op_map = WINDOW_OPACITY.lock().unwrap_or_else(|e| e.into_inner());
     let map = op_map.get_or_insert_with(HashMap::new);
     let cur_alpha = *map.get(&id).unwrap_or(&255);
 
@@ -761,7 +773,20 @@ pub fn cycle_transparency(root: HWND, step_percent: u8) {
     map.insert(id, next_alpha);
     set_window_opacity(root, next_alpha);
     let pct = ((next_alpha as f32 / 255.0) * 100.0).round() as u32;
-    crate::osd::show_info("👻", &format!("Transparency: {pct}%"), "Window opacity adjusted");
+    notify_later("👻", format!("Transparency: {pct}%"), "Window opacity adjusted");
+}
+
+/// Show a notification from a worker thread.
+///
+/// The low-level mouse hook runs on the system's input thread: building
+/// strings and posting a message there delays every mouse event, and
+/// Windows silently removes a hook that overruns its timeout. The HUD has
+/// its own thread, so the message is handed over from a short-lived worker.
+fn notify_later(icon: &'static str, title: String, subtitle: &'static str) {
+    std::thread::Builder::new()
+        .name("cc-altsnap-notify".into())
+        .spawn(move || crate::osd::show_info(icon, &title, subtitle))
+        .ok();
 }
 
 /// Set exact window alpha (255 = fully opaque, 0 = invisible).
@@ -1340,7 +1365,27 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
     CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
 }
 
-/// Start background low-level mouse hook for AltSnap desktop mouse operations.
+/// Should the system-wide mouse hook be installed right now?
+///
+/// The hook exists so a physical mouse can drive the window management. With
+/// that opt-in turned off there is nothing for it to do, and leaving it
+/// installed routes every mouse event on the machine into this process for
+/// nothing — for as long as the app runs.
+fn hook_wanted(enabled: bool, allow_physical: bool) -> bool {
+    enabled && allow_physical
+}
+
+/// Start the background thread that owns the low-level mouse hook.
+///
+/// The hook is installed only while the feature is actually on. It is a
+/// system-wide input hook: leaving it installed while the feature is off
+/// means every mouse event on the machine is routed into this process for
+/// nothing, for as long as the app runs. Installing and removing it as the
+/// setting changes keeps that cost off the machine.
+///
+/// A timer wakes the message loop regularly so the setting can be
+/// re-checked — the loop would otherwise sit in GetMessageW and never
+/// notice the change.
 pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::config::Config>>) {
     if let Ok(cfg) = config.lock() {
         update_config(&cfg.altsnap);
@@ -1355,21 +1400,38 @@ pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::confi
             unsafe {
                 HOOK_THREAD_ID.store(GetCurrentThreadId(), Ordering::SeqCst);
                 let hmod = GetModuleHandleW(std::ptr::null());
-                let hook = SetWindowsHookExW(
-                    WH_MOUSE_LL,
-                    altsnap_mouse_proc,
-                    hmod,
-                    0,
-                );
-                if hook.is_null() {
-                    let err = GetLastError();
-                    crate::platform::log_debug(&format!("[altsnap] failed to install WH_MOUSE_LL hook: error {err}"));
-                    return;
-                }
-                crate::platform::log_debug("[altsnap] WH_MOUSE_LL hook installed successfully");
-
+                let mut hook: *mut c_void = std::ptr::null_mut();
                 let mut msg: MSG = std::mem::zeroed();
+
+                // The thread needs a message queue before the timer can post
+                // to it.
+                PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 0);
+                SetTimer(std::ptr::null_mut(), TIMER_ID, 500, std::ptr::null_mut());
+
                 while running.load(Ordering::Relaxed) {
+                    let wanted = hook_wanted(
+                        ALTSNAP_ENABLED.load(Ordering::Relaxed),
+                        ALTSNAP_ALLOW_PHYSICAL.load(Ordering::Relaxed),
+                    );
+                    if wanted && hook.is_null() {
+                        hook = SetWindowsHookExW(
+                            WH_MOUSE_LL,
+                            altsnap_mouse_proc,
+                            hmod,
+                            0,
+                        );
+                        if hook.is_null() {
+                            let err = GetLastError();
+                            crate::platform::log_debug(&format!("[altsnap] failed to install WH_MOUSE_LL hook: error {err}"));
+                        } else {
+                            crate::platform::log_debug("[altsnap] WH_MOUSE_LL hook installed");
+                        }
+                    } else if !wanted && !hook.is_null() {
+                        UnhookWindowsHookEx(hook);
+                        hook = std::ptr::null_mut();
+                        crate::platform::log_debug("[altsnap] WH_MOUSE_LL hook removed");
+                    }
+
                     let ret = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
                     if ret <= 0 {
                         break;
@@ -1378,8 +1440,11 @@ pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::confi
                     DispatchMessageW(&msg);
                 }
 
-                UnhookWindowsHookEx(hook);
-                crate::platform::log_debug("[altsnap] WH_MOUSE_LL hook unhooked cleanly");
+                KillTimer(std::ptr::null_mut(), TIMER_ID);
+                if !hook.is_null() {
+                    UnhookWindowsHookEx(hook);
+                    crate::platform::log_debug("[altsnap] WH_MOUSE_LL hook unhooked cleanly");
+                }
             }
         })
         .ok();
@@ -1398,6 +1463,18 @@ mod tests {
         // PowerToys keeps working, and handled only when opted in.
         assert!(!hook_should_handle(false, false));
         assert!(hook_should_handle(false, true));
+    }
+
+    #[test]
+    fn the_hook_is_only_installed_while_the_feature_is_on() {
+        // The default is a physical-mouse opt-in, so the system-wide hook
+        // must not be installed at all until the user asks for it.
+        assert!(!hook_wanted(true, false));
+        assert!(!hook_wanted(false, false));
+        // Both switches on: the hook earns its keep.
+        assert!(hook_wanted(true, true));
+        // The feature itself turned off: nothing to do.
+        assert!(!hook_wanted(false, true));
     }
 
     #[test]
