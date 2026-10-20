@@ -44,11 +44,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Controller-only gaps closed
 - **The system tray is reachable.** `Win+B` focuses the hidden-icons flyout — the only door to the notification area, and the one place the app's own pointer control could not reach, because the built-in gamepad navigation it relies on is turned off. It is in the shortcut library as *System Tray Icons (Win+B)*.
-- The on-screen keyboard now places itself in one unit, so it is centred and the right size on a display that is not at 100% instead of landing off to one side.
+- **The keyboard no longer stops appearing on its own.** A click made with the controller to point at something left the "a click is in progress" flag set, and while it was set every later click was ignored — so the keyboard appeared exactly once per session. The flag is now cleared when the button comes up, and a flag that is somehow left behind stops counting after two seconds.
+- **A quick double-tap of A types two characters.** The engine counts the presses, because it runs faster than the overlay does and two taps can land in one frame; the overlay was treating the count as a yes-or-no.
+- **L3 and R3 together switch the split keyboard mode.** The two are almost never pressed inside the same 8 ms frame, so the chord was unreachable: pressing L3 first closed the keyboard. L3 on its own now waits one frame to see whether R3 joins it.
+- **The on-screen keyboard now places itself in one unit**, so it is centred and the right size on a display that is not at 100% instead of landing off to one side.
 - The cheat sheet on the keyboard (`?`) opens again. The button reported a click on the press *and* on the release, so the toggle cancelled itself out.
 - A click on the empty ring around the radial menu dismisses it. It used to re-run the action that was selected a moment earlier, and a click anywhere else in the app did the same.
 - The Arabic layout is recognised on **every** Arabic variant. The check read the low bits of the keyboard layout id — which are the sublanguage, so only Saudi Arabia matched; Arabic (Egypt), (Iraq) and the rest were mistaken for a Latin layout and opened labelled "EN".
 - The letter **ذ** can be typed from the Arabic layout again. It was drawn at the head of the bottom letter row, where it pushed the ten letters below it one key to the left of their real positions.
+- Clicking into a text box with a **real mouse** now brings the keyboard up, the way clicking with the controller always did. The code claimed this worked but had nothing behind the claim.
 
 ### Fixed
 - The app is explicit about being per-monitor DPI aware, so a window follows the cursor when it is dragged on a scaled display. The HUD is drawn at the display's own resolution instead of being stretched by Windows, so it stays the same apparent size and is no longer soft.
@@ -59,6 +63,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - The gamepad-navigation override is written to the current user only, is remembered, and is put back when the app stops or is uninstalled. It used to be written machine-wide and never restored, so it stayed off for good.
 - A panic inside the mouse hook can no longer abort the app: the two maps it uses recover from a poisoned lock instead of unwrapping it.
 - The settings window no longer rebuilds the whole shortcut library, and no longer turns both configurations into JSON, on every frame.
+- The keyboard no longer opens on a click that landed on something that cannot take text. A click anywhere in a browser page, or on the menu bar of an app that had a text field open, counted as a click into a text field.
+- The keyboard and the mouse no longer fight: a click outside the keyboard used to put it away even when it had only just opened, and showing and hiding it in the same tick made it flicker.
+- A key the engine was still holding is let go of when the task switcher takes over, instead of staying down for as long as the switcher was open.
 
 ### Toolchain and tests
 - The engine tests no longer depend on which window happens to be focused when they run: the engine pauses itself when the foreground window looks fullscreen, and a maximised window passes the same check. The suite used to go red at random.

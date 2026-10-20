@@ -143,7 +143,7 @@ Steer with the left stick, press **A** (or click): Keyboard · Volume up · Task
 
 ## ⌨️ On-screen keyboard
 
-Opens with **L3**, from the tray, or automatically when you click a text box with **A**. It opens on the monitor you are working on, at the size and edge you chose, and remembers where you moved it.
+Opens with **L3**, from the tray, or automatically when you click a text box with **A** — or with a real mouse, if you use one. It opens on the monitor you are working on, at the size and edge you chose, and remembers where you moved it.
 
 | Button | While the keyboard is open |
 | :--- | :--- |

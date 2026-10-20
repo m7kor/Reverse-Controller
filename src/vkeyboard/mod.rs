@@ -1105,8 +1105,14 @@ impl VKbdApp {
                     let (fr, fc) = (r, c);
                     if let Some(kd) = self.rows.get(fr).and_then(|row| row.get(fc)) {
                         let a = kd.act;
-                        self.flash = Some(((fr, fc), Instant::now()));
-                        self.perform_in_context(a);
+                        // The engine counts the presses, because it runs
+                        // faster than the overlay does and two taps can land
+                        // in one frame. Each of them is a press, so each of
+                        // them types a character.
+                        for _ in 0..n.select {
+                            self.flash = Some(((fr, fc), Instant::now()));
+                            self.perform_in_context(a);
+                        }
                     }
                 }
             }

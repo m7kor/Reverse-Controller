@@ -554,10 +554,9 @@ fn main() {
             e.set_vk_handle(f.clone());
         }
         if !demo_kb {
-            // The overlay is opened when the user clicks into a text box (a
-            // low-level mouse hook reports clicks landing on Edit/RichEdit/IBEAM
-            // classes) and is dismissed when user presses B or L3.
-            platform::mouse_watch_start();
+            // The overlay opens when the user clicks into a text box, with
+            // the controller or with a real mouse, and is dismissed when the
+            // user presses B or L3.
             let f2 = f.clone();
             let run2 = running.clone();
             let eng2 = engine.clone();
@@ -569,7 +568,18 @@ fn main() {
                 while run2.load(Ordering::Relaxed) {
                     let enabled = eng2.lock().map(|e| e.config().vk_auto_show).unwrap_or(false);
                     if enabled {
-                        let is_vis = f2.load(Ordering::Relaxed);
+                        // Read this first: the physical-button check below
+                        // clears it when a real mouse is down, and a
+                        // controller click in the same tick must not be lost
+                        // because of it.
+                        let is_ctrl = platform::last_click_was_controller();
+                        let is_dragging = platform::is_controller_dragging();
+                        let lbutton_down = platform::is_controller_lbutton_down();
+
+                        // A click with a real mouse, into a text field.
+                        let physical_text_click = platform::take_physical_text_click();
+
+                        let is_vis = f2.load(Ordering::SeqCst);
                         if is_vis {
                             // If user clicked outside with their physical mouse, dismiss the on-screen keyboard.
                             // - Immunity guard: Must have been opened for at least 800ms so the opening click cannot self-dismiss.
@@ -588,16 +598,15 @@ fn main() {
                         }
 
                         let immediate = platform::take_text_click();
-                        let is_ctrl = platform::last_click_was_controller();
-                        let is_dragging = platform::is_controller_dragging();
-                        let lbutton_down = platform::is_controller_lbutton_down();
-                        if is_ctrl && !is_dragging && !lbutton_down && immediate {
-                            let was_vis = f2.load(Ordering::SeqCst);
-                            if !was_vis {
-                                crate::platform::log_debug("[main] Text click detected -> surfacing virtual keyboard");
-                                vkeyboard::show_keyboard(&f2);
-                                opened_at = Some(Instant::now());
-                            }
+                        // The keyboard is only shown when it is not already
+                        // up: showing and hiding it in the same tick would
+                        // make it flicker and leave the user unable to put
+                        // it away.
+                        let wants_keyboard = (is_ctrl && immediate) || physical_text_click;
+                        if !is_vis && wants_keyboard && !is_dragging && !lbutton_down {
+                            crate::platform::log_debug("[main] Text click detected -> surfacing virtual keyboard");
+                            vkeyboard::show_keyboard(&f2);
+                            opened_at = Some(Instant::now());
                         }
                     }
                     std::thread::sleep(Duration::from_millis(50));
@@ -612,7 +621,9 @@ fn main() {
     {
         let as_running = running.clone();
         let cfg = {
-            let e = engine.lock().unwrap();
+            // A poisoned lock still holds the settings; recovering from it is
+            // better than refusing to start.
+            let e = engine.lock().unwrap_or_else(|e| e.into_inner());
             Arc::new(Mutex::new(e.config().clone()))
         };
         altsnap::start_mouse_hook(as_running, cfg);

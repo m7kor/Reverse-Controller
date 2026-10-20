@@ -205,8 +205,10 @@ struct MSLLHOOKSTRUCT {
     dw_extra_info: usize,
 }
 
-/// Window classes that behave as text inputs across Win32, WinUI, Chromium, and Electron.
-/// Incorporates strict text classes from the native smooth scroll profile.
+/// Window classes that are text inputs in their own right.
+///
+/// A click on one of these is a click into a text field, so there is no
+/// need to ask the accessibility API.
 const EDIT_CLASSES: &[&str] = &[
     "Edit",
     "TEdit",
@@ -220,23 +222,32 @@ const EDIT_CLASSES: &[&str] = &[
     "RichEditD2DPT",
     "RichEditD2DT",
     "RICHEDIT50",
+    "NotepadEdit",
+];
+
+/// Classes that *hold* text fields but are not one.
+///
+/// The Chromium and Electron widget host covers a whole page, and the
+/// classic Notepad class is the frame around the edit control, so a click
+/// on either of them says nothing on its own. These fall through to the
+/// accessibility checks, which look at what is actually under the pointer.
+const EDIT_CONTAINER_CLASSES: &[&str] = &[
     "TextEdit",
     "TextEditor",
     "_WwG",
     "Notepad",
-    "NotepadEdit",
     "TextBox",
     "Scintilla",
 ];
 
-/// Was the last left-click inside a text input? Updated by a low-level mouse
-/// hook installed by [`mouse_watch_start`].
+/// Was the last left-click inside a text input?
+///
+/// Set by the text-click watcher, which decides it on its own thread.
 static CLICK_IN_TEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static CLICK_WAS_IBEAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LAST_LCLICK_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static LAST_CONTROLLER_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static LAST_CLICK_WAS_CONTROLLER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static PHYSICAL_MOUSE_CLICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn note_controller_activity() {
     let now_ms = (crate::steady_seconds() * 1000.0) as u64;
@@ -256,10 +267,6 @@ pub fn last_click_was_controller() -> bool {
     LAST_CLICK_WAS_CONTROLLER.load(std::sync::atomic::Ordering::Relaxed) && last_click_within_ms(500)
 }
 
-pub fn take_physical_mouse_click() -> bool {
-    PHYSICAL_MOUSE_CLICKED.swap(false, std::sync::atomic::Ordering::SeqCst)
-}
-
 pub fn last_click_within_ms(ms: u64) -> bool {
     let last = LAST_LCLICK_TIME.load(std::sync::atomic::Ordering::SeqCst);
     if last == 0 {
@@ -274,6 +281,10 @@ pub fn clear_last_click() {
 }
 
 static CONTROLLER_LBUTTON_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// When the click in progress started, in milliseconds.
+static CONTROLLER_LBUTTON_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// How long a click may be "in progress" before it is treated as forgotten.
+const CONTROLLER_CLICK_MAX_MS: u64 = 2_000;
 static CLICK_START_POS: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 static IS_DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -283,6 +294,7 @@ pub fn note_controller_left_click() {
     let now_ms = (crate::steady_seconds() * 1000.0) as u64;
     LAST_LCLICK_TIME.store(now_ms, std::sync::atomic::Ordering::SeqCst);
     LAST_CLICK_WAS_CONTROLLER.store(true, std::sync::atomic::Ordering::SeqCst);
+    CONTROLLER_LBUTTON_SINCE.store(now_ms, std::sync::atomic::Ordering::SeqCst);
     CONTROLLER_LBUTTON_DOWN.store(true, std::sync::atomic::Ordering::SeqCst);
     IS_DRAGGING.store(false, std::sync::atomic::Ordering::SeqCst);
     CLICK_WAS_IBEAM.store(is_cursor_ibeam(), std::sync::atomic::Ordering::SeqCst);
@@ -309,7 +321,24 @@ pub fn note_controller_left_release() {
 }
 
 pub fn is_controller_lbutton_down() -> bool {
-    CONTROLLER_LBUTTON_DOWN.load(std::sync::atomic::Ordering::Relaxed)
+    if !CONTROLLER_LBUTTON_DOWN.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    // A click that has been "in progress" for seconds is not in progress, it
+    // is a flag that was never cleared. While it stays set, every later
+    // click is ignored and the on-screen keyboard never appears again.
+    let since = CONTROLLER_LBUTTON_SINCE.load(std::sync::atomic::Ordering::Relaxed);
+    let now = (crate::steady_seconds() * 1000.0) as u64;
+    if click_is_stale(since, now) {
+        CONTROLLER_LBUTTON_DOWN.store(false, std::sync::atomic::Ordering::SeqCst);
+        return false;
+    }
+    true
+}
+
+/// Has a controller click been "in progress" for too long to be real?
+pub fn click_is_stale(since_ms: u64, now_ms: u64) -> bool {
+    now_ms.saturating_sub(since_ms) > CONTROLLER_CLICK_MAX_MS
 }
 
 pub fn check_controller_drag() {
@@ -372,6 +401,42 @@ pub fn is_physical_mouse_button_down() -> bool {
     down
 }
 
+/// The last state of the physical left button, so a press is one edge.
+static PHYSICAL_LBUTTON_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Has a click with a real mouse landed in a text field?
+///
+/// The watcher calls this on its own thread: deciding whether a click
+/// landed in a text box means a cross-process accessibility query, which
+/// blocks while the target app is busy — and the input thread must never
+/// block on that.
+///
+/// The controller injects the same mouse button, so a press shortly after
+/// the controller was used is the app's own click coming back and is not
+/// counted as a separate one.
+///
+/// The button state is watched rather than hooked: a global WH_MOUSE_LL hook
+/// would put every mouse event on the machine through this process, and a
+/// hook that overruns its timeout is removed without a word.
+pub fn take_physical_text_click() -> bool {
+    let down = unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 };
+    let was_down = PHYSICAL_LBUTTON_DOWN.swap(down, std::sync::atomic::Ordering::SeqCst);
+    if !down || was_down {
+        return false;
+    }
+    if controller_used_within_ms(300) {
+        return false;
+    }
+    unsafe {
+        let mut pt: POINT = std::mem::zeroed();
+        if GetCursorPos(&mut pt) == 0 {
+            return false;
+        }
+        let was_ibeam = is_cursor_ibeam();
+        point_is_text_field(pt, was_ibeam)
+    }
+}
+
 pub fn cursor_is_inside_overlay() -> bool {
     let ov = overlay_hwnd() as HWND;
     if ov.is_null() {
@@ -414,6 +479,11 @@ struct ICONINFO {
     hbmColor: *mut c_void,
 }
 
+/// A Windows `VARIANT`.
+///
+/// Sixteen bytes on x64: the type and three reserved words, then an eight
+/// byte union. It was eight bytes too long before, which happened to survive
+/// because the accessibility calls only ever write the first sixteen bytes.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct VARIANT {
@@ -421,7 +491,7 @@ struct VARIANT {
     w_reserved1: u16,
     w_reserved2: u16,
     w_reserved3: u16,
-    data: [u8; 16],
+    data: [u8; 8],
 }
 
 #[link(name = "oleacc")]
@@ -803,6 +873,13 @@ fn point_is_text_field(pt: POINT, was_ibeam: bool) -> bool {
         return true;
     }
 
+    // 6. A class that holds text fields but is not one — a browser page, or
+    //    the frame around a classic Notepad editor. Only the accessibility
+    //    checks above can say whether this particular spot takes text.
+    if EDIT_CONTAINER_CLASSES.iter().any(|e| class_name.starts_with(e)) {
+        return false;
+    }
+
     // 6. Blinking text insertion caret on foreground thread belonging to clicked window
     unsafe {
         let mut gi: GUITHREADINFO = std::mem::zeroed();
@@ -810,9 +887,12 @@ fn point_is_text_field(pt: POINT, was_ibeam: bool) -> bool {
         if GetGUIThreadInfo(0, &mut gi) != 0 && !gi.hwndCaret.is_null() {
             let under = WindowFromPoint(pt);
             if !under.is_null() {
-                let under_root = GetAncestor(under, GA_ROOT);
-                let caret_root = GetAncestor(gi.hwndCaret, GA_ROOT);
-                if under == gi.hwndCaret || under_root == caret_root {
+                // The control that owns the caret, not the window it is in:
+                // comparing whole windows would count a click on the menu
+                // bar of an app that has a text field open as a click into
+                // that text field.
+                let caret_owner = GetAncestor(gi.hwndCaret, GA_PARENT);
+                if under == gi.hwndCaret || (!caret_owner.is_null() && under == caret_owner) {
                     let cw = (gi.rcCaret.right - gi.rcCaret.left).abs();
                     let ch = (gi.rcCaret.bottom - gi.rcCaret.top).abs();
                     if cw > 0 && ch > 0 {
@@ -833,41 +913,6 @@ fn point_is_text_field(pt: POINT, was_ibeam: bool) -> bool {
     false
 }
 
-/// Is the currently focused window sitting under the cursor?
-///
-/// Catches Chromium/Electron search boxes (Brave, Discord, in-app browsers) that
-/// own keyboard focus after a click but expose neither an edit class nor a caret.
-pub fn focused_window_under_cursor() -> bool {
-    unsafe {
-        let mut cur: POINT = std::mem::zeroed();
-        if GetCursorPos(&mut cur) == 0 {
-            return false;
-        }
-        let under = WindowFromPoint(cur);
-        if under.is_null() || under == overlay_hwnd() as HWND {
-            return false;
-        }
-        let mut gi: GUITHREADINFO = std::mem::zeroed();
-        gi.cbSize = std::mem::size_of::<GUITHREADINFO>() as DWORD;
-        if GetGUIThreadInfo(0, &mut gi) == 0 || gi.hwndFocus.is_null() {
-            return false;
-        }
-        // The focused control must be an ancestor of (or equal to) the window
-        // under the cursor.
-        let mut root = under;
-        loop {
-            if root == gi.hwndFocus {
-                return true;
-            }
-            let parent = GetParent(root);
-            if parent.is_null() {
-                return false;
-            }
-            root = parent;
-        }
-    }
-}
-
 fn window_class_at(pt: POINT) -> Option<String> {
     unsafe {
         let hwnd = WindowFromPoint(pt);
@@ -882,11 +927,6 @@ fn window_class_at(pt: POINT) -> Option<String> {
         Some(String::from_utf16_lossy(&buf[..n as usize]))
     }
 }
-
-/// Controller clicks are tracked natively via [`note_controller_left_click`].
-/// A global WH_MOUSE_LL hook is deliberately avoided to ensure 100% native
-/// mouse performance with zero stutter, zero hook timeouts, and zero cursor freezing.
-pub fn mouse_watch_start() {}
 
 /// Consume the "clicked inside a text box" edge (true at most once per click).
 /// Classifies a pending click first, so call this off the input thread.
@@ -987,7 +1027,8 @@ fn async_flag(hwnd: HWND) -> u32 {
         0
     }
 }
-const GA_ROOT: u32 = 2;
+    const GA_ROOT: u32 = 2;
+    const GA_PARENT: u32 = 1;
 const SW_RESTORE: i32 = 9;
 
 /// Native smooth window move / drag under cursor (AltSnap replacement).

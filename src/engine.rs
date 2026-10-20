@@ -464,9 +464,14 @@ pub struct Engine {
     nav_cooldown: f64,
     nav_was_moving_right: bool,
     nav_right_cooldown: f64,
+    /// Whether the task switcher is taking the input over right now.
+    switcher_active: bool,
     /// Previous analog trigger values, so a pull past the threshold is one edge.
     nav_prev_left_trigger: u8,
     nav_prev_right_trigger: u8,
+    /// Set when L3 was pressed on its own, so the hide it asks for waits one
+    /// frame to see whether R3 joins it and makes it the split-mode chord.
+    nav_l3_pending: bool,
     /// Overrides the real gamepad when set (`--inject-pad`).
     ///
     /// This exists so the input pipeline can be verified end-to-end on a
@@ -578,12 +583,14 @@ impl Engine {
             nav_active: false,
             nav_prev_buttons: 0,
             nav_suppress_buttons: 0,
-            nav_was_moving: false,
-            nav_cooldown: 0.0,
+        nav_was_moving: false,
+        nav_cooldown: 0.0,
+        switcher_active: false,
             nav_was_moving_right: false,
             nav_right_cooldown: 0.0,
-            nav_prev_left_trigger: 0,
-            nav_prev_right_trigger: 0,
+        nav_prev_left_trigger: 0,
+        nav_prev_right_trigger: 0,
+        nav_l3_pending: false,
             injected: None,
             drag_locked: false,
             rumble_until: 0.0,
@@ -1261,6 +1268,13 @@ impl Engine {
                 self.nav_cooldown = 0.0;
                 self.nav_was_moving_right = false;
                 self.nav_right_cooldown = 0.0;
+                // Seed the trigger edges too, the same way the buttons are
+                // seeded: a trigger that is already held when the keyboard
+                // opens must not read as a fresh pull, or the layer would
+                // jump to the symbols and shift would latch on.
+                self.nav_prev_left_trigger = gp.bLeftTrigger;
+                self.nav_prev_right_trigger = gp.bRightTrigger;
+                self.nav_l3_pending = false;
             }
             let (repositioning, split, radial) = self
                 .vk_nav
@@ -1286,7 +1300,6 @@ impl Engine {
         } else if self.nav_active {
             // Leaving nav mode: suppress any buttons still physically held down
             // (e.g. L3 or B used to close the keyboard) until the user releases them!
-            self.nav_active = false;
             if self.nav_mouse_down {
                 mouse::button_up(mouse::MouseButton::Left);
                 self.nav_mouse_down = false;
@@ -1298,20 +1311,7 @@ impl Engine {
                     nav.grid_nav_active = false;
                 }
             }
-            self.nav_prev_buttons = 0;
-            self.nav_suppress_buttons = buttons;
-            self.nav_was_moving = false;
-            self.nav_cooldown = 0.0;
-            self.nav_was_moving_right = false;
-            self.nav_right_cooldown = 0.0;
-            self.nav_backspace_down = 0.0;
-            self.nav_backspace_next = 0.0;
-            self.nav_space_down = 0.0;
-            self.nav_space_next = 0.0;
-            self.nav_caret_left_down = 0.0;
-            self.nav_caret_left_next = 0.0;
-            self.nav_caret_right_down = 0.0;
-            self.nav_caret_right_next = 0.0;
+            self.reset_nav_state(buttons);
             for e in &mut self.digital {
                 e.is_down = false;
                 e.was_pressed = false;
@@ -1328,10 +1328,19 @@ impl Engine {
 
         // --- Windows Task Switcher Assist mode ---
         if crate::platform::is_task_switcher_cached() {
+            if !self.switcher_active {
+                self.switcher_active = true;
+                // The switcher takes the input over. Anything the engine is
+                // still holding would stay held for as long as it is open —
+                // a modifier the user let go of would keep acting on
+                // whatever window comes up. Let go of it now.
+                self.release_all_if_needed();
+            }
             if self.feed_task_switcher(&gp, now, dt) {
                 return;
             }
         } else {
+            self.switcher_active = false;
             self.switcher_prev_buttons = 0;
             self.switcher_was_moving = false;
             self.switcher_cooldown = 0.0;
@@ -1662,7 +1671,10 @@ impl Engine {
                         height: win_h,
                     });
                 }
-                self.stick_drag_state.as_mut().unwrap()
+                match self.stick_drag_state.as_mut() {
+                    Some(state) => state,
+                    None => return,
+                }
             }
         };
 
@@ -1777,7 +1789,10 @@ impl Engine {
                         height: (rect.bottom - rect.top) as f32,
                     });
                 }
-                self.stick_resize_state.as_mut().unwrap()
+                match self.stick_resize_state.as_mut() {
+                    Some(state) => state,
+                    None => return,
+                }
             }
         };
 
@@ -2126,6 +2141,12 @@ impl Engine {
                 if self.nav_mouse_down && (b & B_A == 0) {
                     mouse::button_up(mouse::MouseButton::Left);
                     self.nav_mouse_down = false;
+                    // The click is over. Without this the "a click is in
+                    // progress" flag stays set, and the text watcher then
+                    // refuses to look at any later click — so the keyboard
+                    // would stop appearing on its own for the rest of the
+                    // session.
+                    crate::platform::note_controller_left_release();
                 }
                 let now = crate::steady_seconds();
                 const TRIGGER_TH: u8 = 40;
@@ -2248,14 +2269,23 @@ impl Engine {
                 }
                 // Sticks: L3 hides the keyboard, R3 toggles Keyboard Repositioning / Move Mode!
                 // L3 + R3 pressed together toggles Dual-Stick Split mode.
-                if (newly & (B_LEFT_THUMB | B_RIGHT_THUMB) != 0)
-                    && (b & B_LEFT_THUMB != 0)
-                    && (b & B_RIGHT_THUMB != 0)
-                {
+                //
+                // The two are almost never pressed inside the same 8 ms
+                // frame, so L3 on its own is held back for one frame to see
+                // whether R3 joins it. Without that, pressing L3 first
+                // closed the keyboard and the chord could never happen.
+                if newly & B_RIGHT_THUMB != 0 && (b & B_LEFT_THUMB != 0) {
+                    // R3 went down while L3 was already held: the chord.
                     nav.toggle_split += 1;
+                    self.nav_l3_pending = false;
+                    self.nav_suppress_buttons |= B_LEFT_THUMB | B_RIGHT_THUMB;
                 } else if newly & B_LEFT_THUMB != 0 {
-                    nav.hide += 1;
+                    self.nav_l3_pending = true;
                     self.nav_suppress_buttons |= B_LEFT_THUMB;
+                } else if self.nav_l3_pending {
+                    // R3 did not join it, so L3 closes the keyboard after all.
+                    self.nav_l3_pending = false;
+                    nav.hide += 1;
                     if let Some(f) = &self.vk_visible {
                         f.store(false, Ordering::SeqCst);
                     }
@@ -2424,6 +2454,39 @@ impl Engine {
         }
     }
 
+    /// Put the keyboard-navigation state back the way it is before the
+    /// keyboard opens.
+    ///
+    /// Both leaving the keyboard normally and tearing the engine down go
+    /// through here. The auto-repeat deadlines in particular must not
+    /// survive one of them: a deadline left behind fires straight away in
+    /// the next session, so a key that was being repeated would repeat
+    /// again the moment the keyboard came back.
+    ///
+    /// `suppress` is the set of buttons that are still physically held and
+    /// must not act again until they are released.
+    fn reset_nav_state(&mut self, suppress: u16) {
+        self.nav_active = false;
+        self.nav_grid_active = false;
+        self.nav_prev_buttons = 0;
+        self.nav_suppress_buttons = suppress;
+        self.nav_was_moving = false;
+        self.nav_was_moving_right = false;
+        self.nav_cooldown = 0.0;
+        self.nav_right_cooldown = 0.0;
+        self.nav_backspace_down = 0.0;
+        self.nav_backspace_next = 0.0;
+        self.nav_space_down = 0.0;
+        self.nav_space_next = 0.0;
+        self.nav_caret_left_down = 0.0;
+        self.nav_caret_left_next = 0.0;
+        self.nav_caret_right_down = 0.0;
+        self.nav_caret_right_next = 0.0;
+        self.nav_l3_pending = false;
+        self.nav_prev_left_trigger = 0;
+        self.nav_prev_right_trigger = 0;
+    }
+
     fn release_all_if_needed(&mut self) {
         // Motors are deliberately left alone: rumble ends through its own timer,
         // and stopping it here would also cancel a game's rumble every frame
@@ -2442,11 +2505,7 @@ impl Engine {
         self.move_state = MoveState::default();
         self.current_mods = 0;
         self.next_mods = 0;
-        self.nav_active = false;
-        self.nav_prev_buttons = 0;
-        self.nav_suppress_buttons = 0;
-        self.nav_was_moving = false;
-        self.nav_was_moving_right = false;
+        self.reset_nav_state(0);
         self.window_layer = false;
         self.window_prev_buttons = 0;
         self.window_suppress_buttons = 0;
@@ -2586,6 +2645,7 @@ fn on_pressed(
                 mouse::button_down(mouse::MouseButton::Left);
                 mouse::button_up(mouse::MouseButton::Left);
             }
+            crate::platform::note_controller_left_release();
         }
         // `Win+H`: Windows voice typing.
         Action::VoiceDictation => tap_combo(key, &[crate::keys::Key::LWin, crate::keys::Key::H]),
@@ -2958,6 +3018,87 @@ mod tests {
         assert_eq!(status.battery_level, Some(1));
         engine.battery_cache = Some((0xFF, 0x00)); // unknown type: no level, not "empty"
         assert_eq!(engine.runtime_status().battery_level, None);
+    }
+
+    #[test]
+    fn the_keyboard_pointer_click_is_released_so_the_watcher_keeps_working() {
+        // A click that is "in progress" stops the text watcher from looking
+        // at any later click, and the on-screen keyboard then never appears
+        // on its own again. The flag has to be cleared when the button goes
+        // up.
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut engine = Engine::new(xinput, test_config());
+        engine.nav_mouse_down = true;
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: B_A, ..Default::default() }));
+        engine.set_vk_nav(Arc::new(Mutex::new(crate::vknav::VkNav::default())));
+        engine.set_vk_handle(Arc::new(AtomicBool::new(true)));
+        engine.nav_active = true;
+        // A press, then the button up: the click must be over.
+        engine.update(0.0, 0.008);
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: 0, ..Default::default() }));
+        engine.update(0.008, 0.008);
+        assert!(
+            !engine.nav_mouse_down,
+            "the pointer click must not stay in progress after the button is up"
+        );
+    }
+
+    /// A click that was never released must not count for ever.
+    #[test]
+    fn a_click_that_was_never_released_stops_counting_after_a_while() {
+        let now = 1_000_000u64;
+        assert!(!crate::platform::click_is_stale(now, now));
+        assert!(!crate::platform::click_is_stale(now, now + 1_999));
+        assert!(crate::platform::click_is_stale(now, now + 2_001));
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn the_l3_and_r3_chord_is_not_lost_to_the_frame_timing() {
+        // L3 and R3 are almost never pressed inside the same 8 ms frame, so
+        // the chord has to be recognised across two of them: L3 on its own
+        // waits one frame to see whether R3 joins it.
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let nav = Arc::new(Mutex::new(crate::vknav::VkNav::default()));
+        let mut engine = Engine::new(xinput, test_config());
+        engine.set_vk_nav(nav.clone());
+        // The navigation feed only runs while the keyboard is on screen.
+        engine.set_vk_handle(Arc::new(AtomicBool::new(true)));
+        engine.nav_active = true;
+
+        // L3 alone, then R3 joins it a frame later.
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: B_LEFT_THUMB, ..Default::default() }));
+        engine.update(0.0, 0.008);
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_LEFT_THUMB | B_RIGHT_THUMB,
+            ..Default::default()
+        }));
+        engine.update(0.008, 0.008);
+
+        let drained = nav.lock().unwrap().drain();
+        assert_eq!(drained.toggle_split, 1, "L3 and R3 together switch the split mode");
+        assert_eq!(drained.hide, 0, "the chord must not also close the keyboard");
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn l3_on_its_own_still_closes_the_keyboard() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let nav = Arc::new(Mutex::new(crate::vknav::VkNav::default()));
+        let mut engine = Engine::new(xinput, test_config());
+        engine.set_vk_nav(nav.clone());
+        engine.set_vk_handle(Arc::new(AtomicBool::new(true)));
+        engine.nav_active = true;
+
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: B_LEFT_THUMB, ..Default::default() }));
+        engine.update(0.0, 0.008);
+        // The next frame, with R3 nowhere near it.
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: 0, ..Default::default() }));
+        engine.update(0.008, 0.008);
+
+        let drained = nav.lock().unwrap().drain();
+        assert_eq!(drained.hide, 1, "L3 on its own closes the keyboard");
+        assert_eq!(drained.toggle_split, 0);
     }
 
     #[test]
