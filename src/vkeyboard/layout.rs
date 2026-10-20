@@ -241,6 +241,31 @@ pub fn bottom_row(lang: Lang, on_num: bool) -> Vec<KDef> {
     ]
 }
 
+/// Is the given Windows keyboard layout an Arabic one?
+///
+/// The layout id does not say so on its own. Windows numbers the Arabic
+/// layouts by sublanguage, so the low bits of the id are 1 for Saudi
+/// Arabia and something else for Egypt, Iraq, Morocco and the rest — the
+/// old check only ever recognised Saudi Arabia.
+///
+/// Asking the layout itself works for every variant: on an Arabic layout
+/// the letter keys produce Arabic letters.
+pub fn layout_is_arabic(hkl: usize) -> bool {
+    if hkl == 0 {
+        return false;
+    }
+    // The Q key produces an Arabic letter on an Arabic layout.
+    matches!(
+        crate::win32::scancode_to_char(0x10, false, hkl),
+        Some(c) if is_arabic_letter(c)
+    )
+}
+
+/// Is this a letter that an Arabic layout produces?
+fn is_arabic_letter(c: char) -> bool {
+    ('\u{0600}'..='\u{06FF}').contains(&c)
+}
+
 /// Dynamically query Windows for the active keyboard layout (HKL) via ToUnicodeEx and MapVirtualKeyExW.
 /// This adapts the virtual keyboard automatically to any layout installed on the user's Windows system
 /// (e.g. German QWERTZ, French AZERTY, Russian, Spanish, Turkish, etc.) without downloading any files.
@@ -561,7 +586,7 @@ pub fn build_layout(lang: Lang, layer: Layer) -> Vec<Vec<KDef>> {
     let mut rows = match (lang, layer) {
         (Lang::En, Layer::Abc) => {
             let hkl = platform::active_input_hkl();
-            if hkl != 0 && (hkl & 0x03FF) != 0x01 {
+            if hkl != 0 && !layout_is_arabic(hkl) {
                 windows_abc(hkl)
             } else {
                 en_abc()
@@ -692,5 +717,59 @@ pub fn char_to_nav_key(c: char) -> Option<NavKey> {
         '-' | '_' => Some(NavKey::OemMinus),
         '=' | '+' => Some(NavKey::OemPlus),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Load a keyboard layout without activating it, so the test does not
+    /// change the input language of the machine it runs on.
+    fn load_layout(id: &str) -> Option<usize> {
+        #[link(name = "user32")]
+        extern "system" {
+            fn LoadKeyboardLayoutW(id: *const u16, flags: u32) -> usize;
+        }
+        let mut name: Vec<u16> = id.encode_utf16().collect();
+        name.push(0);
+        let hkl = unsafe { LoadKeyboardLayoutW(name.as_ptr(), 0) };
+        (hkl != 0).then_some(hkl)
+    }
+
+    #[test]
+    fn arabic_letters_are_told_apart_from_latin_ones() {
+        assert!(is_arabic_letter('\u{0636}'), "ض is an Arabic letter");
+        assert!(is_arabic_letter('\u{0623}'), "أ is an Arabic letter");
+        assert!(!is_arabic_letter('q'));
+        assert!(!is_arabic_letter('Q'));
+        assert!(!is_arabic_letter('7'));
+    }
+
+    #[test]
+    fn an_arabic_layout_is_recognised_as_arabic() {
+        // The old check read the low bits of the layout id, which are the
+        // sublanguage: only Saudi Arabia has 1 there, so every other Arabic
+        // variant was mistaken for a Latin one. The detection asks the
+        // layout what it produces instead.
+        if let Some(hkl) = load_layout("00000401") {
+            assert!(
+                layout_is_arabic(hkl),
+                "the Arabic (Saudi Arabia) layout must be recognised as Arabic"
+            );
+        }
+        if let Some(hkl) = load_layout("00000409") {
+            assert!(
+                !layout_is_arabic(hkl),
+                "the English (United States) layout must not be taken for Arabic"
+            );
+        }
+        // Hebrew is right-to-left too, but it is not Arabic.
+        if let Some(hkl) = load_layout("0000040D") {
+            assert!(
+                !layout_is_arabic(hkl),
+                "a right-to-left layout is not necessarily an Arabic one"
+            );
+        }
     }
 }

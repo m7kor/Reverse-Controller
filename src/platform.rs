@@ -1831,9 +1831,10 @@ pub fn active_input_language() -> Option<crate::vkeyboard::Lang> {
         if hkl == 0 {
             return None;
         }
-        let lang_id = (hkl & 0xFFFF) as u16;
-        let primary = lang_id & 0x03FF;
-        if primary == 0x01 {
+        // The layout id does not identify Arabic on its own — Windows
+        // numbers the Arabic layouts by sublanguage — so the layout itself
+        // is asked.
+        if crate::vkeyboard::layout::layout_is_arabic(hkl) {
             Some(crate::vkeyboard::Lang::Ar)
         } else {
             Some(crate::vkeyboard::Lang::En)

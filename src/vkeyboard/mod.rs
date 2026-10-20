@@ -1222,7 +1222,7 @@ impl eframe::App for VKbdApp {
         let current_hkl = platform::active_input_hkl();
         if self.last_sys_hkl != current_hkl {
             self.last_sys_hkl = current_hkl;
-            let sys_lang = if (current_hkl & 0x03FF) == 0x01 {
+            let sys_lang = if layout::layout_is_arabic(current_hkl) {
                 Lang::Ar
             } else {
                 Lang::En
