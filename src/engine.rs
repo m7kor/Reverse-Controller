@@ -2750,6 +2750,18 @@ mod tests {
     use super::*;
     use crate::config::MouseSettings;
 
+    /// A configuration for tests that drive the engine.
+    ///
+    /// The engine pauses itself whenever the foreground window looks
+    /// fullscreen, and that heuristic also matches a maximised window — so
+    /// an engine test silently stops processing input depending on which
+    /// window happens to be focused when the suite runs. Turning the check
+    /// off keeps the tests hermetic: they exercise the input pipeline, not
+    /// the state of the desktop underneath it.
+    fn test_config() -> Config {
+        Config { disable_in_fullscreen: false, ..Config::default() }
+    }
+
     #[test]
     fn window_layer_maps_face_buttons_and_dpad_to_window_actions() {
         assert_eq!(window_layer_action(B_A), Some(Action::WindowToggleTopmost));
@@ -2803,7 +2815,7 @@ mod tests {
     #[test]
     fn disconnect_releases_digital_state_after_hardware_flag_clears() {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
-        let mut engine = Engine::new(xinput, Config::default());
+        let mut engine = Engine::new(xinput, test_config());
         let entry = engine.digital.first_mut().expect("default profile has buttons");
         entry.def.action = Action::DoNothing;
         entry.is_down = true;
@@ -2820,7 +2832,7 @@ mod tests {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
         let mut config = Config {
             enabled: false,
-            ..Config::default()
+            ..test_config()
         };
         config.controller.haptic_feedback = false;
         let mut engine = Engine::new(xinput, config);
@@ -2870,7 +2882,7 @@ mod tests {
     #[test]
     fn window_layer_takes_over_and_keeps_held_buttons_quiet_on_exit() {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
-        let mut engine = Engine::new(xinput, Config::default());
+        let mut engine = Engine::new(xinput, test_config());
         let bumpers = B_LEFT_SHOULDER | B_RIGHT_SHOULDER;
 
         engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: bumpers, ..Default::default() }));
@@ -2895,7 +2907,7 @@ mod tests {
     #[test]
     fn window_layer_waits_for_the_sticks_to_centre_before_moving_a_window() {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
-        let mut engine = Engine::new(xinput, Config::default());
+        let mut engine = Engine::new(xinput, test_config());
         let bumpers = B_LEFT_SHOULDER | B_RIGHT_SHOULDER;
 
         // Both bumpers down with the right stick already pushed.
@@ -2918,7 +2930,7 @@ mod tests {
     #[test]
     fn releasing_input_lets_go_of_the_keyboard_pointer_click() {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
-        let mut engine = Engine::new(xinput, Config::default());
+        let mut engine = Engine::new(xinput, test_config());
         engine.nav_mouse_down = true;
         engine.drag_locked = true;
         engine.release_all_if_needed();
@@ -2929,7 +2941,7 @@ mod tests {
     #[test]
     fn releasing_the_scroll_stick_drops_the_leftover_tick() {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
-        let mut engine = Engine::new(xinput, Config::default());
+        let mut engine = Engine::new(xinput, test_config());
         engine.move_state.scroll_accum_y = 0.9;
         engine.mouse_scroll((0.0, 0.0), 0.008, false);
         assert_eq!(engine.move_state.scroll_accum_y, 0.0);
@@ -2938,7 +2950,7 @@ mod tests {
     #[test]
     fn status_snapshot_uses_cached_connection_and_battery() {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
-        let mut engine = Engine::new(xinput, Config::default());
+        let mut engine = Engine::new(xinput, test_config());
         engine.was_connected = true;
         engine.battery_cache = Some((0x02, 0x01));
         let status = engine.runtime_status();
@@ -2973,7 +2985,7 @@ mod tests {
     #[cfg(feature = "gui")] // the keyboard overlay only exists with the GUI
     fn keyboard_engine(split: bool) -> (Engine, Arc<Mutex<VkNav>>) {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
-        let mut config = Config { disable_in_fullscreen: false, ..Config::default() };
+        let mut config = test_config();
         config.controller.haptic_feedback = false;
         let mut engine = Engine::new(xinput, config);
         let nav = Arc::new(Mutex::new(VkNav { split_mode: split, ..Default::default() }));
@@ -3048,7 +3060,7 @@ mod tests {
     #[test]
     fn disabled_engine_releases_once_and_then_stays_quiet() {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
-        let mut config = Config { enabled: false, ..Config::default() };
+        let mut config = Config { enabled: false, ..test_config() };
         config.controller.haptic_feedback = false;
         let mut engine = Engine::new(xinput, config);
         engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
@@ -3063,7 +3075,7 @@ mod tests {
     #[test]
     fn auto_profile_returns_to_the_users_choice() {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
-        let mut engine = Engine::new(xinput, Config { active_profile: "Mine".into(), ..Config::default() });
+        let mut engine = Engine::new(xinput, Config { active_profile: "Mine".into(), ..test_config() });
         engine.set_auto_profile("Game", Vec::new());
         assert_eq!(engine.config().active_profile, "Game");
         assert!(engine.changed_base_profile().is_none(), "an auto switch is never saved");
