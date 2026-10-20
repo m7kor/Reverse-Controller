@@ -1,4 +1,10 @@
-$ErrorActionPreference = 'Stop'
+# Cargo writes progress to stderr, which PowerShell 5.1 surfaces as a
+# NativeCommandError; 'Stop' would abort on the first "Compiling" line, so
+# rely on the explicit exit-code checks below instead.
+$ErrorActionPreference = 'Continue'
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    throw 'cargo is not on PATH'
+}
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
     & cargo test
