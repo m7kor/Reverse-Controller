@@ -104,7 +104,6 @@ pub fn paint_chrome(ui: &mut egui::Ui, area: egui::Rect, st: &ChromeStatus) -> C
         let resp = ui.interact(r, egui::Id::new(id), egui::Sense::click());
         let bp = ui.painter_at(r);
         let hovered = resp.hovered();
-        let pressed = hovered && ui.input(|i| i.pointer.primary_pressed());
         if hovered {
             bp.rect_filled(r, 6.0, hover_fill);
         } else if lit {
@@ -118,7 +117,11 @@ pub fn paint_chrome(ui: &mut egui::Ui, area: egui::Rect, st: &ChromeStatus) -> C
             C_TEXT_DIM
         };
         bp.text(r.center(), egui::Align2::CENTER_CENTER, glyph, icon(), col);
-        resp.clicked() || pressed
+        // `Response::clicked()` is the only click signal to use here. Asking
+        // for the press as well made every button fire twice — once on the
+        // press and once on the release — and a button that toggles
+        // something (the cheat sheet) then toggled it straight back off.
+        resp.clicked()
     };
 
     let help = button(ui, area.left() + 14.0, "vk_help", "?", st.hints_on, C_KEY_HOVER);
@@ -597,4 +600,68 @@ pub fn paint_hints(ui: &mut egui::Ui, area: egui::Rect, lang: Lang) -> bool {
         C_TEXT_DIM,
     );
     resp.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status() -> ChromeStatus {
+        ChromeStatus {
+            lang: Lang::En,
+            layer: Layer::Abc,
+            shift: ShiftState::Off,
+            caps: false,
+            ctrl: false,
+            alt: false,
+            altgr: false,
+            hints_on: false,
+        }
+    }
+
+    /// Click the chrome's help button and count how many frames report it.
+    ///
+    /// The button used to report a click on the press *and* on the release.
+    /// The cheat sheet it opens is a toggle, so the two clicks cancelled
+    /// each other out and the sheet could never be shown.
+    #[test]
+    fn a_chrome_button_reports_one_click_per_press() {
+        let ctx = egui::Context::default();
+        let area = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(300.0, 40.0));
+        // The help button sits at the left of the chrome strip.
+        let cy = area.top() + (CHROME_H - PAD) * 0.5 + 2.0;
+        let pos = egui::pos2(area.left() + 14.0, cy);
+
+        let mut reported = 0;
+        // Move onto the button, press, then release — the sequence a real
+        // pointer produces.
+        for pressed in [None, Some(true), Some(false)] {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let chrome = paint_chrome(ui, area, &status());
+                    if chrome.help {
+                        reported += 1;
+                    }
+                });
+            });
+        }
+        assert_eq!(reported, 1, "one press and release must be one click");
+    }
 }

@@ -58,13 +58,14 @@ pub fn paint_radial_menu(
         }
     }
 
-    let clicked = response.clicked() || ui.input(|i| i.pointer.primary_clicked());
-    if clicked {
-        if hovered_center {
-            chosen_slice = Some(8); // Cancel
-        } else if let Some(s) = hovered_slice.or(selected_slice) {
-            chosen_slice = Some(s);
-        }
+    // Only a click on the menu itself counts, and it acts on the slice under
+    // the pointer. Falling back to the highlighted slice made a click on the
+    // empty ring around the pie re-run the last action, and the app-wide
+    // pointer check made a click anywhere else in the app do the same.
+    //
+    // The centre button and the ring around it both dismiss the menu.
+    if response.clicked() {
+        chosen_slice = Some(hovered_slice.unwrap_or(8));
     }
 
     let active_slice = hovered_slice.or(selected_slice);
@@ -163,4 +164,65 @@ pub fn paint_radial_menu(
     );
 
     chosen_slice
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Click at a point and report what the menu chose.
+    fn click_at(ctx: &egui::Context, area: egui::Rect, pos: egui::Pos2, selected: Option<usize>) -> Option<usize> {
+        let mut chosen = None;
+        for pressed in [None, Some(true), Some(false)] {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(900.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(slice) = paint_radial_menu(ui, area, selected) {
+                        chosen = Some(slice);
+                    }
+                });
+            });
+        }
+        chosen
+    }
+
+    /// A click on the empty ring around the pie must dismiss the menu.
+    ///
+    /// It used to fall back to the highlighted slice, so a click on the
+    /// background re-ran the action that was selected a moment earlier.
+    #[test]
+    fn clicking_the_ring_around_the_pie_dismisses_it() {
+        let ctx = egui::Context::default();
+        let area = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(500.0, 500.0));
+        let center = area.center();
+        // The top slice, and the empty ring outside the pie.
+        let on_slice = egui::pos2(center.x, center.y - 120.0);
+        let on_ring = egui::pos2(center.x, center.y - 240.0);
+
+        // A slice under the pointer is chosen.
+        assert_eq!(click_at(&ctx, area, on_slice, None), Some(0));
+        // The ring is not a slice: it dismisses the menu, even though a
+        // slice is highlighted.
+        assert_eq!(
+            click_at(&ctx, area, on_ring, Some(0)),
+            Some(8),
+            "a click outside the slices must dismiss the menu, not run a slice"
+        );
+    }
 }
