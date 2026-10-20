@@ -165,6 +165,7 @@ extern "system" {
 #[link(name = "ole32")]
 extern "system" {
     fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> HRESULT;
+    fn CoUninitialize();
     fn CoCreateInstance(
         rclsid: *const GUID,
         pUnkOuter: *mut c_void,
@@ -301,7 +302,24 @@ pub fn query_master_volume() -> Option<(u32, bool)> {
             data4: [0x97, 0x22, 0x0C, 0xF7, 0x40, 0x78, 0x22, 0x9A],
         };
 
-        let _ = CoInitializeEx(std::ptr::null_mut(), 0);
+        // A COM apartment has to be opened on this thread before the audio
+        // objects are created, and closed again when it is done with.
+        // COINIT_MULTITHREADED
+        const COINIT_MULTITHREADED: u32 = 0;
+        // S_OK means the apartment was opened, S_FALSE that it was already
+        // open; both have to be closed again.
+        let com = CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED);
+        let opened = com >= 0;
+        // The apartment is closed on the way out, whichever way this goes.
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+        let _com = ComGuard(opened);
 
         let mut enumerator: *mut c_void = std::ptr::null_mut();
         let hr = CoCreateInstance(
@@ -373,12 +391,17 @@ pub fn query_master_volume() -> Option<(u32, bool)> {
 
         let mut vol: f32 = 0.0;
         let mut mute: i32 = 0;
-        let _ = get_scalar(endpoint, &mut vol);
+        let volume_ok = get_scalar(endpoint, &mut vol) == 0;
         let _ = get_mute(endpoint, &mut mute);
 
         let release_ep: FnRelease = std::mem::transmute(*vtable_ep.add(2));
         release_ep(endpoint);
 
+        // Without the level there is nothing to show: reporting "0%" would be
+        // a lie the user acts on.
+        if !volume_ok {
+            return None;
+        }
         Some(((vol * 100.0).round() as u32, mute != 0))
     }
 }
@@ -629,6 +652,63 @@ unsafe extern "system" fn osd_wnd_proc(
     }
 }
 
+/// A GDI object handle.
+///
+/// GDI objects belong to the process, not to a thread, and the HUD is
+/// drawn on its own thread, so the handle can be shared.
+#[derive(Clone, Copy)]
+struct GdiHandle(*mut c_void);
+unsafe impl Send for GdiHandle {}
+unsafe impl Sync for GdiHandle {}
+
+/// The GDI objects one size of the HUD is drawn with.
+#[derive(Clone, Copy)]
+struct HudResources {
+    icon: GdiHandle,
+    title: GdiHandle,
+    subtitle: GdiHandle,
+    background: GdiHandle,
+    border: GdiHandle,
+}
+
+/// The GDI objects the HUD draws with, one set per display scale.
+///
+/// The HUD repaints every 16 ms for as long as it is showing. Creating
+/// three fonts, a brush and a pen on each of those frames is a lot of
+/// churn for objects that only depend on the size of the display, so they
+/// are kept and reused. There is one set per scale in use, so the number of
+/// them is bounded by the number of different displays.
+unsafe fn hud_resources(scale: f32) -> HudResources {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static RESOURCES: OnceLock<Mutex<HashMap<i32, HudResources>>> = OnceLock::new();
+    let key = (scale * 100.0).round() as i32;
+    let cache = RESOURCES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(resources) = cache.get(&key) {
+        return *resources;
+    }
+    let px = |value: f32| -> i32 { (value * scale).round() as i32 };
+    let resources = HudResources {
+        icon: GdiHandle(CreateFontW(
+            px(28.0), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
+            to_wide("Segoe UI Emoji").as_ptr(),
+        )),
+        title: GdiHandle(CreateFontW(
+            px(17.0), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0,
+            to_wide("Segoe UI").as_ptr(),
+        )),
+        subtitle: GdiHandle(CreateFontW(
+            px(13.0), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
+            to_wide("Segoe UI").as_ptr(),
+        )),
+        background: GdiHandle(CreateSolidBrush(rgb(20, 20, 26))),
+        border: GdiHandle(CreatePen(0, px(1.0).max(1), rgb(65, 65, 80))),
+    };
+    cache.insert(key, resources);
+    resources
+}
+
 unsafe fn paint_osd(hwnd: HWND, hdc: HDC) {
     let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut rect);
@@ -644,6 +724,7 @@ unsafe fn paint_osd(hwnd: HWND, hdc: HDC) {
         .map(|state| state.scale)
         .unwrap_or(1.0);
     let px = |value: f32| -> i32 { (value * scale).round() as i32 };
+    let resources = hud_resources(scale);
 
     // Double buffer setup
     let mem_dc = CreateCompatibleDC(hdc);
@@ -651,38 +732,22 @@ unsafe fn paint_osd(hwnd: HWND, hdc: HDC) {
     let old_bmp = SelectObject(mem_dc, mem_bmp);
 
     // Deep sleek acrylic-dark background
-    let bg_color = rgb(20, 20, 26);
-    let bg_brush = CreateSolidBrush(bg_color);
-    let border_color = rgb(65, 65, 80);
-    let border_pen = CreatePen(0, px(1.0).max(1), border_color);
-
-    let old_brush = SelectObject(mem_dc, bg_brush);
-    let old_pen = SelectObject(mem_dc, border_pen);
+    let old_brush = SelectObject(mem_dc, resources.background.0);
+    let old_pen = SelectObject(mem_dc, resources.border.0);
 
     // Rounded rectangle border
     RoundRect(mem_dc, 0, 0, w, h, px(20.0), px(20.0));
 
     SelectObject(mem_dc, old_brush);
     SelectObject(mem_dc, old_pen);
-    DeleteObject(bg_brush);
-    DeleteObject(border_pen);
 
     SetBkMode(mem_dc, TRANSPARENT_BK);
 
     let lock = LIVE_STATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(state) = lock.as_ref() {
-        let font_icon = CreateFontW(
-            px(28.0), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
-            to_wide("Segoe UI Emoji").as_ptr(),
-        );
-        let font_title = CreateFontW(
-            px(17.0), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0,
-            to_wide("Segoe UI").as_ptr(),
-        );
-        let font_sub = CreateFontW(
-            px(13.0), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
-            to_wide("Segoe UI").as_ptr(),
-        );
+        let font_icon = resources.icon.0;
+        let font_title = resources.title.0;
+        let font_sub = resources.subtitle.0;
 
         // Draw Icon
         let old_f = SelectObject(mem_dc, font_icon);
@@ -737,10 +802,9 @@ unsafe fn paint_osd(hwnd: HWND, hdc: HDC) {
             DrawTextW(mem_dc, sub_wide.as_ptr(), -1, &mut sub_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         }
 
+        // The fonts are shared with every other frame, so they are put back
+        // rather than deleted.
         SelectObject(mem_dc, old_f);
-        DeleteObject(font_icon);
-        DeleteObject(font_title);
-        DeleteObject(font_sub);
     }
 
     // Blit from double buffer

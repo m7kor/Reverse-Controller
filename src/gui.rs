@@ -2287,7 +2287,13 @@ impl eframe::App for SettingsApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm = Some(Confirm::CloseUnsaved);
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.confirm.is_none() {
+        // Escape closes the window — but not while a text field has the
+        // keyboard, where Escape belongs to the field. Closing there threw
+        // away whatever was being typed.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            && self.confirm.is_none()
+            && !ctx.wants_keyboard_input()
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::S)) && self.is_dirty() {

@@ -131,6 +131,7 @@ extern "system" {
     fn EnumWindows(lpEnumFunc: unsafe extern "system" fn(HWND, LPARAM) -> BOOL, lParam: LPARAM) -> BOOL;
     fn SetCursor(hCursor: *mut c_void) -> *mut c_void;
     fn LoadCursorW(hInstance: *mut c_void, lpCursorName: usize) -> *mut c_void;
+    fn IsWindow(hWnd: HWND) -> BOOL;
     fn PeekMessageW(lpMsg: *mut MSG, hWnd: HWND, min: u32, max: u32, remove: u32) -> BOOL;
     fn SetTimer(hWnd: HWND, id: usize, elapsed: u32, callback: *mut c_void) -> usize;
     fn KillTimer(hWnd: HWND, id: usize) -> BOOL;
@@ -279,33 +280,31 @@ unsafe extern "system" fn enum_snap_windows(w: HWND, lparam: LPARAM) -> BOOL {
     1
 }
 
+/// The cursor shape currently shown, so it is only set when it changes.
+///
+/// The hook runs on every mouse move. Loading and setting the cursor each
+/// time is thousands of pointless calls a second, and every one of them
+/// makes the cursor redraw.
+static DRAG_CURSOR: AtomicU32 = AtomicU32::new(0);
+
 fn set_drag_cursor(mode: Option<&MouseDragMode>) {
+    let id = match mode {
+        Some(MouseDragMode::Move { .. }) => 32646, // IDC_SIZEALL
+        Some(MouseDragMode::Resize { quadrant, .. }) => match quadrant {
+            ResizeQuadrant::TopLeft | ResizeQuadrant::BottomRight => 32642, // IDC_SIZENWSE
+            ResizeQuadrant::TopRight | ResizeQuadrant::BottomLeft => 32643, // IDC_SIZENESW
+            ResizeQuadrant::Left | ResizeQuadrant::Right => 32644,          // IDC_SIZEWE
+            ResizeQuadrant::Top | ResizeQuadrant::Bottom => 32645,          // IDC_SIZENS
+        },
+        None => 32512, // IDC_ARROW
+    };
+    if DRAG_CURSOR.swap(id, Ordering::Relaxed) == id {
+        return; // already showing this one
+    }
     unsafe {
-        match mode {
-            Some(MouseDragMode::Move { .. }) => {
-                let cur = LoadCursorW(std::ptr::null_mut(), 32646 /* IDC_SIZEALL */);
-                if !cur.is_null() {
-                    SetCursor(cur);
-                }
-            }
-            Some(MouseDragMode::Resize { quadrant, .. }) => {
-                let id = match quadrant {
-                    ResizeQuadrant::TopLeft | ResizeQuadrant::BottomRight => 32642, // IDC_SIZENWSE
-                    ResizeQuadrant::TopRight | ResizeQuadrant::BottomLeft => 32643, // IDC_SIZENESW
-                    ResizeQuadrant::Left | ResizeQuadrant::Right => 32644,          // IDC_SIZEWE
-                    ResizeQuadrant::Top | ResizeQuadrant::Bottom => 32645,          // IDC_SIZENS
-                };
-                let cur = LoadCursorW(std::ptr::null_mut(), id);
-                if !cur.is_null() {
-                    SetCursor(cur);
-                }
-            }
-            None => {
-                let arrow = LoadCursorW(std::ptr::null_mut(), 32512 /* IDC_ARROW */);
-                if !arrow.is_null() {
-                    SetCursor(arrow);
-                }
-            }
+        let cur = LoadCursorW(std::ptr::null_mut(), id as usize);
+        if !cur.is_null() {
+            SetCursor(cur);
         }
     }
 }
@@ -396,6 +395,32 @@ fn magnetic_snap_y(
         .iter()
         .find(|(distance, _)| *distance <= snap_dist)
         .map(|(distance, value)| (*distance, *value))
+}
+
+/// The rectangle a window is moved or resized from, as (left, top, width, height).
+///
+/// A maximized window reports the rectangle of the screen it fills, which is
+/// not what it should be moved or resized from — the restored rectangle is.
+/// `GetWindowPlacement` holds that, and for a window that is not maximized
+/// it is the same as the current one.
+fn window_rect_for_drag(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let mut placement: WINDOWPLACEMENT = std::mem::zeroed();
+        placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        if GetWindowPlacement(hwnd, &mut placement) != 0 {
+            let r = placement.rcNormalPosition;
+            let width = (r.right - r.left).max(1);
+            let height = (r.bottom - r.top).max(1);
+            return Some((r.left, r.top, width, height));
+        }
+        let mut rect: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut rect) != 0 {
+            let width = (rect.right - rect.left).max(1);
+            let height = (rect.bottom - rect.top).max(1);
+            return Some((rect.left, rect.top, width, height));
+        }
+        None
+    }
 }
 
 /// Detect quadrant from point `(cx, cy)` within window `rect`.
@@ -529,16 +554,13 @@ pub fn move_window_relative(
         if IsZoomed(root) != 0 {
             ShowWindowAsync(root, SW_RESTORE);
         }
-        let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(root, &mut rect) != 0 {
-            let width = rect.right - rect.left;
-            let height = rect.bottom - rect.top;
-            let mut new_x = rect.left + dx;
-            let mut new_y = rect.top + dy;
+        if let Some((left, top, width, height)) = window_rect_for_drag(root) {
+            let mut new_x = left + dx;
+            let mut new_y = top + dy;
 
             if snap_to_edges && snap_distance > 0 {
-                let cx = (rect.left + rect.right) / 2;
-                let cy = (rect.top + rect.bottom) / 2;
+                let cx = left + width / 2;
+                let cy = top + height / 2;
                 let (wa_x, wa_y, wa_w, wa_h) = crate::platform::work_area_at(cx, cy);
                 let wa_right = wa_x + wa_w;
                 let wa_bottom = wa_y + wa_h;
@@ -687,19 +709,13 @@ pub fn resize_window_relative(
         if IsZoomed(root) != 0 {
             ShowWindowAsync(root, SW_RESTORE);
         }
-        let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(root, &mut rect) != 0 {
+        if let Some((rect_left, rect_top, rect_width, rect_height)) = window_rect_for_drag(root) {
             // The work area of the monitor the window is on.
-            let cx = (rect.left + rect.right) / 2;
-            let cy = (rect.top + rect.bottom) / 2;
+            let cx = rect_left + rect_width / 2;
+            let cy = rect_top + rect_height / 2;
             let work_area = crate::platform::work_area_at(cx, cy);
             let (left, top, width, height) = resized_rect(
-                (
-                    rect.left,
-                    rect.top,
-                    rect.right - rect.left,
-                    rect.bottom - rect.top,
-                ),
+                (rect_left, rect_top, rect_width, rect_height),
                 dx,
                 dy,
                 quadrant,
@@ -824,6 +840,7 @@ pub fn toggle_roll_up(root: HWND) {
         // lock still holds the data we need, so recover from it instead.
         let mut rolled_map = ROLLED_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
         let map = rolled_map.get_or_insert_with(HashMap::new);
+        prune_dead_windows(map);
 
         if let Some(orig_h) = map.remove(&id) {
             let mut rect: RECT = std::mem::zeroed();
@@ -862,6 +879,17 @@ pub fn toggle_roll_up(root: HWND) {
     }
 }
 
+/// Drop the entries whose window has gone.
+///
+/// Windows reuses window handles, so a window that was closed leaves an
+/// entry behind — and a later window that gets the same handle would
+/// inherit it, coming up with the transparency or the rolled-up height of
+/// a window that has nothing to do with it. The map would also grow for
+/// as long as the app runs.
+fn prune_dead_windows<T>(map: &mut HashMap<usize, T>) {
+    map.retain(|id, _| unsafe { IsWindow(*id as HWND) != 0 });
+}
+
 /// Cycle or step window transparency (opacity between 30% and 100%).
 pub fn cycle_transparency(root: HWND, step_percent: u8) {
     if root.is_null() {
@@ -872,6 +900,7 @@ pub fn cycle_transparency(root: HWND, step_percent: u8) {
     // hook, and a panic in an `extern "system"` callback aborts the process.
     let mut op_map = WINDOW_OPACITY.lock().unwrap_or_else(|e| e.into_inner());
     let map = op_map.get_or_insert_with(HashMap::new);
+    prune_dead_windows(map);
     let cur_alpha = *map.get(&id).unwrap_or(&255);
 
     let step = ((step_percent as f32 / 100.0) * 255.0).round() as u8;
@@ -1367,8 +1396,15 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
         WM_LBUTTONUP => {
             set_drag_cursor(None);
             IS_DRAGGING.store(false, Ordering::Relaxed);
+            // The left button moves a window, the right button resizes one.
+            // Only end the drag this button started: taking any drag here
+            // would let a stray click cancel a resize in progress.
             let was_dragging = if let Ok(mut drag) = ACTIVE_DRAG.lock() {
-                drag.take()
+                if matches!(drag.as_ref(), Some(MouseDragMode::Move { .. })) {
+                    drag.take()
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -1379,18 +1415,22 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                     let wa_y = work_area.1;
                     let wa_right = wa_x + work_area.2;
                     let wa_bottom = wa_y + work_area.3;
+                    // The corner zones are as wide as the snap distance, so
+                    // they follow the setting the user chose.
+                    let snap_dist = ALTSNAP_SNAP_DIST.load(Ordering::Relaxed).max(1);
+                    let corner = snap_dist;
 
                     let total_moved = (pt.x - start_cursor.0).abs() + (pt.y - start_cursor.1).abs();
-                    if !(unmaximized && total_moved < 30) {
+                    if !(unmaximized && total_moved < snap_dist * 2) {
                         if pt.y <= wa_y {
                             ShowWindowAsync(hwnd as HWND, SW_MAXIMIZE);
-                        } else if pt.x <= wa_x && pt.y <= wa_y + 40 {
+                        } else if pt.x <= wa_x && pt.y <= wa_y + corner {
                             snap_window(hwnd as HWND, SnapQuadrant::TopLeft);
-                        } else if pt.x >= wa_right - 1 && pt.y <= wa_y + 40 {
+                        } else if pt.x >= wa_right - 1 && pt.y <= wa_y + corner {
                             snap_window(hwnd as HWND, SnapQuadrant::TopRight);
-                        } else if pt.x <= wa_x && pt.y >= wa_bottom - 40 {
+                        } else if pt.x <= wa_x && pt.y >= wa_bottom - corner {
                             snap_window(hwnd as HWND, SnapQuadrant::BottomLeft);
-                        } else if pt.x >= wa_right - 1 && pt.y >= wa_bottom - 40 {
+                        } else if pt.x >= wa_right - 1 && pt.y >= wa_bottom - corner {
                             snap_window(hwnd as HWND, SnapQuadrant::BottomRight);
                         } else if pt.x <= wa_x {
                             snap_window(hwnd as HWND, SnapQuadrant::LeftHalf);
@@ -1405,8 +1445,13 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
         WM_RBUTTONUP => {
             set_drag_cursor(None);
             IS_DRAGGING.store(false, Ordering::Relaxed);
+            // The right button resizes a window; the left one moves it.
             let was_resizing = if let Ok(mut drag) = ACTIVE_DRAG.lock() {
-                drag.take().is_some()
+                if matches!(drag.as_ref(), Some(MouseDragMode::Resize { .. })) {
+                    drag.take().is_some()
+                } else {
+                    false
+                }
             } else {
                 false
             };
