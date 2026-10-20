@@ -1484,22 +1484,66 @@ fn monitor_work_area(mon: *mut c_void) -> Option<(i32, i32, i32, i32)> {
     }
 }
 
-/// Work area of the monitor the user is working on: the one holding the
-/// window being typed into, else the foreground window, else the cursor.
-pub fn work_area_active() -> (i32, i32, i32, i32) {
+/// The monitor the user is working on: the one holding the focused window,
+/// else the foreground window, else the one under the cursor.
+fn active_monitor() -> *mut c_void {
     let ov = overlay_hwnd();
     let target = FOREGROUND.load(std::sync::atomic::Ordering::SeqCst);
     let fg = foreground_hwnd();
     for hwnd in [target, fg] {
         if hwnd != 0 && hwnd != ov && unsafe { IsWindow(hwnd as HWND) } != 0 {
             let mon = unsafe { MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST) };
-            if let Some(area) = monitor_work_area(mon) {
-                return area;
+            if !mon.is_null() {
+                return mon;
             }
         }
     }
-    if let Some((x, y)) = crate::win32::get_cursor_pos() {
-        return work_area_at(x, y);
+    let point = crate::win32::get_cursor_pos().map(|(x, y)| POINT { x, y }).unwrap_or(POINT { x: 0, y: 0 });
+    unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) }
+}
+
+/// The effective DPI of a monitor: 96 on a display at 100%.
+///
+/// `GetDpiForMonitor` lives in shcore.dll. It is the only way to ask about a
+/// monitor the process has no window on.
+fn monitor_dpi(mon: *mut c_void) -> u32 {
+    #[link(name = "shcore")]
+    extern "system" {
+        fn GetDpiForMonitor(
+            hmonitor: *mut c_void,
+            dpi_type: i32,
+            dpi_x: *mut u32,
+            dpi_y: *mut u32,
+        ) -> i32;
+    }
+    /// MDT_EFFECTIVE_DPI
+    const MDT_EFFECTIVE_DPI: i32 = 0;
+    if mon.is_null() {
+        return 96;
+    }
+    let (mut x, mut y) = (96u32, 96u32);
+    unsafe {
+        if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut x, &mut y) != 0 {
+            return 96;
+        }
+    }
+    x.clamp(48, 480)
+}
+
+/// The DPI of the monitor the user is working on.
+///
+/// The process is per-monitor DPI aware, so a window that draws with fixed
+/// pixel sizes has to scale them by this factor or it comes out at the
+/// wrong size on a display that is not at 100%.
+pub fn active_monitor_dpi() -> u32 {
+    monitor_dpi(active_monitor())
+}
+
+/// Work area of the monitor the user is working on: the one holding the
+/// window being typed into, else the foreground window, else the cursor.
+pub fn work_area_active() -> (i32, i32, i32, i32) {
+    if let Some(area) = monitor_work_area(active_monitor()) {
+        return area;
     }
     work_area()
 }
@@ -2219,6 +2263,51 @@ pub fn set_autostart(enable: bool, exe_path: &str) -> Result<(), String> {
 /// non-interactive window station or null desktop, causing `GetForegroundWindow()` to return NULL,
 /// `Shell_NotifyIcon` to return 0x80004005, and `SendInput` to fail with ERROR_ACCESS_DENIED (5).
 /// Calling this ensures input injection and tray notification work smoothly.
+/// Make this process per-monitor DPI aware.
+///
+/// The window-management code mixes two coordinate spaces: the cursor
+/// position reported by the low-level mouse hook, which is in physical
+/// pixels, and the window rectangles from `GetWindowRect`, which a
+/// DPI-unaware process gets in virtualised (96 DPI) units. On a display
+/// that is not at 100% the two do not match, and a window slides away
+/// from the cursor instead of following it.
+///
+/// The call has to happen before the first window exists and it applies to
+/// the whole process. The virtual keyboard's winit event loop sets the same
+/// context, but that runs on its own thread and after the overlay window
+/// has already been created, so the order cannot be relied on.
+///
+/// Failing to set it is not fatal: the app still works, the pointer just
+/// drifts on scaled displays.
+pub fn set_dpi_awareness() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+        fn SetProcessDpiAwareness(value: i32) -> i32;
+    }
+    // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    const PER_MONITOR_AWARE_V2: isize = -4;
+    // PROCESS_PER_MONITOR_DPI_AWARE
+    const PROCESS_PER_MONITOR_DPI_AWARE: i32 = 2;
+
+    unsafe {
+        // S_OK (0) means it was set, S_FALSE (1) means the process was
+        // already aware; anything else means the call was refused.
+        let result = SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2);
+        if result < 0 {
+            // Windows 8.1 and older, or a process that already created a
+            // window: fall back to the older, less precise mode.
+            let fallback = SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+            if fallback < 0 {
+                log_debug(&format!(
+                    "[dpi] could not become per-monitor aware (0x{result:X}/0x{fallback:X}); \
+                     window dragging may drift on scaled displays"
+                ));
+            }
+        }
+    }
+}
+
 pub fn attach_to_interactive_desktop() {
     #[link(name = "user32")]
     extern "system" {

@@ -107,6 +107,9 @@ fn set_timer_resolution(period: u32) {
 }
 
 fn main() {
+    // Before anything can create a window: the window-management code needs
+    // the cursor position and the window rectangles to be in the same units.
+    platform::set_dpi_awareness();
     std::panic::set_hook(Box::new(|info| {
         let msg = format!("[PANIC] {info}");
         platform::log_debug(&msg);
