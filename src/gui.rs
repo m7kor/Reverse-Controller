@@ -281,6 +281,10 @@ fn action_catalog() -> Vec<CatalogEntry> {
         (G::System, "Settings (Win+I)", "إعدادات ويندوز (Win+I)", combo(&[K::LWin, K::I])),
         (G::System, "Quick Settings (Win+A)", "الإعدادات السريعة (Win+A)", combo(&[K::LWin, K::A])),
         (G::System, "Notifications (Win+N)", "الإشعارات (Win+N)", combo(&[K::LWin, K::N])),
+        // The hidden-icons flyout is the only door to the system tray, so
+        // anything living there (clipboard managers, cloud clients, chat
+        // apps, antivirus) would otherwise need a physical mouse.
+        (G::System, "System Tray Icons (Win+B)", "أيقونات شريط النظام (Win+B)", combo(&[K::LWin, K::B])),
         (G::System, "Screenshot Snip (Win+Shift+S)", "لقطة شاشة (Win+Shift+S)", combo(&[K::LWin, K::LShift, K::S])),
         (G::System, "Magnifier Zoom In (Win+=)", "المكبر: تكبير (Win+=)", combo(&[K::LWin, K::OemPlus])),
         (G::System, "Magnifier Zoom Out (Win+-)", "المكبر: تصغير (Win+-)", combo(&[K::LWin, K::OemMinus])),
@@ -2449,6 +2453,23 @@ mod tests {
         for group in ActionGroup::ALL {
             assert!(catalog.iter().any(|(g, ..)| *g == group), "{group:?} is empty");
         }
+    }
+
+    #[test]
+    fn the_system_tray_is_reachable_from_the_controller() {
+        // The hidden-icons flyout is the only door into the system tray, and
+        // the app turns off the native gamepad navigation that used to
+        // cover it. Without this binding, anything living in the tray (a
+        // clipboard manager, a cloud client, a chat app, antivirus) would
+        // still need a physical mouse.
+        let catalog = action_catalog();
+        assert!(
+            catalog.iter().any(|(_, _, _, act)| matches!(
+                act,
+                Action::Combo(keys) if keys == &[Key::LWin, Key::B]
+            )),
+            "the shortcut library must offer the notification area"
+        );
     }
 
     #[test]
