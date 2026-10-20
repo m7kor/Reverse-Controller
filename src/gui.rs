@@ -197,13 +197,19 @@ type CatalogEntry = (ActionGroup, &'static str, &'static str, Action);
 
 /// Every action a button can be given in Settings — the shortcuts that make a
 /// controller a complete replacement for the mouse and keyboard.
-fn action_catalog() -> Vec<CatalogEntry> {
+///
+/// The list is built once and kept: the settings window asks for it on every
+/// frame, and rebuilding ninety entries — ten of which own a vector — each
+/// time was a lot of garbage for a constant.
+fn action_catalog() -> &'static [CatalogEntry] {
     use ActionGroup as G;
     use Key as K;
-    let key = |k: Key| Action::Key { key: k, repeat: false };
-    let held = |k: Key| Action::Key { key: k, repeat: true };
-    let combo = |keys: &[Key]| Action::Combo(keys.to_vec());
-    vec![
+    static CATALOG: std::sync::OnceLock<Vec<CatalogEntry>> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let key = |k: Key| Action::Key { key: k, repeat: false };
+        let held = |k: Key| Action::Key { key: k, repeat: true };
+        let combo = |keys: &[Key]| Action::Combo(keys.to_vec());
+        vec![
         (G::Mouse, "Left Click", "النقر الأيسر بالماوس", Action::MouseClick(MouseButton::Left)),
         (G::Mouse, "Right Click", "النقر الأيمن بالماوس", Action::MouseClick(MouseButton::Right)),
         (G::Mouse, "Middle Click", "النقر الأوسط بالماوس", Action::MouseClick(MouseButton::Middle)),
@@ -307,7 +313,8 @@ fn action_catalog() -> Vec<CatalogEntry> {
         (G::App, "Previous Profile", "البروفايل السابق", Action::PrevProfile),
         (G::App, "Turn Off Controller", "إيقاف تشغيل يد التحكم", Action::TurnOffController),
         (G::App, "Disabled", "معطل", Action::DoNothing),
-    ]
+        ]
+    })
 }
 
 /// Do two actions mean the same shortcut? Auto-repeat is a detail of a key
@@ -341,7 +348,7 @@ fn key_name(k: Key) -> String {
 }
 
 fn format_action(action: &Action, lang: GuiLang) -> String {
-    if let Some((_, en, ar_str, _)) = action_catalog().into_iter().find(|(_, _, _, a)| same_shortcut(a, action)) {
+    if let Some((_, en, ar_str, _)) = action_catalog().iter().find(|(_, _, _, a)| same_shortcut(a, action)) {
         return t(en, ar_str, lang);
     }
     match action {
@@ -817,8 +824,13 @@ impl SettingsApp {
         self.status_error = true;
     }
 
+    /// Whether the settings on screen differ from the ones on disk.
+    ///
+    /// The two configurations are compared directly. Building a JSON tree
+    /// out of both of them, as this used to, happened on every frame of the
+    /// window.
     fn is_dirty(&self) -> bool {
-        serde_json::to_value(&self.working).ok() != serde_json::to_value(&self.baseline).ok()
+        self.working != self.baseline
     }
 
     fn refresh_profiles(&mut self) {
@@ -2436,6 +2448,15 @@ pub fn open_settings_on(config_path: &std::path::Path, page: Option<&str>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_shortcut_catalog_is_built_once() {
+        // The settings window asks for the catalog on every frame, and the
+        // list owns a vector per combination.
+        let first = action_catalog().as_ptr();
+        let second = action_catalog().as_ptr();
+        assert_eq!(first, second, "the catalog must not be rebuilt");
+    }
 
     #[test]
     fn every_catalog_entry_has_both_languages_and_a_unique_action() {

@@ -8,7 +8,7 @@ use crate::bindings::{default_profile, PadBindingDef};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MouseSettings {
     #[serde(default = "d_speed")]
     pub speed: f32,
@@ -141,7 +141,7 @@ impl Default for MouseSettings {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ControllerSettings {
     #[serde(default = "d_lz")]
     pub left_stick_dead_zone: u16,
@@ -236,7 +236,7 @@ impl Default for AltSnapSettings {
 ///
 /// Lives here rather than in `vkeyboard` because the whole point is that the
 /// layout survives a restart, and the config is compiled even without the GUI.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KeyboardPrefs {
     /// Remember the on-screen position so the keyboard reopens where the user
     /// dragged it. When false it reopens bottom-centre.
@@ -436,7 +436,7 @@ pub enum KeyboardPosition {
     FloatBottom,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "d_true")]
     pub enabled: bool,

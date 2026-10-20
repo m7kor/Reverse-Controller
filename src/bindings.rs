@@ -50,7 +50,7 @@ impl Input {
 }
 
 /// One binding: an input, an optional active modifier, and the action to run.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PadBindingDef {
     pub input: Input,
     #[serde(default, skip_serializing_if = "Option::is_none")]
