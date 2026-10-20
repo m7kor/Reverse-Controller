@@ -423,6 +423,10 @@ pub fn num_layer(lang: Lang) -> Vec<Vec<KDef>> {
 pub fn ar_abc() -> Vec<Vec<KDef>> {
     let r1 = vec![
         KDef::spec("Esc", Act::Key(NavKey::Escape), 1.35),
+        // ذ is the leftmost key of the number row on the Windows Arabic (101)
+        // layout — the OEM_3 key, immediately left of "1" — which is also
+        // where char_to_nav_key expects it. It belongs here, not further down.
+        KDef::ar_shift('\u{0630}', '\u{0651}', '`'), // ذ -> ّ (Shadda)
         KDef::digit('1', '!'),
         KDef::digit('2', '@'),
         KDef::digit('3', '#'),
@@ -489,7 +493,6 @@ pub fn ar_abc() -> Vec<Vec<KDef>> {
     let r4 = {
         let mut v = vec![KDef::spec("Shift", Act::Shift, 2.25)];
         for (a, s, l) in [
-            ('\u{0630}', '\u{0651}', '`'), // ذ -> ّ (Shadda)
             ('\u{0626}', '~', 'z'),         // ئ -> ~
             ('\u{0621}', '\u{0652}', 'x'), // ء -> ْ (Sukun)
             ('\u{0624}', '}', 'c'),         // ؤ -> }

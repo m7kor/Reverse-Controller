@@ -1921,11 +1921,83 @@ mod tests {
         }
     }
 
+    /// The Windows Arabic (101) layout as (letter, physical key) pairs.
+    ///
+    /// This is the spec the virtual keyboard has to match: every Arabic
+    /// letter sits on one specific physical key, and the small corner hint
+    /// drawn on each key shows that key. Asserting the whole table keeps the
+    /// layout honest — an earlier version had ذ at the head of row 4, which
+    /// pushed every other row-4 letter one key to the left and left ذ
+    /// unreachable from the keyboard.
+    const ARABIC_101: &[(&str, &str)] = &[
+        // Number row: ذ is the leftmost key of the row (OEM_3), left of "1".
+        ("\u{0630}", "`"),
+        // Row 2.
+        ("\u{0636}", "q"), ("\u{0635}", "w"), ("\u{062B}", "e"), ("\u{0642}", "r"),
+        ("\u{0641}", "t"), ("\u{063A}", "y"), ("\u{0639}", "u"), ("\u{0647}", "i"),
+        ("\u{062E}", "o"), ("\u{062D}", "p"), ("\u{062C}", "["), ("\u{062F}", "]"),
+        // Row 3.
+        ("\u{0634}", "a"), ("\u{0633}", "s"), ("\u{064A}", "d"), ("\u{0628}", "f"),
+        ("\u{0644}", "g"), ("\u{0627}", "h"), ("\u{062A}", "j"), ("\u{0646}", "k"),
+        ("\u{0645}", "l"), ("\u{0643}", ";"), ("\u{0637}", "'"),
+        // Row 4.
+        ("\u{0626}", "z"), ("\u{0621}", "x"), ("\u{0624}", "c"), ("\u{0631}", "v"),
+        ("\u{0644}\u{0627}", "b"), ("\u{0649}", "n"), ("\u{0629}", "m"),
+        ("\u{0648}", ","), ("\u{0632}", "."), ("\u{0638}", "/"),
+    ];
+
+    /// The Arabic letter keys of a layout, in reading order.
+    fn arabic_letter_keys(rows: &[Vec<layout::KDef>]) -> Vec<(&'static str, Option<&'static str>)> {
+        rows.iter()
+            .flatten()
+            .filter(|k| matches!(k.act, Act::Char(..) | Act::CharOrStr(..) | Act::Str(..)))
+            .filter(|k| k.label.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)))
+            .map(|k| (k.label, k.alt))
+            .collect()
+    }
+
     #[test]
-    fn arabic_row4_has_balanced_letter_keys() {
+    fn arabic_layout_matches_the_windows_arabic_101_letter_positions() {
+        let rows = layout::ar_abc();
+        let expected: Vec<(&str, Option<&str>)> =
+            ARABIC_101.iter().map(|(letter, hint)| (*letter, Some(*hint))).collect();
+        assert_eq!(
+            arabic_letter_keys(&rows),
+            expected,
+            "the Arabic layout must place every letter on its Windows Arabic (101) key"
+        );
+    }
+
+    #[test]
+    fn arabic_corner_hints_agree_with_the_virtual_key_map() {
+        // The corner hint and the physical virtual key have to be the same
+        // key, otherwise a shortcut like Ctrl+ذ would act on a different
+        // letter than the one the user pointed at.
+        for (letter, hint) in ARABIC_101 {
+            // The lam-alef ligature is emitted as a string, so it never goes
+            // through the virtual-key map; only single letters do.
+            let mut chars = letter.chars();
+            let (Some(ch), None) = (chars.next(), chars.next()) else { continue };
+            let Some(expected) = layout::char_to_nav_key(hint.chars().next().unwrap()) else {
+                continue;
+            };
+            let Some(actual) = layout::char_to_nav_key(ch) else { continue };
+            assert_eq!(
+                actual, expected,
+                "{letter} is drawn on the {hint} key but maps to a different virtual key"
+            );
+        }
+    }
+
+    #[test]
+    fn arabic_row4_has_the_ten_letters_of_the_windows_layout() {
         let rows = layout::ar_abc();
         let r4 = &rows[3];
-        assert_eq!(r4.len(), 13, "Arabic row 4 should have 13 keys (Shift + 11 letters + Shift)");
+        assert_eq!(
+            r4.len(),
+            12,
+            "Arabic row 4 is Shift + 10 letters + Shift on the Windows Arabic (101) layout"
+        );
     }
 
     #[test]
