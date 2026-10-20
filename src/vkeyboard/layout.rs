@@ -59,8 +59,6 @@ pub enum Glyph {
     Text,
     Win,
     Enter,
-    #[allow(dead_code)]
-    ShiftEnter,
     Backspace,
 }
 
@@ -84,8 +82,6 @@ pub enum Act {
     Space,
     Tab,
     Lang,
-    #[allow(dead_code)]
-    Close,
     /// Toggle the digits/symbols layer.
     ToggleLayer,
     /// Latched modifiers: pressing the key arms it, the next key uses it.
@@ -110,8 +106,6 @@ pub enum Act {
     CloseActiveWindow,
     ClearTyped,
     AcceptPrediction(&'static str),
-    #[allow(dead_code)]
-    FlipPosition,
     ToggleSplitMode,
 }
 
@@ -183,11 +177,6 @@ impl KDef {
     pub fn sym(c: char) -> Self {
         Self::new(ch_str(c), Act::Char(c, None))
     }
-    /// Arabic letter: big Arabic glyph + small Latin/digit in the corner.
-    #[allow(dead_code)]
-    pub fn ar(arabic: char, corner: char) -> Self {
-        Self { alt: Some(ch_str(corner)), ..Self::new(ch_str(arabic), Act::Char(arabic, None)) }
-    }
     /// Arabic letter with shift variant: big Arabic glyph + shifted variant + small Latin in corner.
     pub fn ar_shift(arabic: char, shifted: char, corner: char) -> Self {
         Self {
@@ -207,11 +196,6 @@ impl KDef {
     /// Arabic letter that emits the ligature "لا".
     pub fn ar_ligature(corner: char) -> Self {
         Self { alt: Some(ch_str(corner)), ..Self::new("لا", Act::Str("لا")) }
-    }
-    /// A diacritic, shown over a dotted circle so it is visible on its own.
-    #[allow(dead_code)]
-    pub fn ar_mark(mark: char) -> Self {
-        Self::new(intern(&format!("\u{25CC}{mark}")), Act::Char(mark, None))
     }
 }
 

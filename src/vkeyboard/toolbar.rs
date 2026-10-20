@@ -2,8 +2,8 @@
 
 use super::layout::{intern, Act, Lang};
 use super::render::{
-    C_ACCENT, C_ACCENT_GLOW, C_ACCENT_HOVER, C_ACCENT_SUBTLE, C_CLOSE_HOVER, C_KEY_HOVER,
-    C_ON_ACCENT, C_TEXT, C_TEXT_DIM,
+    C_ACCENT, C_ACCENT_GLOW, C_ACCENT_HOVER, C_CLOSE_HOVER, C_KEY_HOVER, C_ON_ACCENT, C_TEXT,
+    C_TEXT_DIM,
 };
 use eframe::egui;
 use std::time::Duration;
@@ -33,7 +33,6 @@ pub fn paint_toolbar(
     struct RightBtn {
         label: String,
         act: Act,
-        is_primary: bool,
         col_idx: usize,
     }
 
@@ -61,7 +60,6 @@ pub fn paint_toolbar(
         btns.push(RightBtn {
             label,
             act,
-            is_primary: false,
             col_idx: col,
         });
     };
@@ -81,7 +79,6 @@ pub fn paint_toolbar(
                     p.to_string()
                 },
                 act: Act::AcceptPrediction(intern(p)),
-                is_primary: false,
                 col_idx: start_col + i,
             });
         }
@@ -261,16 +258,6 @@ pub fn paint_toolbar(
 
         let (fill, stroke, text_col) = if is_focus {
             (C_ACCENT, egui::Stroke::new(1.5_f32, C_ACCENT_HOVER), C_ON_ACCENT)
-        } else if btn.is_primary {
-            if hovered {
-                (C_ACCENT, egui::Stroke::NONE, C_ON_ACCENT)
-            } else {
-                (
-                    C_ACCENT_SUBTLE,
-                    egui::Stroke::new(1.0_f32, C_ACCENT),
-                    C_ACCENT_HOVER,
-                )
-            }
         } else if hovered {
             (C_KEY_HOVER, egui::Stroke::NONE, C_TEXT)
         } else {

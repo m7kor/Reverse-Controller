@@ -44,7 +44,6 @@ const IDC_ARROW: usize = 32512;
 const NIM_ADD: u32 = 0x0000_0000;
 const NIM_MODIFY: u32 = 0x0000_0001;
 const NIM_DELETE: u32 = 0x0000_0002;
-const NIM_SETVERSION: u32 = 0x0000_0004;
 const NIF_MESSAGE: u32 = 0x0000_0001;
 const NIF_ICON: u32 = 0x0000_0002;
 const NIF_TIP: u32 = 0x0000_0004;
@@ -426,7 +425,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         nid.hIcon = status_icon(None);
         Shell_NotifyIconW(NIM_ADD, &mut nid);
         nid.uTimeoutOrVersion = NOTIFYICON_VERSION_4;
-        set_tip(hwnd, &mut nid, "Reverse Controller");
+        set_tip(&mut nid, "Reverse Controller");
         invalidate_status();
         return 0;
     }
@@ -466,7 +465,7 @@ fn with_ctx<R>(f: impl FnOnce(&TrayCtx) -> R) -> Option<R> {
     })
 }
 
-unsafe fn set_tip(hwnd: HWND, nid: *mut NOTIFYICONDATAW, text: &str) {
+unsafe fn set_tip(nid: *mut NOTIFYICONDATAW, text: &str) {
     let wide = to_wide(text);
     let n = wide.len().min(127);
     let tip = &mut (*nid).szTip;
@@ -474,11 +473,10 @@ unsafe fn set_tip(hwnd: HWND, nid: *mut NOTIFYICONDATAW, text: &str) {
     tip[n] = 0;
     (*nid).uFlags = NIF_TIP | NIF_SHOWTIP;
     Shell_NotifyIconW(NIM_MODIFY, nid);
-    let _ = hwnd;
 }
 
 /// Ask for the icon to be repainted on the next status refresh.
-pub fn update_tip_status(_enabled: bool) {
+pub fn update_tip_status() {
     invalidate_status();
 }
 
@@ -547,7 +545,7 @@ fn handle_cmd(id: u16) {
                 if let Ok(mut e) = ctx.engine.lock() {
                     let now = e.toggle_enabled();
                     eprintln!("[tray] enabled = {now}");
-                    update_tip_status(now);
+                    update_tip_status();
                 }
             });
         }
@@ -679,7 +677,7 @@ pub fn run(
             eprintln!("[tray] Shell_NotifyIcon ADD failed (code: {err}) - running in non-desktop or background mode");
         }
         nid.uTimeoutOrVersion = NOTIFYICON_VERSION_4;
-        set_tip(hwnd, &mut nid, "Reverse Controller");
+        set_tip(&mut nid, "Reverse Controller");
         invalidate_status();
 
         // Message loop.

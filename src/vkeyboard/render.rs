@@ -206,8 +206,6 @@ pub struct KeyView<'a> {
 pub struct KeyEvent {
     pub hovered: bool,
     pub down_now: bool,
-    #[allow(dead_code)]
-    pub clicked: bool,
     pub held: bool,
 }
 
@@ -219,7 +217,6 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
 
     let hovered = v.enabled && resp.hovered();
     let down_now = hovered && ui.input(|i| i.pointer.primary_pressed());
-    let clicked = v.enabled && resp.clicked();
     let held = v.enabled && resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
     let is_down = held || v.flash;
     let is_focused = v.focused || v.split_left || v.split_right;
@@ -353,7 +350,6 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
     match v.glyph {
         Glyph::Win => draw_win(&painter, draw_rect, fg),
         Glyph::Enter => draw_enter(&painter, draw_rect, fg),
-        Glyph::ShiftEnter => draw_shift_enter(&painter, draw_rect, fg),
         Glyph::Backspace => draw_backspace(&painter, draw_rect, fg),
         Glyph::Text => {
             if v.act == Act::Space {
@@ -440,7 +436,6 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
     KeyEvent {
         hovered,
         down_now,
-        clicked,
         held,
     }
 }
@@ -488,26 +483,6 @@ pub fn draw_enter(p: &egui::Painter, rect: egui::Rect, col: egui::Color32) {
     p.line_segment([pt(w * 0.45, -h * 0.40), pt(w * 0.45, h * 0.30)], stroke);
     p.line_segment([pt(w * 0.45, h * 0.30), pt(-w * 0.45, h * 0.30)], stroke);
     p.line_segment([pt(-w * 0.45, h * 0.30), pt(-w * 0.12, h * 0.0)], stroke);
-    p.line_segment([pt(-w * 0.45, h * 0.30), pt(-w * 0.12, h * 0.60)], stroke);
-}
-
-pub fn draw_shift_enter(p: &egui::Painter, rect: egui::Rect, col: egui::Color32) {
-    let c = rect.center();
-    let h = rect.height() * 0.36;
-    let stroke = egui::Stroke::new(2.0_f32, col);
-
-    let sx = c.x - 12.0;
-    let sy = c.y;
-    p.line_segment([egui::pos2(sx, sy + h * 0.45), egui::pos2(sx, sy - h * 0.45)], stroke);
-    p.line_segment([egui::pos2(sx, sy - h * 0.45), egui::pos2(sx - 4.5, sy - h * 0.05)], stroke);
-    p.line_segment([egui::pos2(sx, sy - h * 0.45), egui::pos2(sx + 4.5, sy - h * 0.05)], stroke);
-
-    let ex = c.x + 9.0;
-    let w = rect.height() * 0.28;
-    let pt = |x: f32, y: f32| egui::pos2(ex + x, c.y + y);
-    p.line_segment([pt(w * 0.45, -h * 0.40), pt(w * 0.45, h * 0.30)], stroke);
-    p.line_segment([pt(w * 0.45, h * 0.30), pt(-w * 0.45, h * 0.30)], stroke);
-    p.line_segment([pt(-w * 0.45, h * 0.30), pt(-w * 0.12, 0.0)], stroke);
     p.line_segment([pt(-w * 0.45, h * 0.30), pt(-w * 0.12, h * 0.60)], stroke);
 }
 

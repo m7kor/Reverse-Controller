@@ -7,7 +7,6 @@
 //! controller (the port of the original `GetKeyboardModeBindings` idea).
 
 #[derive(Default, Clone, Copy)]
-#[allow(dead_code)]
 pub struct VkNav {
     /// Accumulated horizontal grid steps (-1 left, +1 right). Drained by the UI.
     pub dx: i32,

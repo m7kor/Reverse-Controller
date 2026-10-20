@@ -602,46 +602,30 @@ impl VKbdApp {
                 };
                 self.dirty = true;
             }
-            Act::Close => self.hide(),
             Act::Paste => {
                 crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
                 crate::engine::trigger_haptic(9000, 12000, 0.03);
-                self.key.down(NavKey::LControl);
-                self.key.tap(NavKey::V);
-                self.key.up(NavKey::LControl);
-                self.release_oneshots();
+                self.press_with(NavKey::LControl, NavKey::V);
                 self.typed_word.clear();
             }
             Act::Copy => {
                 crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
                 crate::engine::trigger_haptic(7500, 9500, 0.022);
-                self.key.down(NavKey::LControl);
-                self.key.tap(NavKey::C);
-                self.key.up(NavKey::LControl);
-                self.release_oneshots();
+                self.press_with(NavKey::LControl, NavKey::C);
             }
             Act::Cut => {
                 crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
                 crate::engine::trigger_haptic(7500, 9500, 0.022);
-                self.key.down(NavKey::LControl);
-                self.key.tap(NavKey::X);
-                self.key.up(NavKey::LControl);
-                self.release_oneshots();
+                self.press_with(NavKey::LControl, NavKey::X);
             }
             Act::Undo => {
                 crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
                 crate::engine::trigger_haptic(7500, 9500, 0.022);
-                self.key.down(NavKey::LControl);
-                self.key.tap(NavKey::Z);
-                self.key.up(NavKey::LControl);
-                self.release_oneshots();
+                self.press_with(NavKey::LControl, NavKey::Z);
             }
             Act::Redo | Act::DeleteWord => {
                 let key = if act == Act::Redo { NavKey::Y } else { NavKey::Backspace };
-                self.key.down(NavKey::LControl);
-                self.key.tap(key);
-                self.key.up(NavKey::LControl);
-                self.release_oneshots();
+                self.press_with(NavKey::LControl, key);
             }
             Act::EditTools => {
                 self.layer = if self.layer == Layer::Edit { Layer::Abc } else { Layer::Edit };
@@ -649,31 +633,19 @@ impl VKbdApp {
             }
             Act::SelectAll => {
                 crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
-                self.key.down(NavKey::LControl);
-                self.key.tap(NavKey::A);
-                self.key.up(NavKey::LControl);
-                self.release_oneshots();
+                self.press_with(NavKey::LControl, NavKey::A);
             }
             Act::TaskView => {
                 crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
-                self.key.down(NavKey::LWin);
-                self.key.tap(NavKey::Tab);
-                self.key.up(NavKey::LWin);
-                self.release_oneshots();
+                self.press_with(NavKey::LWin, NavKey::Tab);
             }
             Act::ShowDesktop => {
                 crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
-                self.key.down(NavKey::LWin);
-                self.key.tap(NavKey::D);
-                self.key.up(NavKey::LWin);
-                self.release_oneshots();
+                self.press_with(NavKey::LWin, NavKey::D);
             }
             Act::CloseActiveWindow => {
                 crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
-                self.key.down(NavKey::LMenu);
-                self.key.tap(NavKey::F4);
-                self.key.up(NavKey::LMenu);
-                self.release_oneshots();
+                self.press_with(NavKey::LMenu, NavKey::F4);
             }
             Act::ClearTyped => {
                 let count = self.typed_buffer.chars().count();
@@ -704,15 +676,6 @@ impl VKbdApp {
                 self.typed_buffer.push_str(word);
                 self.typed_word.clear();
             }
-            Act::FlipPosition => {
-                self.prefs.position = match self.prefs.position {
-                    crate::config::KeyboardPosition::FloatBottom => crate::config::KeyboardPosition::Top,
-                    crate::config::KeyboardPosition::Top => crate::config::KeyboardPosition::Bottom,
-                    _ => crate::config::KeyboardPosition::FloatBottom,
-                };
-                self.window_pos = None;
-                self.sized = (0.0, 0.0);
-            }
             Act::ToggleSplitMode => {
                 self.split_mode = !self.split_mode;
                 self.prefs.split_mode = self.split_mode;
@@ -721,6 +684,33 @@ impl VKbdApp {
                 crate::engine::trigger_haptic(10000, 14000, 0.04);
             }
         }
+    }
+
+    /// Put the overlay away and forget everything about the last showing.
+    ///
+    /// The window is parked off-screen rather than destroyed, so the next
+    /// showing does not have to build it again.
+    fn dismiss_overlay(&mut self) {
+        platform::move_window(WINDOW_TITLE, -4000, -4000);
+        self.shown = false;
+        self.sized = (0.0, 0.0);
+        VKBD_SHOWN.store(false, Ordering::SeqCst);
+        self.warm_frames = 0;
+        self.visible.store(false, Ordering::SeqCst);
+        self.reset_transient();
+        crate::platform::trim_working_set();
+    }
+
+    /// Press a key with a modifier held down, then let go of both.
+    ///
+    /// Most of the editing shortcuts are one of these — Ctrl+C, Ctrl+V,
+    /// Win+D, Alt+F4 — and writing each of them out in full is a lot of
+    /// near-identical code.
+    fn press_with(&mut self, modifier: NavKey, key: NavKey) {
+        self.key.down(modifier);
+        self.key.tap(key);
+        self.key.up(modifier);
+        self.release_oneshots();
     }
 
     fn perform_in_context(&mut self, act: Act) {
@@ -1292,14 +1282,7 @@ impl eframe::App for VKbdApp {
 
         if self.mode == OverlayMode::RadialMenu {
             if self.consume_radial_nav(ctx) {
-                platform::move_window(WINDOW_TITLE, -4000, -4000);
-                self.shown = false;
-                self.sized = (0.0, 0.0);
-                VKBD_SHOWN.store(false, Ordering::SeqCst);
-                self.warm_frames = 0;
-                self.visible.store(false, Ordering::SeqCst);
-                self.reset_transient();
-                crate::platform::trim_working_set();
+                self.dismiss_overlay();
                 ctx.request_repaint_after(IDLE_REPAINT);
                 return;
             }
@@ -1352,14 +1335,7 @@ impl eframe::App for VKbdApp {
                 self.trigger_radial_action(slice);
                 if slice != 1 && slice != 3 {
                     // One-shot actions and the centre "cancel" close the menu.
-                    platform::move_window(WINDOW_TITLE, -4000, -4000);
-                    self.shown = false;
-                    self.sized = (0.0, 0.0);
-                    VKBD_SHOWN.store(false, Ordering::SeqCst);
-                    self.warm_frames = 0;
-                    self.visible.store(false, Ordering::SeqCst);
-                    self.reset_transient();
-                    crate::platform::trim_working_set();
+                    self.dismiss_overlay();
                     ctx.request_repaint();
                     return;
                 }
@@ -1369,14 +1345,7 @@ impl eframe::App for VKbdApp {
         }
 
         if self.consume_controller_nav() {
-            platform::move_window(WINDOW_TITLE, -4000, -4000);
-            self.shown = false;
-            self.sized = (0.0, 0.0);
-            VKBD_SHOWN.store(false, Ordering::SeqCst);
-            self.warm_frames = 0;
-            self.visible.store(false, Ordering::SeqCst);
-            self.reset_transient();
-            crate::platform::trim_working_set();
+            self.dismiss_overlay();
             ctx.request_repaint_after(IDLE_REPAINT);
             return;
         }
@@ -1631,7 +1600,9 @@ impl eframe::App for VKbdApp {
             return;
         }
 
-        let mut pending = Vec::new();
+        // At most one action is pending: either the key that was pressed or
+        // the repeat of the one that is being held.
+        let mut pending: Option<Act> = None;
         let mouse_down = ctx.input(|i| i.pointer.primary_down());
         let mouse_pos = ctx.input(|i| i.pointer.hover_pos());
 
@@ -1657,7 +1628,7 @@ impl eframe::App for VKbdApp {
             }
             self.set_cursor(r, c);
             self.flash = Some(((r, c), now));
-            pending.push(act);
+            pending = Some(act);
             self.repeat = if repeatable(act) && mouse_down {
                 Some(Repeat { pos: (r, c), act, next: now + REPEAT_DELAY })
             } else {
@@ -1666,7 +1637,7 @@ impl eframe::App for VKbdApp {
         } else if let Some(mut rep) = self.repeat {
             if held_key == Some(rep.pos) && mouse_down {
                 if now >= rep.next {
-                    pending.push(rep.act);
+                    pending = Some(rep.act);
                     rep.next = now + REPEAT_RATE;
                 }
                 self.repeat = Some(rep);
@@ -1674,8 +1645,8 @@ impl eframe::App for VKbdApp {
                 self.repeat = None;
             }
         }
-        for a in pending {
-            self.perform_in_context(a);
+        if let Some(act) = pending {
+            self.perform_in_context(act);
         }
         if !self.visible.load(Ordering::SeqCst) {
             ctx.request_repaint_after(IDLE_REPAINT);
@@ -2282,7 +2253,6 @@ mod tests {
             Act::ShiftEnter,
             Act::Lang,
             Act::ToggleLayer,
-            Act::Close,
         ] {
             assert!(!repeatable(act), "{act:?} must not auto-repeat");
         }

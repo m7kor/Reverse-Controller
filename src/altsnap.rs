@@ -98,7 +98,6 @@ extern "system" {
     fn SetWindowsHookExW(idHook: i32, lpfn: HOOKPROC, hmod: *mut c_void, dwThreadId: u32) -> *mut c_void;
     fn UnhookWindowsHookEx(hhk: *mut c_void) -> BOOL;
     fn CallNextHookEx(hhk: *mut c_void, nCode: i32, wParam: usize, lParam: isize) -> isize;
-    fn PostThreadMessageW(idThread: u32, msg: u32, wParam: WPARAM, lParam: LPARAM) -> BOOL;
     fn GetCurrentThreadId() -> u32;
     fn GetWindowLongPtrW(hWnd: HWND, nIndex: i32) -> isize;
     fn SetWindowLongPtrW(hWnd: HWND, nIndex: i32, dwNewLong: isize) -> isize;
@@ -195,7 +194,6 @@ pub enum ResizeQuadrant {
 static ROLLED_WINDOWS: Mutex<Option<HashMap<usize, i32>>> = Mutex::new(None);
 static WINDOW_OPACITY: Mutex<Option<HashMap<usize, u8>>> = Mutex::new(None);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
-static GLOBAL_CONFIG: Mutex<Option<Arc<Mutex<crate::config::Config>>>> = Mutex::new(None);
 
 pub static ALTSNAP_ENABLED: AtomicBool = AtomicBool::new(true);
 /// When false (default) the hook only acts on mouse input this app injected,
@@ -1490,9 +1488,6 @@ fn hook_wanted(enabled: bool, allow_physical: bool) -> bool {
 pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::config::Config>>) {
     if let Ok(cfg) = config.lock() {
         update_config(&cfg.altsnap);
-    }
-    if let Ok(mut cfg_guard) = GLOBAL_CONFIG.lock() {
-        *cfg_guard = Some(config);
     }
     std::thread::Builder::new()
         .name("cc-altsnap-mouse".into())
