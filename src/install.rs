@@ -295,6 +295,36 @@ pub fn install() -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// The `cmd.exe` command line that removes `dir` after a short delay.
+fn remove_dir_command_line(dir: &Path, pings: u32) -> String {
+    format!("ping 127.0.0.1 -n {pings} >nul & rd /s /q \"{}\"", dir.display())
+}
+
+/// Remove a directory tree once this process has exited.
+///
+/// A running executable cannot delete the folder it lives in, so the removal
+/// is handed to `cmd.exe` after a short delay.
+///
+/// The command line is passed with `raw_arg` on purpose. Rust's normal
+/// argument escaping turns the quotes around the path into `\"`, which
+/// cmd.exe does not understand: it hands `rd` a mangled path, the command
+/// fails with "The filename, directory name, or volume label syntax is
+/// incorrect", and the folder silently survives an uninstall. `raw_arg`
+/// passes the line through verbatim so cmd.exe sees its own quoting.
+fn remove_dir_after_exit(dir: &Path, pings: u32) {
+    let result = std::process::Command::new(crate::platform::system32_tool("cmd.exe"))
+        .raw_arg("/c")
+        .raw_arg(remove_dir_command_line(dir, pings))
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    if let Err(error) = result {
+        crate::platform::log_debug(&format!(
+            "[install] could not schedule the removal of {}: {error}",
+            dir.display()
+        ));
+    }
+}
+
 /// Remove the previous per-user install (settings are kept).
 fn cleanup_legacy_install(me: &Path, target: &Path) {
     if let Some(lnk) = legacy_start_menu_shortcut() {
@@ -317,11 +347,7 @@ fn cleanup_legacy_install(me: &Path, target: &Path) {
     if me.starts_with(&old) {
         // A running executable cannot delete its own folder; let cmd do it
         // once this process is gone.
-        let _ = std::process::Command::new(crate::platform::system32_tool("cmd.exe"))
-            .arg("/c")
-            .arg(format!("ping 127.0.0.1 -n 3 >nul & rd /s /q \"{}\"", old.display()))
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+        remove_dir_after_exit(&old, 3);
     } else if let Err(error) = std::fs::remove_dir_all(&old) {
         crate::platform::log_debug(&format!("[install] could not remove {}: {error}", old.display()));
     }
@@ -456,11 +482,7 @@ pub fn uninstall_command(quiet: bool) {
         if !dir.exists() {
             continue;
         }
-        let _ = std::process::Command::new(crate::platform::system32_tool("cmd.exe"))
-            .arg("/c")
-            .arg(format!("ping 127.0.0.1 -n 3 >nul & rd /s /q \"{}\"", dir.display()))
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+        remove_dir_after_exit(&dir, 3);
     }
     if !quiet {
         message("Reverse Controller was removed.", "تمت إزالة Reverse Controller.", MB_OK | MB_ICONINFORMATION);
@@ -497,5 +519,37 @@ mod tests {
     fn path_comparison_ignores_case() {
         assert!(same_file(Path::new(r"C:\Nope\A.exe"), Path::new(r"c:\nope\a.EXE")));
         assert!(!same_file(Path::new(r"C:\Nope\A.exe"), Path::new(r"C:\Nope\B.exe")));
+    }
+
+    #[test]
+    fn remove_dir_command_line_quotes_the_path_for_cmd() {
+        let line = remove_dir_command_line(Path::new(r"C:\Program Files\Reverse Controller"), 3);
+        assert_eq!(
+            line,
+            r#"ping 127.0.0.1 -n 3 >nul & rd /s /q "C:\Program Files\Reverse Controller""#
+        );
+        // cmd.exe has no backslash escape: a \" would end the quoted path early.
+        assert!(!line.contains("\\\""));
+    }
+
+    #[test]
+    fn scheduled_removal_actually_deletes_a_tree_with_spaces() {
+        // The whole point of using raw_arg is that cmd.exe ends up with a
+        // path it can read. Asserting on the command line alone would not
+        // catch a regression back to Rust's normal argument escaping, so
+        // run it and check the folder is really gone.
+        let dir = std::env::temp_dir().join(format!("cc-remove-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create the test folder");
+        std::fs::write(dir.join("file.txt"), b"x").expect("write a test file");
+        assert!(dir.exists());
+        remove_dir_after_exit(&dir, 1);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while dir.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let gone = !dir.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(gone, "cmd.exe did not remove the folder");
     }
 }
