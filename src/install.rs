@@ -283,6 +283,10 @@ pub fn install() -> Result<PathBuf, String> {
     if let Err(error) = register_uninstall_entry(&target) {
         crate::platform::log_debug(&format!("[install] could not register in Installed apps: {error}"));
     }
+    // Older versions turned the built-in gamepad navigation off under HKLM and
+    // never put it back. The installer already runs elevated, so it can
+    // clear that leftover instead of leaving it on the machine forever.
+    crate::platform::remove_machine_wide_gamepad_navigation();
     cleanup_legacy_install(&me, &target);
     let _ = std::fs::remove_file(portable_marker());
     let autostart = crate::config::Config::try_load(&crate::config::default_config_path())
