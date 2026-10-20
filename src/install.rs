@@ -469,6 +469,12 @@ pub fn uninstall_command(quiet: bool) {
     stop_running_copy();
     let _ = crate::platform::set_autostart(false, "");
     let _ = crate::platform::remove_scheduled_task();
+    // The app turned off the built-in gamepad navigation while it ran; put
+    // it back so the machine is left the way it was found.
+    crate::platform::restore_windows_gamepad_navigation();
+    // Older versions also wrote the override under HKLM and never removed
+    // it; clean that leftover up as well.
+    crate::platform::remove_machine_wide_gamepad_navigation();
     for shortcut in [start_menu_shortcut(), legacy_start_menu_shortcut()].into_iter().flatten() {
         let _ = std::fs::remove_file(shortcut);
     }

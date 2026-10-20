@@ -917,6 +917,7 @@ fn main() {
         std::thread::sleep(Duration::from_millis(3500));
         platform::log_debug("[main] run_watch safety net timeout expired, exiting");
         platform::release_stuck_input();
+        platform::restore_windows_gamepad_navigation();
         set_timer_resolution(0);
         std::process::exit(0);
     });
@@ -982,6 +983,9 @@ fn main() {
     platform::log_debug("[main] bye");
     println!("[main] bye");
     platform::release_stuck_input();
+    // Put the gamepad-navigation setting back: while the app is not running,
+    // Windows should behave the way the user configured it.
+    platform::restore_windows_gamepad_navigation();
     set_timer_resolution(0);
     std::process::exit(0);
 }

@@ -1925,6 +1925,21 @@ extern "system" {
     ) -> LSTATUS;
     fn RegDeleteValueW(key: HKEY, value: *const u16) -> LSTATUS;
     fn RegCloseKey(key: HKEY) -> LSTATUS;
+    fn RegOpenKeyExW(
+        root: HKEY,
+        subkey: *const u16,
+        options: DWORD,
+        access: DWORD,
+        result: *mut HKEY,
+    ) -> LSTATUS;
+    fn RegQueryValueExW(
+        key: HKEY,
+        value: *const u16,
+        reserved: *mut DWORD,
+        kind: *mut DWORD,
+        data: *mut u8,
+        size: *mut DWORD,
+    ) -> LSTATUS;
 }
 
 const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
@@ -1947,42 +1962,260 @@ fn to_wide(s: &str) -> Vec<u16> {
 /// Windows Settings, and UWP apps, which hides the mouse cursor and forces
 /// directional arrow navigation with a thick white focus rectangle.
 /// Setting `Enabled` = 0 ensures full mouse cursor control is always available everywhere.
-pub fn disable_windows_gamepad_navigation() {
+/// The key that holds the gamepad-to-keyboard mapping setting.
+const GAMEPAD_NAV_SUBKEY: &str =
+    "SOFTWARE\\Microsoft\\Input\\Settings\\ControllerProcessor\\ControllerToVKMapping";
+/// Where the app remembers the value it replaced, so it can be put back.
+const GAMEPAD_NAV_BACKUP_KEY: &str = "Software\\ControllerCompanionRust";
+const GAMEPAD_NAV_BACKUP_VALUE: &str = "GamepadNavigationPrevious";
+
+/// Open a key in the current user's registry for reading.
+fn reg_open_for_read(subkey: &str) -> Option<HKEY> {
+    const KEY_READ: DWORD = 0x20019;
     unsafe {
-        const KEY_WOW64_64KEY: DWORD = 0x0100;
-        const KEY_WOW64_32KEY: DWORD = 0x0200;
-        for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
-            for access_flag in [0, KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
-                let subkey = to_wide("SOFTWARE\\Microsoft\\Input\\Settings\\ControllerProcessor\\ControllerToVKMapping");
-                let mut hkey: HKEY = std::ptr::null_mut();
-                let mut disp: DWORD = 0;
-                let status = RegCreateKeyExW(
-                    root,
-                    subkey.as_ptr(),
-                    0,
-                    std::ptr::null_mut(),
-                    0,
-                    KEY_WRITE | access_flag,
-                    std::ptr::null_mut(),
-                    &mut hkey,
-                    &mut disp,
-                );
-                if status == ERROR_SUCCESS && !hkey.is_null() {
-                    let val_name = to_wide("Enabled");
-                    let data: u32 = 0;
-                    RegSetValueExW(
-                        hkey,
-                        val_name.as_ptr(),
-                        0,
-                        REG_DWORD,
-                        &data as *const u32 as *const u8,
-                        4,
-                    );
-                    RegCloseKey(hkey);
-                }
-            }
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let path = to_wide(subkey);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut hkey) != ERROR_SUCCESS
+            || hkey.is_null()
+        {
+            return None;
+        }
+        Some(hkey)
+    }
+}
+
+/// Open (and create if needed) a key in the current user's registry for writing.
+fn reg_open_for_write(subkey: &str) -> Option<HKEY> {
+    unsafe {
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let path = to_wide(subkey);
+        let status = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            path.as_ptr(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            KEY_WRITE,
+            std::ptr::null_mut(),
+            &mut hkey,
+            std::ptr::null_mut(),
+        );
+        if status != ERROR_SUCCESS || hkey.is_null() {
+            return None;
+        }
+        Some(hkey)
+    }
+}
+
+/// Read a DWORD from the current user's registry, if it is there.
+fn reg_read_dword(subkey: &str, value: &str) -> Option<u32> {
+    let hkey = reg_open_for_read(subkey)?;
+    let name = to_wide(value);
+    let mut kind: DWORD = 0;
+    let mut size: DWORD = 4;
+    let mut data: u32 = 0;
+    unsafe {
+        let status = RegQueryValueExW(
+            hkey,
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            &mut data as *mut u32 as *mut u8,
+            &mut size,
+        );
+        RegCloseKey(hkey);
+        if status != ERROR_SUCCESS || kind != REG_DWORD {
+            return None;
         }
     }
+    Some(data)
+}
+
+/// Write a DWORD to the current user's registry.
+fn reg_write_dword(subkey: &str, value: &str, data: u32) -> bool {
+    let Some(hkey) = reg_open_for_write(subkey) else {
+        return false;
+    };
+    let name = to_wide(value);
+    unsafe {
+        let written = RegSetValueExW(
+            hkey,
+            name.as_ptr(),
+            0,
+            REG_DWORD,
+            &data as *const u32 as *const u8,
+            4,
+        );
+        RegCloseKey(hkey);
+        written == ERROR_SUCCESS
+    }
+}
+
+/// Store a short string in the current user's registry.
+fn reg_write_string(subkey: &str, value: &str, text: &str) -> bool {
+    let Some(hkey) = reg_open_for_write(subkey) else {
+        return false;
+    };
+    let name = to_wide(value);
+    // REG_SZ holds UTF-16 code units, NUL terminated.
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    units.push(0);
+    let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+    unsafe {
+        let written = RegSetValueExW(
+            hkey,
+            name.as_ptr(),
+            0,
+            REG_SZ,
+            bytes.as_ptr(),
+            bytes.len() as DWORD,
+        );
+        RegCloseKey(hkey);
+        written == ERROR_SUCCESS
+    }
+}
+
+/// Read a string from the current user's registry, if it is there.
+fn reg_read_string(subkey: &str, value: &str) -> Option<String> {
+    let hkey = reg_open_for_read(subkey)?;
+    let name = to_wide(value);
+    let mut kind: DWORD = 0;
+    let mut size: DWORD = 512;
+    let mut buf = [0u8; 512];
+    unsafe {
+        let status = RegQueryValueExW(
+            hkey,
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            buf.as_mut_ptr(),
+            &mut size,
+        );
+        RegCloseKey(hkey);
+        if status != ERROR_SUCCESS || kind != REG_SZ {
+            return None;
+        }
+    }
+    // REG_SZ is UTF-16LE, NUL terminated.
+    let mut units: Vec<u16> = Vec::with_capacity(size as usize / 2);
+    let mut offset = 0usize;
+    while offset + 1 < size as usize {
+        units.push(u16::from_le_bytes([buf[offset], buf[offset + 1]]));
+        offset += 2;
+    }
+    let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+    units.truncate(end);
+    Some(String::from_utf16_lossy(&units))
+}
+
+/// Delete a value from the current user's registry.
+fn reg_delete_value(subkey: &str, value: &str) -> bool {
+    let Some(hkey) = reg_open_for_write(subkey) else {
+        return false;
+    };
+    let name = to_wide(value);
+    unsafe {
+        let deleted = RegDeleteValueW(hkey, name.as_ptr());
+        RegCloseKey(hkey);
+        deleted == ERROR_SUCCESS
+    }
+}
+
+/// What the gamepad-navigation setting was before this app changed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavBackup {
+    /// The value was not there; restoring means removing it again.
+    Absent,
+    /// The value was there; restoring means writing it back.
+    Value(u32),
+}
+
+fn encode_nav_backup(backup: NavBackup) -> String {
+    match backup {
+        NavBackup::Absent => String::new(),
+        NavBackup::Value(value) => value.to_string(),
+    }
+}
+
+fn decode_nav_backup(text: &str) -> NavBackup {
+    match text.trim().parse::<u32>() {
+        Ok(value) => NavBackup::Value(value),
+        Err(_) => NavBackup::Absent,
+    }
+}
+
+/// Disable Windows built-in XAML/UWP Gamepad-to-VirtualKey navigation
+/// (`ControllerProcessor\ControllerToVKMapping`).
+///
+/// By default in Windows 10/11, the OS intercepts XInput gamepads inside the
+/// Start Menu, Windows Settings, and UWP apps, which hides the mouse cursor
+/// and forces directional arrow navigation with a thick white focus
+/// rectangle. Setting `Enabled` = 0 ensures full mouse cursor control is
+/// always available everywhere.
+///
+/// Two things this deliberately does not do:
+///
+/// - It only writes the current user's key. The mapping is a per-user input
+///   preference; writing it under HKLM would change it for every account on
+///   the machine, including accounts that never run this app.
+/// - It remembers the value it replaced and puts it back when the app stops
+///   or is uninstalled. Leaving a system setting turned off forever is not
+///   something the user can undo from the app.
+pub fn disable_windows_gamepad_navigation() {
+    // Remember the value that was there before, but only once: a later run
+    // must not overwrite the backup with the value this app set itself.
+    if reg_read_string(GAMEPAD_NAV_BACKUP_KEY, GAMEPAD_NAV_BACKUP_VALUE).is_none() {
+        let backup = match reg_read_dword(GAMEPAD_NAV_SUBKEY, "Enabled") {
+            Some(value) => NavBackup::Value(value),
+            None => NavBackup::Absent,
+        };
+        reg_write_string(
+            GAMEPAD_NAV_BACKUP_KEY,
+            GAMEPAD_NAV_BACKUP_VALUE,
+            &encode_nav_backup(backup),
+        );
+    }
+    reg_write_dword(GAMEPAD_NAV_SUBKEY, "Enabled", 0);
+}
+
+/// Remove the machine-wide gamepad-navigation override.
+///
+/// Earlier versions of the app turned the built-in gamepad navigation off
+/// under HKLM as well as HKCU and never put it back. Uninstalling removes
+/// that leftover, so the machine is left the way Windows shipped it.
+pub fn remove_machine_wide_gamepad_navigation() {
+    const KEY_WRITE: DWORD = 0x20006;
+    unsafe {
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let path = to_wide(GAMEPAD_NAV_SUBKEY);
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_WRITE, &mut hkey) == ERROR_SUCCESS
+            && !hkey.is_null()
+        {
+            let name = to_wide("Enabled");
+            RegDeleteValueW(hkey, name.as_ptr());
+            RegCloseKey(hkey);
+        }
+    }
+}
+
+/// Put the gamepad-navigation setting back the way it was found.
+///
+/// Safe to call when the setting was never changed: without a stored backup
+/// there is nothing to restore.
+pub fn restore_windows_gamepad_navigation() {
+    let Some(previous) = reg_read_string(GAMEPAD_NAV_BACKUP_KEY, GAMEPAD_NAV_BACKUP_VALUE) else {
+        return;
+    };
+    match decode_nav_backup(&previous) {
+        NavBackup::Absent => {
+            // There was no value before; remove the one this app added.
+            reg_delete_value(GAMEPAD_NAV_SUBKEY, "Enabled");
+        }
+        NavBackup::Value(value) => {
+            reg_write_dword(GAMEPAD_NAV_SUBKEY, "Enabled", value);
+        }
+    }
+    reg_delete_value(GAMEPAD_NAV_BACKUP_KEY, GAMEPAD_NAV_BACKUP_VALUE);
 }
 
 /// Best-effort foreground-process executable file name (lowercased), or None.
@@ -2735,6 +2968,34 @@ mod hotkey_tests {
     use super::*;
 
     #[test]
+    fn the_gamepad_navigation_backup_survives_a_round_trip() {
+        // A value that was there is written back unchanged.
+        assert_eq!(decode_nav_backup(&encode_nav_backup(NavBackup::Value(1))), NavBackup::Value(1));
+        assert_eq!(decode_nav_backup(&encode_nav_backup(NavBackup::Value(0))), NavBackup::Value(0));
+        // A value that was not there is remembered as "not there", so the
+        // restore removes it again instead of leaving a 0 behind.
+        assert_eq!(decode_nav_backup(&encode_nav_backup(NavBackup::Absent)), NavBackup::Absent);
+        assert_eq!(encode_nav_backup(NavBackup::Absent), "");
+        // Anything unreadable is treated as "not there".
+        assert_eq!(decode_nav_backup("not a number"), NavBackup::Absent);
+    }
+
+    #[test]
+    fn the_registry_helpers_round_trip() {
+        // A scratch key, so the real settings are never touched.
+        let key = "Software\\ControllerCompanionRust\\Tests";
+        let _ = reg_delete_value(key, "Value");
+
+        assert!(reg_write_dword(key, "Value", 7));
+        assert_eq!(reg_read_dword(key, "Value"), Some(7));
+        assert!(reg_delete_value(key, "Value"));
+        assert_eq!(reg_read_dword(key, "Value"), None);
+
+        assert!(reg_write_string(key, "Text", "hello"));
+        assert_eq!(reg_read_string(key, "Text").as_deref(), Some("hello"));
+        assert!(reg_delete_value(key, "Text"));
+        assert_eq!(reg_read_string(key, "Text"), None);
+    }    #[test]
     fn next_monitor_wraps_and_needs_two_screens() {
         let one = [(0, 0, 1920, 1040)];
         assert_eq!(next_monitor_area(&one, 10, 10), None);
