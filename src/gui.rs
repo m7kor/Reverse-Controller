@@ -1971,7 +1971,7 @@ impl SettingsApp {
             });
             for p in &list {
                 let stem = p.path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                let rules = crate::profiles::load(&p.path).map(|prof| prof.processes.join(", ")).unwrap_or_default();
+                let rules = p.processes.join(", ");
                 let help = if rules.is_empty() { t("Manual only", "يدوي فقط", lang) } else { format!("↳ {rules}") };
                 row(ui, lang, &format!("🎮 {}", p.name), &help, |ui| {
                     if ui.small_button("🗑").on_hover_text(t("Delete", "حذف", lang)).clicked() {
