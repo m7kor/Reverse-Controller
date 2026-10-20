@@ -976,7 +976,7 @@ impl VKbdApp {
             Ok(mut g) => g.drain(),
             Err(_) => return false,
         };
-        if n.dx != 0 || n.dy != 0 || n.jump_y != 0 || (self.split_mode && (n.rx != 0 || n.ry != 0)) {
+        if n.dx != 0 || n.dy != 0 || (self.split_mode && (n.rx != 0 || n.ry != 0)) {
             self.grid_nav_active = true;
         } else if !n.grid_nav_active {
             self.grid_nav_active = false;
@@ -1021,14 +1021,14 @@ impl VKbdApp {
                 let next = (self.toolbar_col as i32 + n.dx).clamp(0, (max_cols as i32) - 1);
                 self.toolbar_col = next as usize;
             }
-            if n.dy > 0 || n.jump_y > 0 {
+            if n.dy > 0 {
                 self.toolbar_focused = false;
                 self.cursor = (0, nearest_col(&self.rows[0], self.goal_x));
             }
             if n.select > 0 && self.grid_nav_active {
                 self.activate_toolbar_focused();
             }
-        } else if r == 0 && (n.dy < 0 || n.jump_y < 0) {
+        } else if r == 0 && n.dy < 0 {
             self.toolbar_focused = true;
             let acts = self.get_toolbar_actions();
             self.toolbar_col = if !self.typed_word.is_empty() && !self.typed_buffer.is_empty() && acts.len() > 1 {
@@ -1106,9 +1106,8 @@ impl VKbdApp {
                     c = wrap(c as i32 + n.dx, row_len) as usize;
                     self.goal_x = key_center(&self.rows[r], c);
                 }
-                if n.dy != 0 || n.jump_y != 0 {
-                    let delta = n.dy + n.jump_y;
-                    r = wrap(r as i32 + delta, nrows) as usize;
+                if n.dy != 0 {
+                    r = wrap(r as i32 + n.dy, nrows) as usize;
                     c = nearest_col(&self.rows[r], self.goal_x);
                 }
 
@@ -1138,9 +1137,6 @@ impl VKbdApp {
             crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
             crate::engine::trigger_haptic(7500, 9500, 0.025);
             self.tap_shift();
-        }
-        for _ in 0..n.altgr {
-            self.altgr = !self.altgr;
         }
         if n.lang > 0 {
             self.perform_in_context(Act::Lang);
@@ -1175,14 +1171,8 @@ impl VKbdApp {
         for _ in 0..n.shift_enter {
             self.perform_in_context(Act::ShiftEnter);
         }
-        for _ in 0..n.period {
-            self.perform_in_context(Act::Char('.', None));
-        }
         if n.close > 0 || n.hide > 0 {
             self.hide();
-        }
-        if n.help > 0 {
-            self.hints = !self.hints;
         }
         self.cursor = (r, c);
         !self.visible.load(Ordering::SeqCst)
@@ -1922,6 +1912,24 @@ mod tests {
             }
             assert!((layout_px(&rows).0 - first).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn the_features_the_controller_cannot_reach_still_have_a_key() {
+        // The cheat sheet and the AltGr latch are no longer fed straight
+        // from the controller — every button is spoken for. They are still
+        // reachable through the key grid, so the keys that do them have to
+        // stay on the layout.
+        let editing = layout::editing_layer(Lang::En);
+        assert!(
+            editing.iter().flatten().any(|k| matches!(k.act, Act::Hints)),
+            "the editing layer must keep a key that shows the cheat sheet"
+        );
+        let bottom = layout::bottom_row(Lang::En, false);
+        assert!(
+            bottom.iter().any(|k| matches!(k.act, Act::AltGr)),
+            "the bottom row must keep a key that latches AltGr"
+        );
     }
 
     #[test]

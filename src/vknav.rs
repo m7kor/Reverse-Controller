@@ -13,8 +13,6 @@ pub struct VkNav {
     pub dx: i32,
     /// Accumulated vertical grid steps (-1 up, +1 down).
     pub dy: i32,
-    /// Whole-row jumps from the shoulder triggers (-1 up, +1 down).
-    pub jump_y: i32,
     /// Number of "select key" presses (A).
     pub select: u32,
     /// Number of backspace presses (X).
@@ -33,8 +31,6 @@ pub struct VkNav {
     pub caret_right: u32,
     /// Number of Shift-latch toggles (RightShoulder / RightTrigger).
     pub shift: u32,
-    /// Number of AltGr-latch toggles (LeftTrigger).
-    pub altgr: u32,
     /// Number of layer toggles (?123 / ABC).
     pub layer: u32,
     /// Number of language toggles (EN / ع).
@@ -43,12 +39,8 @@ pub struct VkNav {
     pub enter: u32,
     /// Number of Shift+Enter presses (RT + Start).
     pub shift_enter: u32,
-    /// Number of period presses (B in the original keyboard profile).
-    pub period: u32,
     /// Number of hide requests (LeftThumb / L3 in the original).
     pub hide: u32,
-    /// Number of "help / hint" requests (RightThumb / R3).
-    pub help: u32,
     /// Raw left stick X (-32768..32767) for radial menu steering.
     pub stick_x: f32,
     /// Raw left stick Y (-32768..32767) for radial menu steering.
