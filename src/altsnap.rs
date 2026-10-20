@@ -333,6 +333,71 @@ pub fn get_hook_thread_id() -> u32 {
     HOOK_THREAD_ID.load(Ordering::SeqCst)
 }
 
+/// The horizontal snap to a neighbouring window, if there is one.
+///
+/// Returns how far the edge that would be snapped is from where it would
+/// have to be, and the window's new outer left edge.
+///
+/// Edges that would leave the two windows touching are preferred over
+/// lining one edge up with the other, which is how the drag has always
+/// behaved.
+fn magnetic_snap_x(
+    vis_x: i32,
+    vis_w: i32,
+    vis_y: i32,
+    vis_h: i32,
+    other: &RECT,
+    border_left: i32,
+    snap_dist: i32,
+) -> Option<(i32, i32)> {
+    // Only windows that overlap vertically can snap horizontally.
+    if !(vis_y < other.bottom + snap_dist && vis_y + vis_h > other.top - snap_dist) {
+        return None;
+    }
+    let candidates = [
+        // Touching side by side.
+        ((vis_x - other.right).abs(), other.right - border_left),
+        ((vis_x + vis_w - other.left).abs(), other.left - vis_w - border_left),
+        // Lined up in a column.
+        ((vis_x - other.left).abs(), other.left - border_left),
+        ((vis_x + vis_w - other.right).abs(), other.right - vis_w - border_left),
+    ];
+    candidates
+        .iter()
+        .find(|(distance, _)| *distance <= snap_dist)
+        .map(|(distance, value)| (*distance, *value))
+}
+
+/// The vertical snap to a neighbouring window, if there is one.
+///
+/// See [`magnetic_snap_x`] for the shape of the result.
+fn magnetic_snap_y(
+    vis_y: i32,
+    vis_h: i32,
+    vis_x: i32,
+    vis_w: i32,
+    other: &RECT,
+    border_top: i32,
+    snap_dist: i32,
+) -> Option<(i32, i32)> {
+    // Only windows that overlap horizontally can snap vertically.
+    if !(vis_x < other.right + snap_dist && vis_x + vis_w > other.left - snap_dist) {
+        return None;
+    }
+    let candidates = [
+        // Touching one above the other.
+        ((vis_y - other.bottom).abs(), other.bottom - border_top),
+        ((vis_y + vis_h - other.top).abs(), other.top - vis_h - border_top),
+        // Lined up in a row.
+        ((vis_y - other.top).abs(), other.top - border_top),
+        ((vis_y + vis_h - other.bottom).abs(), other.bottom - vis_h - border_top),
+    ];
+    candidates
+        .iter()
+        .find(|(distance, _)| *distance <= snap_dist)
+        .map(|(distance, value)| (*distance, *value))
+}
+
 /// Detect quadrant from point `(cx, cy)` within window `rect`.
 pub fn detect_resize_quadrant(rect: &RECT, cx: i32, cy: i32) -> ResizeQuadrant {
     let w = (rect.right - rect.left).max(1) as f32;
@@ -357,7 +422,23 @@ pub fn detect_resize_quadrant(rect: &RECT, cx: i32, cy: i32) -> ResizeQuadrant {
     } else if ry > 0.66 {
         ResizeQuadrant::Bottom
     } else {
-        ResizeQuadrant::BottomRight
+        // The middle of the window is not on any edge. Pick the nearest one,
+        // the way AltSnap does, instead of always resizing from the
+        // bottom-right corner.
+        let to_left = rx;
+        let to_right = 1.0 - rx;
+        let to_top = ry;
+        let to_bottom = 1.0 - ry;
+        let nearest = to_left.min(to_right).min(to_top).min(to_bottom);
+        if nearest == to_left {
+            ResizeQuadrant::Left
+        } else if nearest == to_right {
+            ResizeQuadrant::Right
+        } else if nearest == to_top {
+            ResizeQuadrant::Top
+        } else {
+            ResizeQuadrant::Bottom
+        }
     }
 }
 
@@ -1141,36 +1222,49 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                                     }
                                 }
 
-                                // Window-to-window magnetic snapping
+                                // Window-to-window magnetic snapping.
+                                //
+                                // The nearest neighbour wins. Letting every
+                                // window in turn overwrite the position meant
+                                // that whichever one Windows happened to
+                                // enumerate last decided where the window
+                                // went, even with a closer one next to it.
                                 if !in_unmaximize_grace {
+                                    let mut best_x: Option<(i32, i32)> = None;
+                                    let mut best_y: Option<(i32, i32)> = None;
                                     for other in other_windows.iter() {
-                                        // Snap left/right edges only if vertical bounds overlap
-                                        let v_overlap = vis_y < other.bottom + snap_dist && vis_y + vis_h > other.top - snap_dist;
-                                        if v_overlap {
-                                            if (vis_x - other.right).abs() <= snap_dist {
-                                                outer_x = other.right - borders.0;
-                                            } else if (vis_x + vis_w - other.left).abs() <= snap_dist {
-                                                outer_x = other.left - vis_w - borders.0;
-                                            } else if (vis_x - other.left).abs() <= snap_dist {
-                                                outer_x = other.left - borders.0;
-                                            } else if (vis_x + vis_w - other.right).abs() <= snap_dist {
-                                                outer_x = other.right - vis_w - borders.0;
+                                        if let Some((distance, value)) = magnetic_snap_x(
+                                            vis_x,
+                                            vis_w,
+                                            vis_y,
+                                            vis_h,
+                                            other,
+                                            borders.0,
+                                            snap_dist,
+                                        ) {
+                                            if best_x.is_none_or(|(best, _)| distance < best) {
+                                                best_x = Some((distance, value));
                                             }
                                         }
-
-                                        // Snap top/bottom edges only if horizontal bounds overlap
-                                        let h_overlap = vis_x < other.right + snap_dist && vis_x + vis_w > other.left - snap_dist;
-                                        if h_overlap {
-                                            if (vis_y - other.bottom).abs() <= snap_dist {
-                                                outer_y = other.bottom - borders.1;
-                                            } else if (vis_y + vis_h - other.top).abs() <= snap_dist {
-                                                outer_y = other.top - vis_h - borders.1;
-                                            } else if (vis_y - other.top).abs() <= snap_dist {
-                                                outer_y = other.top - borders.1;
-                                            } else if (vis_y + vis_h - other.bottom).abs() <= snap_dist {
-                                                outer_y = other.bottom - vis_h - borders.1;
+                                        if let Some((distance, value)) = magnetic_snap_y(
+                                            vis_y,
+                                            vis_h,
+                                            vis_x,
+                                            vis_w,
+                                            other,
+                                            borders.1,
+                                            snap_dist,
+                                        ) {
+                                            if best_y.is_none_or(|(best, _)| distance < best) {
+                                                best_y = Some((distance, value));
                                             }
                                         }
+                                    }
+                                    if let Some((_, value)) = best_x {
+                                        outer_x = value;
+                                    }
+                                    if let Some((_, value)) = best_y {
+                                        outer_y = value;
                                     }
                                 }
                             }
@@ -1488,6 +1582,62 @@ mod tests {
         assert_eq!(detect_resize_quadrant(&rect, 250, 390), ResizeQuadrant::Bottom);
         assert_eq!(detect_resize_quadrant(&rect, 110, 250), ResizeQuadrant::Left);
         assert_eq!(detect_resize_quadrant(&rect, 390, 250), ResizeQuadrant::Right);
+    }
+
+    #[test]
+    fn a_neighbouring_window_is_snapped_to_by_the_nearest_edge() {
+        let snap_dist = 15;
+        // A window to the right of the one being dragged.
+        let other = RECT { left: 600, top: 100, right: 800, bottom: 400 };
+        // Our window's left edge is 5px past their right edge.
+        let (distance, value) =
+            magnetic_snap_x(805, 200, 150, 100, &other, 0, snap_dist).expect("a snap is available");
+        assert_eq!(distance, 5);
+        assert_eq!(value, 800, "the windows end up touching");
+
+        // A window that is nowhere near is not snapped to.
+        assert!(magnetic_snap_x(2000, 200, 150, 100, &other, 0, snap_dist).is_none());
+        // A window that does not overlap vertically is not snapped to
+        // horizontally either.
+        let far_below = RECT { left: 600, top: 900, right: 800, bottom: 1000 };
+        assert!(magnetic_snap_x(805, 200, 150, 100, &far_below, 0, snap_dist).is_none());
+    }
+
+    #[test]
+    fn the_vertical_snap_picks_the_nearest_edge_too() {
+        let snap_dist = 15;
+        // A window below the one being dragged.
+        let other = RECT { left: 100, top: 600, right: 400, bottom: 800 };
+        // Our window's top edge is 5px past their bottom edge.
+        let (distance, value) =
+            magnetic_snap_y(605, 200, 150, 100, &other, 0, snap_dist).expect("a snap is available");
+        assert_eq!(distance, 5);
+        assert_eq!(value, 600, "the windows end up touching");
+
+        // A window that does not overlap horizontally is not snapped to
+        // vertically either.
+        let far_right = RECT { left: 900, top: 600, right: 1200, bottom: 800 };
+        assert!(magnetic_snap_y(605, 200, 150, 100, &far_right, 0, snap_dist).is_none());
+    }
+
+    #[test]
+    fn the_middle_of_a_window_resizes_from_the_nearest_edge() {        let rect = RECT { left: 100, top: 100, right: 400, bottom: 400 };
+        // The middle third is not on any edge. It used to fall through to
+        // the bottom-right corner, so a right-click in the middle of a
+        // window always resized from one corner.
+        assert_eq!(detect_resize_quadrant(&rect, 250, 150), ResizeQuadrant::Top);
+        assert_eq!(detect_resize_quadrant(&rect, 250, 350), ResizeQuadrant::Bottom);
+        assert_eq!(detect_resize_quadrant(&rect, 150, 250), ResizeQuadrant::Left);
+        assert_eq!(detect_resize_quadrant(&rect, 350, 250), ResizeQuadrant::Right);
+        // Exactly in the middle every edge is equally near.
+        let middle = detect_resize_quadrant(&rect, 250, 250);
+        assert!(
+            matches!(
+                middle,
+                ResizeQuadrant::Left | ResizeQuadrant::Right | ResizeQuadrant::Top | ResizeQuadrant::Bottom
+            ),
+            "the centre must resolve to an edge, not a corner: {middle:?}"
+        );
     }
 
     #[test]
