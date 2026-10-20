@@ -573,6 +573,104 @@ pub fn move_window_relative(
     }
 }
 
+/// The rectangle a window is resized to.
+///
+/// `start` is the rectangle the resize began from, `dx` and `dy` how far the
+/// pointer has moved since then, and `quadrant` which edge or corner the
+/// resize is anchored to. `work_area` is the area the window may snap to.
+///
+/// This is the one place the resize is worked out. The controller moves a
+/// window by handing it the rectangle as it stands now and the change since
+/// the last frame; the mouse hook hands it the rectangle the drag started
+/// from and the whole movement so far. Both used to have their own copy of
+/// the arithmetic, and they had already drifted apart.
+fn resized_rect(
+    start: (i32, i32, i32, i32),
+    dx: i32,
+    dy: i32,
+    quadrant: ResizeQuadrant,
+    work_area: (i32, i32, i32, i32),
+    snap_distance: i32,
+) -> (i32, i32, i32, i32) {
+    let (mut left, mut top, mut width, mut height) = start;
+    const MIN_W: i32 = 160;
+    const MIN_H: i32 = 100;
+
+    match quadrant {
+        ResizeQuadrant::TopLeft => {
+            let new_w = (width - dx).max(MIN_W);
+            left += width - new_w;
+            width = new_w;
+            let new_h = (height - dy).max(MIN_H);
+            top += height - new_h;
+            height = new_h;
+        }
+        ResizeQuadrant::TopRight => {
+            width = (width + dx).max(MIN_W);
+            let new_h = (height - dy).max(MIN_H);
+            top += height - new_h;
+            height = new_h;
+        }
+        ResizeQuadrant::BottomLeft => {
+            let new_w = (width - dx).max(MIN_W);
+            left += width - new_w;
+            width = new_w;
+            height = (height + dy).max(MIN_H);
+        }
+        ResizeQuadrant::BottomRight => {
+            width = (width + dx).max(MIN_W);
+            height = (height + dy).max(MIN_H);
+        }
+        ResizeQuadrant::Left => {
+            let new_w = (width - dx).max(MIN_W);
+            left += width - new_w;
+            width = new_w;
+        }
+        ResizeQuadrant::Right => {
+            width = (width + dx).max(MIN_W);
+        }
+        ResizeQuadrant::Top => {
+            let new_h = (height - dy).max(MIN_H);
+            top += height - new_h;
+            height = new_h;
+        }
+        ResizeQuadrant::Bottom => {
+            height = (height + dy).max(MIN_H);
+        }
+    }
+
+    if snap_distance > 0 {
+        let (wa_x, wa_y, wa_w, wa_h) = work_area;
+        let wa_right = wa_x + wa_w;
+        let wa_bottom = wa_y + wa_h;
+
+        if matches!(quadrant, ResizeQuadrant::TopLeft | ResizeQuadrant::BottomLeft | ResizeQuadrant::Left)
+            && (left - wa_x).abs() <= snap_distance
+        {
+            width += left - wa_x;
+            left = wa_x;
+        }
+        if matches!(quadrant, ResizeQuadrant::TopRight | ResizeQuadrant::BottomRight | ResizeQuadrant::Right)
+            && (left + width - wa_right).abs() <= snap_distance
+        {
+            width = wa_right - left;
+        }
+        if matches!(quadrant, ResizeQuadrant::TopLeft | ResizeQuadrant::TopRight | ResizeQuadrant::Top)
+            && (top - wa_y).abs() <= snap_distance
+        {
+            height += top - wa_y;
+            top = wa_y;
+        }
+        if matches!(quadrant, ResizeQuadrant::BottomLeft | ResizeQuadrant::BottomRight | ResizeQuadrant::Bottom)
+            && (top + height - wa_bottom).abs() <= snap_distance
+        {
+            height = wa_bottom - top;
+        }
+    }
+
+    (left, top, width, height)
+}
+
 /// Resize window relative to its nearest corner/edge with optional magnetic snapping.
 pub fn resize_window_relative(
     root: HWND,
@@ -586,96 +684,28 @@ pub fn resize_window_relative(
         return;
     }
     unsafe {
-        let mut pt = POINT { x: 0, y: 0 };
-        if GetCursorPos(&mut pt) == 0 {
-            return;
-        }
         if IsZoomed(root) != 0 {
             ShowWindowAsync(root, SW_RESTORE);
         }
         let mut rect: RECT = std::mem::zeroed();
         if GetWindowRect(root, &mut rect) != 0 {
-            let mut left = rect.left;
-            let mut top = rect.top;
-            let mut width = rect.right - rect.left;
-            let mut height = rect.bottom - rect.top;
-
-            let min_w = 160;
-            let min_h = 100;
-
-            match quadrant {
-                ResizeQuadrant::TopLeft => {
-                    let new_w = (width - dx).max(min_w);
-                    left += width - new_w;
-                    width = new_w;
-                    let new_h = (height - dy).max(min_h);
-                    top += height - new_h;
-                    height = new_h;
-                }
-                ResizeQuadrant::TopRight => {
-                    width = (width + dx).max(min_w);
-                    let new_h = (height - dy).max(min_h);
-                    top += height - new_h;
-                    height = new_h;
-                }
-                ResizeQuadrant::BottomLeft => {
-                    let new_w = (width - dx).max(min_w);
-                    left += width - new_w;
-                    width = new_w;
-                    height = (height + dy).max(min_h);
-                }
-                ResizeQuadrant::BottomRight => {
-                    width = (width + dx).max(min_w);
-                    height = (height + dy).max(min_h);
-                }
-                ResizeQuadrant::Left => {
-                    let new_w = (width - dx).max(min_w);
-                    left += width - new_w;
-                    width = new_w;
-                }
-                ResizeQuadrant::Right => {
-                    width = (width + dx).max(min_w);
-                }
-                ResizeQuadrant::Top => {
-                    let new_h = (height - dy).max(min_h);
-                    top += height - new_h;
-                    height = new_h;
-                }
-                ResizeQuadrant::Bottom => {
-                    height = (height + dy).max(min_h);
-                }
-            }
-
-            if snap_to_edges && snap_distance > 0 {
-                let cx = (rect.left + rect.right) / 2;
-                let cy = (rect.top + rect.bottom) / 2;
-                let (wa_x, wa_y, wa_w, wa_h) = crate::platform::work_area_at(cx, cy);
-                let wa_right = wa_x + wa_w;
-                let wa_bottom = wa_y + wa_h;
-
-                if matches!(quadrant, ResizeQuadrant::TopLeft | ResizeQuadrant::BottomLeft | ResizeQuadrant::Left)
-                    && (left - wa_x).abs() <= snap_distance
-                {
-                    width += left - wa_x;
-                    left = wa_x;
-                }
-                if matches!(quadrant, ResizeQuadrant::TopRight | ResizeQuadrant::BottomRight | ResizeQuadrant::Right)
-                    && (left + width - wa_right).abs() <= snap_distance
-                {
-                    width = wa_right - left;
-                }
-                if matches!(quadrant, ResizeQuadrant::TopLeft | ResizeQuadrant::TopRight | ResizeQuadrant::Top)
-                    && (top - wa_y).abs() <= snap_distance
-                {
-                    height += top - wa_y;
-                    top = wa_y;
-                }
-                if matches!(quadrant, ResizeQuadrant::BottomLeft | ResizeQuadrant::BottomRight | ResizeQuadrant::Bottom)
-                    && (top + height - wa_bottom).abs() <= snap_distance
-                {
-                    height = wa_bottom - top;
-                }
-            }
+            // The work area of the monitor the window is on.
+            let cx = (rect.left + rect.right) / 2;
+            let cy = (rect.top + rect.bottom) / 2;
+            let work_area = crate::platform::work_area_at(cx, cy);
+            let (left, top, width, height) = resized_rect(
+                (
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                ),
+                dx,
+                dy,
+                quadrant,
+                work_area,
+                if snap_to_edges { snap_distance } else { 0 },
+            );
 
             SetWindowPos(
                 root,
@@ -1294,59 +1324,9 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                             let raw_dx = pt.x - start_cursor.0;
                             let raw_dy = pt.y - start_cursor.1;
 
-                            let (mut left, mut top, mut width, mut height) = (
-                                start_window_rect.0,
-                                start_window_rect.1,
-                                start_window_rect.2,
-                                start_window_rect.3,
-                            );
-                            let min_w = 160;
-                            let min_h = 100;
-
-                            match *quadrant {
-                                ResizeQuadrant::TopLeft => {
-                                    let nw = (width - raw_dx).max(min_w);
-                                    left += width - nw;
-                                    width = nw;
-                                    let nh = (height - raw_dy).max(min_h);
-                                    top += height - nh;
-                                    height = nh;
-                                }
-                                ResizeQuadrant::TopRight => {
-                                    width = (width + raw_dx).max(min_w);
-                                    let nh = (height - raw_dy).max(min_h);
-                                    top += height - nh;
-                                    height = nh;
-                                }
-                                ResizeQuadrant::BottomLeft => {
-                                    let nw = (width - raw_dx).max(min_w);
-                                    left += width - nw;
-                                    width = nw;
-                                    height = (height + raw_dy).max(min_h);
-                                }
-                                ResizeQuadrant::BottomRight => {
-                                    width = (width + raw_dx).max(min_w);
-                                    height = (height + raw_dy).max(min_h);
-                                }
-                                ResizeQuadrant::Left => {
-                                    let nw = (width - raw_dx).max(min_w);
-                                    left += width - nw;
-                                    width = nw;
-                                }
-                                ResizeQuadrant::Right => {
-                                    width = (width + raw_dx).max(min_w);
-                                }
-                                ResizeQuadrant::Top => {
-                                    let nh = (height - raw_dy).max(min_h);
-                                    top += height - nh;
-                                    height = nh;
-                                }
-                                ResizeQuadrant::Bottom => {
-                                    height = (height + raw_dy).max(min_h);
-                                }
-                            }
-
                             if snap_edges && snap_dist > 0 {
+                                // The work area follows the pointer to the
+                                // monitor it is on.
                                 if pt.x < work_area.0
                                     || pt.x >= work_area.0 + work_area.2
                                     || pt.y < work_area.1
@@ -1354,34 +1334,16 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                                 {
                                     *work_area = crate::platform::work_area_at(pt.x, pt.y);
                                 }
-                                let wa_x = work_area.0;
-                                let wa_y = work_area.1;
-                                let wa_right = wa_x + work_area.2;
-                                let wa_bottom = wa_y + work_area.3;
-
-                                if matches!(*quadrant, ResizeQuadrant::TopLeft | ResizeQuadrant::BottomLeft | ResizeQuadrant::Left)
-                                    && (left - wa_x).abs() <= snap_dist
-                                {
-                                    width += left - wa_x;
-                                    left = wa_x;
-                                }
-                                if matches!(*quadrant, ResizeQuadrant::TopRight | ResizeQuadrant::BottomRight | ResizeQuadrant::Right)
-                                    && (left + width - wa_right).abs() <= snap_dist
-                                {
-                                    width = wa_right - left;
-                                }
-                                if matches!(*quadrant, ResizeQuadrant::TopLeft | ResizeQuadrant::TopRight | ResizeQuadrant::Top)
-                                    && (top - wa_y).abs() <= snap_dist
-                                {
-                                    height += top - wa_y;
-                                    top = wa_y;
-                                }
-                                if matches!(*quadrant, ResizeQuadrant::BottomLeft | ResizeQuadrant::BottomRight | ResizeQuadrant::Bottom)
-                                    && (top + height - wa_bottom).abs() <= snap_dist
-                                {
-                                    height = wa_bottom - top;
-                                }
                             }
+
+                            let (left, top, width, height) = resized_rect(
+                                *start_window_rect,
+                                raw_dx,
+                                raw_dy,
+                                *quadrant,
+                                *work_area,
+                                if snap_edges { snap_dist } else { 0 },
+                            );
 
                             let cur_rect = (left, top, width, height);
                             if cur_rect != *last_rect {
@@ -1618,6 +1580,52 @@ mod tests {
         // vertically either.
         let far_right = RECT { left: 900, top: 600, right: 1200, bottom: 800 };
         assert!(magnetic_snap_y(605, 200, 150, 100, &far_right, 0, snap_dist).is_none());
+    }
+
+    #[test]
+    fn a_resize_grows_from_the_corner_it_is_anchored_to() {
+        let area = (0, 0, 1920, 1080);
+        // A window at (100, 100) sized 400x300.
+        let start = (100, 100, 400, 300);
+        // Dragging the bottom-right corner outwards grows it to the right
+        // and down; the other corner stays where it was.
+        let (left, top, width, height) =
+            resized_rect(start, 50, 20, ResizeQuadrant::BottomRight, area, 0);
+        assert_eq!((left, top, width, height), (100, 100, 450, 320));
+        // Dragging the top-left corner inwards shrinks it, and the top-left
+        // corner itself moves with it.
+        let (left, top, width, height) =
+            resized_rect(start, 50, 20, ResizeQuadrant::TopLeft, area, 0);
+        assert_eq!((left, top, width, height), (150, 120, 350, 280));
+        // An edge only moves that one axis.
+        let (left, top, width, height) = resized_rect(start, 50, 0, ResizeQuadrant::Right, area, 0);
+        assert_eq!((left, top, width, height), (100, 100, 450, 300));
+        let (left, top, width, height) = resized_rect(start, 0, 20, ResizeQuadrant::Bottom, area, 0);
+        assert_eq!((left, top, width, height), (100, 100, 400, 320));
+    }
+
+    #[test]
+    fn a_resize_never_shrinks_below_the_smallest_window() {
+        let area = (0, 0, 1920, 1080);
+        let start = (100, 100, 400, 300);
+        let (left, top, width, height) =
+            resized_rect(start, 10_000, 10_000, ResizeQuadrant::TopLeft, area, 0);
+        assert_eq!(width, 160, "the window keeps a usable width");
+        assert_eq!(height, 100, "the window keeps a usable height");
+        assert!(left + width <= start.0 + start.2);
+        assert!(top + height <= start.1 + start.3);
+    }
+
+    #[test]
+    fn a_resize_snaps_to_the_edge_of_the_work_area() {
+        let area = (0, 0, 1920, 1080);
+        // A window whose right edge is 10px short of the right of the screen.
+        let start = (1510, 100, 400, 300);
+        let (_, _, width, _) = resized_rect(start, 0, 0, ResizeQuadrant::Right, area, 15);
+        assert_eq!(width, 410, "the window is pulled out to the edge of the screen");
+        // Without snapping it stays where it is.
+        let (_, _, width, _) = resized_rect(start, 0, 0, ResizeQuadrant::Right, area, 0);
+        assert_eq!(width, 400);
     }
 
     #[test]
