@@ -31,7 +31,7 @@ pub const C_CLOSE_HOVER: egui::Color32 = egui::Color32::from_rgb(215, 38, 38);
 pub const HINTS: &[(&str, &str)] = &[
     ("D-Pad", "Move between keys"),
     ("Left stick + A", "Point and click any key"),
-    ("Up from top row", "Quick actions & word predictions"),
+    ("Up from top row", "Word suggestions & clipboard"),
     ("L1 / R1 (LB / RB)", "Move text cursor ◄ / ►"),
     ("R2 (RT)", "Capitalize letters (Shift)"),
     ("L2 (LT)", "Numbers & symbols (#+=)"),

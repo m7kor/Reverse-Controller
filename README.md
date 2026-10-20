@@ -149,7 +149,7 @@ Opens with **L3**, from the tray, or automatically when you click a text box wit
 | :--- | :--- |
 | **D-pad** | Move between keys (**A** presses the highlighted key) |
 | **Left stick + A** | Point at any key and click it |
-| **Up from the top row** | Quick actions and word suggestions |
+| **Up from the top row** | Word suggestions and clipboard actions |
 | **X / Y** | Backspace / Space (repeat while held) |
 | **RT + X / RT + Y** | Delete word / accept the top suggestion |
 | **LB / RB** | Move the text cursor left / right |
@@ -223,6 +223,11 @@ powershell -File scripts\check.ps1    # tests + strict Clippy, GUI and headless 
 ```
 
 `cargo build --no-default-features` builds a headless engine without the GUI.
+
+The same gate runs on every push and pull request, so a change that breaks
+the tests or the linter does not get as far as being reviewed. The
+compiler version is pinned in `rust-toolchain.toml`, so a local build and
+a CI build use the same one.
 
 **Command-line options**
 

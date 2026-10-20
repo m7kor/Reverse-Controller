@@ -40,6 +40,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Tooling
 - Added `rust-toolchain.toml` (pinned compiler) and a Windows CI workflow that runs `scripts/check.ps1`.
+- `scripts/check.ps1` no longer aborts on the first line of cargo's progress output: cargo writes to stderr, which PowerShell turns into a `NativeCommandError` when the error preference is `Stop`.
+
+### Controller-only gaps closed
+- **The system tray is reachable.** `Win+B` focuses the hidden-icons flyout — the only door to the notification area, and the one place the app's own pointer control could not reach, because the built-in gamepad navigation it relies on is turned off. It is in the shortcut library as *System Tray Icons (Win+B)*.
+- The on-screen keyboard now places itself in one unit, so it is centred and the right size on a display that is not at 100% instead of landing off to one side.
+- The cheat sheet on the keyboard (`?`) opens again. The button reported a click on the press *and* on the release, so the toggle cancelled itself out.
+- A click on the empty ring around the radial menu dismisses it. It used to re-run the action that was selected a moment earlier, and a click anywhere else in the app did the same.
+- The Arabic layout is recognised on **every** Arabic variant. The check read the low bits of the keyboard layout id — which are the sublanguage, so only Saudi Arabia matched; Arabic (Egypt), (Iraq) and the rest were mistaken for a Latin layout and opened labelled "EN".
+- The letter **ذ** can be typed from the Arabic layout again. It was drawn at the head of the bottom letter row, where it pushed the ten letters below it one key to the left of their real positions.
+
+### Fixed
+- The app is explicit about being per-monitor DPI aware, so a window follows the cursor when it is dragged on a scaled display. The HUD is drawn at the display's own resolution instead of being stretched by Windows, so it stays the same apparent size and is no longer soft.
+- The system-wide mouse hook is only installed while the physical-mouse compatibility layer is switched on. It used to be installed always, so every mouse event on the machine was routed into the app for nothing.
+- Right-clicking in the middle of a window now resizes it from the nearest edge instead of always from the bottom-right corner.
+- Magnetic snapping to another window now picks the nearest neighbour, instead of whichever one Windows happened to enumerate last.
+- Uninstalling now removes the install folder. The removal command was quoted in a way `cmd.exe` could not read, so the folder survived every uninstall while the app reported that it was gone.
+- The gamepad-navigation override is written to the current user only, is remembered, and is put back when the app stops or is uninstalled. It used to be written machine-wide and never restored, so it stayed off for good.
+- A panic inside the mouse hook can no longer abort the app: the two maps it uses recover from a poisoned lock instead of unwrapping it.
+- The settings window no longer rebuilds the whole shortcut library, and no longer turns both configurations into JSON, on every frame.
+
+### Toolchain and tests
+- The engine tests no longer depend on which window happens to be focused when they run: the engine pauses itself when the foreground window looks fullscreen, and a maximised window passes the same check. The suite used to go red at random.
+- The shortcut library and the configuration now have a `PartialEq`, so "has anything changed?" is answered without building any JSON.
 
 ---
 ## [v1.3.3] — 2026-10-18
