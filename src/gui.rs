@@ -77,18 +77,18 @@ fn stick_preview(ui: &mut egui::Ui, title: &str, x: i16, y: i16, dead_zone: u16,
         let radius = 58.0;
         let painter = ui.painter_at(rect);
         painter.circle_filled(center, radius, egui::Color32::from_rgb(24, 31, 42));
-        painter.circle_stroke(center, radius, egui::Stroke::new(1.5, egui::Color32::from_rgb(95, 111, 130)));
+        painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(95, 111, 130)));
         let threshold = radius * (dead_zone as f32 / 32767.0);
         if threshold > 1.0 {
-            painter.circle_stroke(center, threshold, egui::Stroke::new(1.5, egui::Color32::from_rgb(225, 169, 78)));
+            painter.circle_stroke(center, threshold, egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(225, 169, 78)));
         }
         painter.line_segment(
             [egui::pos2(center.x - radius, center.y), egui::pos2(center.x + radius, center.y)],
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(55, 68, 82)),
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(55, 68, 82)),
         );
         painter.line_segment(
             [egui::pos2(center.x, center.y - radius), egui::pos2(center.x, center.y + radius)],
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(55, 68, 82)),
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(55, 68, 82)),
         );
         let nx = (x as f32 / 32767.0).clamp(-1.0, 1.0);
         let ny = (y as f32 / 32767.0).clamp(-1.0, 1.0);
@@ -261,15 +261,15 @@ fn action_catalog() -> Vec<CatalogEntry> {
         (G::Windows, "Minimize Window (Win+Down)", "تصغير النافذة (Win+Down)", Action::MinimizeWindow),
         (G::Windows, "Next Desktop (Win+Ctrl+Right)", "سطح المكتب التالي (Win+Ctrl+Right)", Action::NextVirtualDesktop),
         (G::Windows, "Previous Desktop (Win+Ctrl+Left)", "سطح المكتب السابق (Win+Ctrl+Left)", Action::PrevVirtualDesktop),
-        (G::Windows, "AltSnap: Drag Window", "سحب وتحريك النافذة (AltSnap)", Action::WindowDrag),
-        (G::Windows, "AltSnap: Resize Window", "تغيير حجم النافذة (AltSnap)", Action::WindowResize),
-        (G::Windows, "AltSnap: Toggle Always-on-Top", "تثبيت النافذة في المقدمة دائماً", Action::WindowToggleTopmost),
-        (G::Windows, "AltSnap: Roll Up / Shade", "طي النافذة لشريط العنوان", Action::WindowToggleRoll),
-        (G::Windows, "AltSnap: Cycle Transparency", "تبديل شفافية النافذة", Action::WindowCycleTransparency),
-        (G::Windows, "AltSnap: Send to Back", "إرسال النافذة للخلف", Action::WindowLower),
-        (G::Windows, "AltSnap: Close Under Cursor", "إغلاق النافذة تحت المؤشر", Action::WindowCloseUnderCursor),
-        (G::Windows, "AltSnap: Toggle Maximize", "تكبير/استعادة النافذة", Action::WindowToggleMaximizeUnderCursor),
-        (G::Windows, "AltSnap: Minimize Under Cursor", "تصغير النافذة تحت المؤشر", Action::WindowMinimizeUnderCursor),
+        (G::Windows, "Window: Drag & Move", "تحريك وسحب النافذة", Action::WindowDrag),
+        (G::Windows, "Window: Resize", "تغيير حجم النافذة", Action::WindowResize),
+        (G::Windows, "Window: Toggle Always-on-Top", "تثبيت النافذة في المقدمة دائماً", Action::WindowToggleTopmost),
+        (G::Windows, "Window: Roll Up / Shade", "طي النافذة لشريط العنوان", Action::WindowToggleRoll),
+        (G::Windows, "Window: Cycle Transparency", "تبديل شفافية النافذة", Action::WindowCycleTransparency),
+        (G::Windows, "Window: Send to Back", "إرسال النافذة للخلف", Action::WindowLower),
+        (G::Windows, "Window: Close Under Cursor", "إغلاق النافذة تحت المؤشر", Action::WindowCloseUnderCursor),
+        (G::Windows, "Window: Toggle Maximize", "تكبير/استعادة النافذة", Action::WindowToggleMaximizeUnderCursor),
+        (G::Windows, "Window: Minimize Under Cursor", "تصغير النافذة تحت المؤشر", Action::WindowMinimizeUnderCursor),
         (G::Windows, "Snap Top-Left", "محاذاة لأعلى اليسار", Action::WindowSnapTopLeft),
         (G::Windows, "Snap Top-Right", "محاذاة لأعلى اليمين", Action::WindowSnapTopRight),
         (G::Windows, "Snap Bottom-Left", "محاذاة لأسفل اليسار", Action::WindowSnapBottomLeft),
@@ -345,8 +345,8 @@ fn format_action(action: &Action, lang: GuiLang) -> String {
         Action::MouseMove { inverted: true } => t("Mouse Pointer (Inverted Y)", "تحريك المؤشر (محور Y معكوس)", lang),
         Action::MouseScroll { flip_y: false } => t("Scroll Wheel", "التمرير بالبكرة", lang),
         Action::MouseScroll { flip_y: true } => t("Scroll Wheel (Inverted Y)", "التمرير معكوس عمودياً", lang),
-        Action::WindowDrag => t("Window Drag & Move (AltSnap)", "تحريك وسحب النوافذ (AltSnap)", lang),
-        Action::WindowResize => t("Window Resize (AltSnap)", "تغيير حجم النوافذ (AltSnap)", lang),
+        Action::WindowDrag => t("Window: Drag & Move", "تحريك وسحب النافذة", lang),
+        Action::WindowResize => t("Window: Resize", "تغيير حجم النافذة", lang),
         Action::Modifier(Modifier::Back) => t("Hold Modifier (Back)", "زر الوظائف الإضافية (Back)", lang),
         Action::Key { key, .. } => format!("{}: {}", t("Key", "زر", lang), key_name(*key)),
         Action::Combo(keys) => keys.iter().map(|k| key_name(*k)).collect::<Vec<_>>().join("+"),
@@ -362,8 +362,8 @@ fn stick_actions(lang: GuiLang) -> Vec<(String, Action)> {
     vec![
         (t("Mouse Pointer", "تحريك مؤشر الفأرة", lang), Action::MouseMove { inverted: false }),
         (t("Scroll Wheel", "التمرير بالبكرة", lang), Action::MouseScroll { flip_y: false }),
-        (t("Window Drag & Move (AltSnap)", "تحريك وسحب النوافذ (AltSnap)", lang), Action::WindowDrag),
-        (t("Window Resize (AltSnap)", "تغيير حجم النوافذ (AltSnap)", lang), Action::WindowResize),
+        (t("Window: Drag & Move", "تحريك وسحب النافذة", lang), Action::WindowDrag),
+        (t("Window: Resize", "تغيير حجم النافذة", lang), Action::WindowResize),
         (t("Disabled", "معطل", lang), Action::DoNothing),
     ]
 }
@@ -445,18 +445,18 @@ fn apply_theme(ctx: &egui::Context) {
     v.faint_bg_color = egui::Color32::from_rgb(34, 36, 43);
     v.override_text_color = Some(C_TEXT);
     v.selection.bg_fill = egui::Color32::from_rgb(120, 82, 0);
-    v.selection.stroke = egui::Stroke::new(1.0, C_ACCENT);
+    v.selection.stroke = egui::Stroke::new(1.0_f32, C_ACCENT);
     v.hyperlink_color = C_ACCENT;
     v.window_rounding = egui::Rounding::same(12.0);
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
         w.rounding = egui::Rounding::same(8.0);
     }
-    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, C_CARD_BORDER);
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, C_CARD_BORDER);
     v.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(40, 43, 51);
     v.widgets.inactive.bg_fill = egui::Color32::from_rgb(40, 43, 51);
     v.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(52, 56, 66);
     v.widgets.hovered.bg_fill = egui::Color32::from_rgb(52, 56, 66);
-    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, C_ACCENT);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, C_ACCENT);
     v.widgets.active.weak_bg_fill = egui::Color32::from_rgb(70, 52, 10);
     v.widgets.active.bg_fill = C_ACCENT;
     ctx.set_style(style);
@@ -479,7 +479,7 @@ fn resolve_lang(setting: &str) -> GuiLang {
 fn card(ui: &mut egui::Ui, lang: GuiLang, title: &str, subtitle: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
         .fill(C_CARD)
-        .stroke(egui::Stroke::new(1.0, C_CARD_BORDER))
+        .stroke(egui::Stroke::new(1.0_f32, C_CARD_BORDER))
         .rounding(egui::Rounding::same(12.0))
         .inner_margin(egui::Margin::same(16.0))
         .show(ui, |ui| {
@@ -533,7 +533,7 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
     p.circle_filled(egui::pos2(x, rect.center().y), 9.0, egui::Color32::WHITE);
     if response.hovered() {
-        p.rect_stroke(rect, rect.height() / 2.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(60)));
+        p.rect_stroke(rect, rect.height() / 2.0, egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(60)));
     }
     response
 }
@@ -542,7 +542,7 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 fn pill(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     egui::Frame::none()
         .fill(color.gamma_multiply(0.22))
-        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.7)))
+        .stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(0.7)))
         .rounding(egui::Rounding::same(20.0))
         .inner_margin(egui::Margin::symmetric(10.0, 3.0))
         .show(ui, |ui| {
@@ -610,7 +610,7 @@ impl SettingsPage {
         let (en, ar_str) = match self {
             SettingsPage::Home => ("Home", "الرئيسية"),
             SettingsPage::Pointer => ("Pointer", "المؤشر"),
-            SettingsPage::AltSnap => ("AltSnap", "إدارة النوافذ (AltSnap)"),
+            SettingsPage::AltSnap => ("Windows", "النوافذ"),
             SettingsPage::Controller => ("Controller", "يد التحكم"),
             SettingsPage::Keyboard => ("Keyboard", "الكيبورد"),
             SettingsPage::Buttons => ("Buttons", "الأزرار"),
@@ -870,14 +870,9 @@ impl SettingsApp {
     }
 
     fn set_autostart(&mut self, enable: bool) {
-        let exe = std::env::current_exe().map(|p| format!("\"{}\"", p.display())).unwrap_or_default();
-        if let Err(error) = crate::platform::set_autostart(enable, &exe) {
-            self.fail("Autostart error", "خطأ في التشغيل التلقائي", error);
-            return;
-        }
-        if !enable {
-            let _ = crate::platform::remove_scheduled_task();
-        }
+        // The elevated background engine owns the logon task: creating or
+        // removing it needs administrator rights, and this window runs without
+        // them. Saving the flag is enough because the engine watches the file.
         match self.persist_now(|c| c.autostart = enable) {
             Ok(()) if enable => self.say("Starts with Windows", "سيعمل مع بدء تشغيل ويندوز"),
             Ok(()) => self.say("No longer starts with Windows", "لن يعمل تلقائياً مع ويندوز"),
@@ -1434,14 +1429,14 @@ impl SettingsApp {
                     ui.add(egui::Slider::new(&mut m.smart_pointer_speed, 0.15..=0.9).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
                 });
             }
-            row(ui, lang, "AltSnap", &t("Pushing the stick all the way becomes fine movement", "دفع العصا للنهاية يتحول لحركة دقيقة", lang), |ui| {
+            row(ui, lang, &t("Fine movement at full tilt", "حركة دقيقة عند أقصى ميل", lang), &t("Pushing the stick all the way becomes fine movement", "دفع العصا للنهاية يتحول لحركة دقيقة", lang), |ui| {
                 toggle(ui, &mut m.altsnap_enabled);
             });
             if m.altsnap_enabled {
-                row(ui, lang, &t("AltSnap starts at", "يبدأ AltSnap عند", lang), "", |ui| {
+                row(ui, lang, &t("Starts at", "يبدأ عند", lang), "", |ui| {
                     ui.add(egui::Slider::new(&mut m.altsnap_zone, 1000.0..=32000.0));
                 });
-                row(ui, lang, &t("AltSnap speed", "سرعة AltSnap", lang), "", |ui| {
+                row(ui, lang, &t("Fine movement speed", "سرعة الحركة الدقيقة", lang), "", |ui| {
                     ui.add(egui::Slider::new(&mut m.altsnap_speed, 0.05..=1.0));
                 });
             }
@@ -1480,27 +1475,33 @@ impl SettingsApp {
         let lang = self.lang;
         let s = &mut self.working.altsnap;
 
-        card(ui, lang, &t("AltSnap Window Management", "إدارة النوافذ (AltSnap)", lang),
-            &t("Move, resize, snap and manage windows smoothly via physical Mouse or Controller",
-               "تحريك وسحب وتغيير حجم النوافذ والمحاذاة الذكية عبر الماوس أو يد التحكم", lang), |ui| {
-            row(ui, lang, &t("Enable AltSnap with Mouse", "تفعيل AltSnap للماوس", lang),
-                &t("Hold modifier key to drag and resize windows from anywhere",
-                   "اضغط زر التعديل للسحب وتغيير الحجم من أي مكان في النافذة", lang), |ui| {
+        card(ui, lang, &t("Window Management", "إدارة النوافذ", lang),
+            &t("Move, resize, snap and arrange windows with the controller",
+               "تحريك وتغيير حجم ومحاذاة وترتيب النوافذ بيد التحكم", lang), |ui| {
+            row(ui, lang, &t("Window control", "التحكم بالنوافذ", lang),
+                &t("Back + right stick moves, Back + left stick resizes, Back + D-pad snaps",
+                   "زر Back + العصا اليمنى للتحريك، وBack + العصا اليسرى لتغيير الحجم، وBack + الأسهم للمحاذاة", lang), |ui| {
                 toggle(ui, &mut s.enabled);
             });
             if s.enabled {
-                row(ui, lang, &t("Activation Modifier", "زر التفعيل بالماوس", lang),
-                    &t("Physical keyboard key held while clicking or dragging", "الزر المضغوط على لوحة المفاتيح أثناء النقر أو السحب", lang), |ui| {
-                    egui::ComboBox::from_id_source("altsnap_mod_select")
-                        .selected_text(&s.modifier)
-                        .show_ui(ui, |ui| {
-                            for m in ["Alt", "Win", "Ctrl", "Shift"] {
-                                if ui.selectable_label(s.modifier == m, m).clicked() {
-                                    s.modifier = m.to_string();
-                                }
-                            }
-                        });
+                row(ui, lang, &t("Let a physical mouse & keyboard use window control too", "السماح للماوس ولوحة المفاتيح بالتحكم بالنوافذ أيضاً", lang),
+                    &t("Off = controller only. Leave off if you already run AltSnap or PowerToys", "معطّل = يد التحكم فقط. اتركه معطّلاً إذا كنت تستخدم AltSnap أو PowerToys", lang), |ui| {
+                    toggle(ui, &mut s.allow_physical_input);
                 });
+                if s.allow_physical_input {
+                    row(ui, lang, &t("Mouse activation modifier", "زر التفعيل للماوس", lang),
+                        &t("Keyboard key held while clicking or dragging with the mouse (Alt is the AltSnap default)", "الزر المضغوط على لوحة المفاتيح أثناء النقر أو السحب بالماوس (Alt هو الافتراضي)", lang), |ui| {
+                        egui::ComboBox::from_id_source("altsnap_mod_select")
+                            .selected_text(&s.modifier)
+                            .show_ui(ui, |ui| {
+                                for m in ["Alt", "Win", "Ctrl", "Shift"] {
+                                    if ui.selectable_label(s.modifier == m, m).clicked() {
+                                        s.modifier = m.to_string();
+                                    }
+                                }
+                            });
+                    });
+                }
             }
         });
 
@@ -1529,20 +1530,20 @@ impl SettingsApp {
             });
         });
 
-        card(ui, lang, &t("Controller & Mouse Shortcuts Reference", "دليل اختصارات AltSnap لليد والماوس", lang), "", |ui| {
+        card(ui, lang, &t("Window Shortcuts Reference", "دليل اختصارات النوافذ", lang), "", |ui| {
             ui.label(t(
-                "• Alt + Left Click Drag: Move window under cursor from anywhere\n\
-                 • Alt + Right Click Drag: Resize window from nearest corner/edge\n\
-                 • Alt + Middle Click: Toggle Maximize / Restore\n\
-                 • Alt + Mouse Wheel: Adjust Window Transparency\n\
-                 • Controller Stick: Bind to 'Window Drag & Move' or 'Window Resize'\n\
-                 • Controller Buttons: Bind to Always-on-Top, Roll Up, Transparency, Snap",
-                "• زر Alt + سحب بالنقر الأيسر: تحريك النافذة من أي مكان\n\
-                 • زر Alt + سحب بالنقر الأيمن: تغيير حجم النافذة من الزاوية الأقرب\n\
-                 • زر Alt + النقر الأوسط: تكبير أو استعادة النافذة\n\
-                 • زر Alt + عجلة الماوس: تعديل شفافية النافذة\n\
-                 • عصا التحكم: يمكن تعيينها لـ 'سحب وتحريك النوافذ' أو 'تغيير الحجم'\n\
-                 • أزرار اليد: التثبيت في المقدمة، طي النافذة، الشفافية، المحاذاة",
+                "• Hold LB + RB: window mode — right stick moves, left stick resizes\n\
+                 • Window mode: A pin · B close · X roll up · Y cycle transparency · Start maximize/restore\n\
+                 • Window mode: D-pad ←/→ snap left/right · ↑/↓ maximize/minimize\n\
+                 • Back + right stick / left stick: move / resize without leaving the desktop layer\n\
+                 • Bind any button to pin, roll up, transparency, quadrant snap, close or minimize\n\
+                 • Physical mouse (when enabled): modifier + drag moves, right-drag resizes, wheel changes transparency",
+                "• اضغط LB + RB معاً: وضع النوافذ — العصا اليمنى للتحريك والعصا اليسرى لتغيير الحجم\n\
+                 • في وضع النوافذ: A تثبيت · B إغلاق · X طي · Y تبديل الشفافية · Start تكبير/استعادة\n\
+                 • في وضع النوافذ: الأسهم ←/→ محاذاة يسار/يمين · ↑/↓ تكبير/تصغير\n\
+                 • زر Back + العصا اليمنى/اليسرى: تحريك/تغيير الحجم دون مغادرة طبقة سطح المكتب\n\
+                 • يمكن تعيين أي زر للتثبيت أو الطي أو الشفافية أو محاذاة الزوايا أو الإغلاق أو التصغير\n\
+                 • الماوس (عند تفعيله): زر التعديل + السحب للتحريك، والسحب الأيمن لتغيير الحجم، والعجلة للشفافية",
                 lang
             ));
         });
@@ -1828,6 +1829,9 @@ impl SettingsApp {
 
     fn page_buttons(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
+        card(ui, lang, &t("Window mode", "وضع النوافذ", lang),
+            &t("Hold LB + RB: right stick moves, left stick resizes, A pin, B close, X roll up, Y transparency, Start maximize/restore, D-pad snap or maximize/minimize",
+               "اضغط LB + RB معاً: العصا اليمنى للتحريك، واليسرى لتغيير الحجم، وA للتثبيت، وB للإغلاق، وX للطي، وY للشفافية، وStart للتكبير/الاستعادة، والأسهم للمحاذاة أو التكبير/التصغير", lang), |_| {});
         let conflicts = crate::config::binding_conflicts(&self.working.bindings);
         if !conflicts.is_empty() {
             card(ui, lang, &t("⚠ Conflicts", "⚠ تعارضات", lang), &t("These buttons are bound twice; the second binding never runs", "هذه الأزرار معيّنة مرتين؛ التعيين الثاني لا يعمل", lang), |ui| {
@@ -2038,7 +2042,9 @@ impl SettingsApp {
                     }
                 }
                 if ui.button(t("📂 Open profiles folder", "📂 فتح مجلد البروفايلات", lang)).clicked() {
-                    let _ = std::process::Command::new("explorer.exe").arg(&self.profiles_dir).spawn();
+                    let _ = std::process::Command::new(crate::platform::windows_tool("explorer.exe"))
+                        .arg(&self.profiles_dir)
+                        .spawn();
                 }
                 if ui.button(t("↻ Refresh", "↻ تحديث", lang)).clicked() {
                     self.refresh_profiles();
@@ -2087,7 +2093,7 @@ impl SettingsApp {
 
         let mut autostart = self.working.autostart;
         card(ui, lang, &t("Startup", "بدء التشغيل", lang), "", |ui| {
-            row(ui, lang, &t("Start with Windows", "التشغيل مع ويندوز", lang), &t("Runs in the tray after you sign in", "يعمل في شريط المهام بعد تسجيل الدخول", lang), |ui| {
+            row(ui, lang, &t("Start with Windows", "التشغيل مع ويندوز", lang), &t("Starts elevated at sign-in, then stays in the tray", "يبدأ بصلاحيات المسؤول عند تسجيل الدخول ثم يبقى في شريط المهام", lang), |ui| {
                 toggle(ui, &mut autostart);
             });
         });
@@ -2150,7 +2156,7 @@ impl SettingsApp {
         card(ui, lang, &t("Installation", "التثبيت", lang), "", |ui| {
             if installed {
                 let dir = crate::install::install_dir().map(|d| d.display().to_string()).unwrap_or_default();
-                row(ui, lang, &t("Installed for this user", "مثبّت لهذا المستخدم", lang), &dir, |ui| {
+                row(ui, lang, &t("Installed for all users", "مثبّت لكل المستخدمين", lang), &dir, |ui| {
                     if ui.button(t("Uninstall…", "إزالة…", lang)).clicked() {
                         if let Ok(exe) = std::env::current_exe() {
                             let _ = std::process::Command::new(exe).arg("--uninstall").spawn();
@@ -2179,7 +2185,9 @@ impl SettingsApp {
                 }
                 if ui.button(t("📂 Open settings folder", "📂 فتح مجلد الإعدادات", lang)).clicked() {
                     if let Some(dir) = self.config_path.parent() {
-                        let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+                        let _ = std::process::Command::new(crate::platform::windows_tool("explorer.exe"))
+                            .arg(dir)
+                            .spawn();
                     }
                 }
                 if ui.button(t("↻ Reload saved settings", "↻ إعادة تحميل الإعدادات", lang)).clicked() {
@@ -2218,7 +2226,9 @@ impl SettingsApp {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 if ui.button(t("🌐 Project page", "🌐 صفحة المشروع", lang)).clicked() {
-                    let _ = std::process::Command::new("explorer.exe").arg("https://github.com/m7kor/Reverse-Controller").spawn();
+                    let _ = std::process::Command::new(crate::platform::windows_tool("explorer.exe"))
+                        .arg("https://github.com/m7kor/Reverse-Controller")
+                        .spawn();
                 }
                 ui.label(egui::RichText::new(t("MIT License", "رخصة MIT", lang)).color(C_DIM));
             });

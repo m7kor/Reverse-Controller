@@ -199,6 +199,13 @@ pub struct AltSnapSettings {
     /// Transparency step percentage for cycling (e.g. 20%).
     #[serde(default = "d_transparency_step")]
     pub transparency_step: u8,
+    /// Let the physical mouse and keyboard drive AltSnap too.
+    ///
+    /// Off (the default) means the app's AltSnap responds only to the
+    /// controller, so it never fights an installed AltSnap or PowerToys. Turn
+    /// it on only when this app is the sole window-management tool.
+    #[serde(default)]
+    pub allow_physical_input: bool,
 }
 
 fn d_altsnap_modifier() -> String {
@@ -220,6 +227,7 @@ impl Default for AltSnapSettings {
             snap_to_edges: true,
             auto_maximize: true,
             transparency_step: d_transparency_step(),
+            allow_physical_input: false,
         }
     }
 }
@@ -555,14 +563,25 @@ impl Config {
         }
     }
 
+    /// Load a configuration, never silently discarding a damaged file.
+    ///
+    /// A valid file is returned as-is. A damaged one is moved aside (so nothing
+    /// overwrites it) and the last known good backup — or failing that, the
+    /// defaults — is used, matching the resilience of the main startup path.
     pub fn load(path: &std::path::Path) -> Config {
-        if !path.exists() {
-            return Config::default();
+        let (config, outcome) = load_resilient(path);
+        match outcome {
+            LoadOutcome::RestoredBackup { broken } => eprintln!(
+                "[config] config.json was damaged; restored the last good settings; the damaged file was kept at {}",
+                broken.display()
+            ),
+            LoadOutcome::ResetToDefaults { broken } => eprintln!(
+                "[config] config.json was damaged and no backup was usable; using defaults; the damaged file was kept at {}",
+                broken.display()
+            ),
+            _ => {}
         }
-        Self::try_load(path).unwrap_or_else(|error| {
-            eprintln!("[config] {error}; using defaults");
-            Config::default()
-        })
+        config
     }
 
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {

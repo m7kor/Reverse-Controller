@@ -99,7 +99,7 @@ pub fn paint_toolbar(
 
     let search_fill = egui::Color32::from_rgb(18, 19, 23);
     let search_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgba_premultiplied(35, 35, 42, 35));
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_premultiplied(35, 35, 42, 35));
     painter.rect_filled(search_rect, 7.0, search_fill);
     painter.rect_stroke(search_rect, 7.0, search_stroke);
 
@@ -260,14 +260,14 @@ pub fn paint_toolbar(
         let p = ui.painter_at(ir.expand(2.5));
 
         let (fill, stroke, text_col) = if is_focus {
-            (C_ACCENT, egui::Stroke::new(1.5, C_ACCENT_HOVER), C_ON_ACCENT)
+            (C_ACCENT, egui::Stroke::new(1.5_f32, C_ACCENT_HOVER), C_ON_ACCENT)
         } else if btn.is_primary {
             if hovered {
                 (C_ACCENT, egui::Stroke::NONE, C_ON_ACCENT)
             } else {
                 (
                     C_ACCENT_SUBTLE,
-                    egui::Stroke::new(1.0, C_ACCENT),
+                    egui::Stroke::new(1.0_f32, C_ACCENT),
                     C_ACCENT_HOVER,
                 )
             }

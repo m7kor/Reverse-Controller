@@ -369,6 +369,31 @@ fn command_for(action: &Action) -> Option<PendingCommand> {
     }
 }
 
+/// What a button does while the window layer is held (both bumpers down).
+/// Pure so the mapping is unit-tested without a controller.
+fn window_layer_action(button: u16) -> Option<Action> {
+    Some(match button {
+        B_A => Action::WindowToggleTopmost,
+        B_B => Action::WindowCloseUnderCursor,
+        B_X => Action::WindowToggleRoll,
+        B_Y => Action::WindowCycleTransparency,
+        B_START => Action::WindowToggleMaximizeUnderCursor,
+        B_DPAD_LEFT => Action::SnapWindowLeft,
+        B_DPAD_RIGHT => Action::SnapWindowRight,
+        B_DPAD_UP => Action::MaximizeWindow,
+        B_DPAD_DOWN => Action::MinimizeWindow,
+        _ => return None,
+    })
+}
+
+/// A saved profile is addressed by a bare file stem. Anything that could escape
+/// the profiles folder (a separator, `..`, a drive letter or an absolute path)
+/// is rejected, since names come from bindings and profile files.
+fn profile_stem_is_safe(stem: &str) -> bool {
+    let mut parts = std::path::Path::new(stem).components();
+    matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
+}
+
 /// The profile after (or before) `current` in `stems`, wrapping around.
 /// An unknown current profile starts from the first entry.
 fn step_profile<'a>(stems: &'a [String], current: &str, forward: bool) -> &'a str {
@@ -469,6 +494,17 @@ pub struct Engine {
     switcher_prev_buttons: u16,
     switcher_was_moving: bool,
     switcher_cooldown: f64,
+    /// Both bumpers held: the pad temporarily becomes a window-management
+    /// layer (right stick moves, left stick resizes, face buttons act).
+    window_layer: bool,
+    window_prev_buttons: u16,
+    /// Buttons held when the layer closed, ignored until released so they
+    /// cannot leak into the normal bindings.
+    window_suppress_buttons: u16,
+    /// Both sticks must return to centre once after entering the layer, so a
+    /// stick already deflected (e.g. while steering the pointer) cannot grab
+    /// and move a window the instant the bumpers go down.
+    window_sticks_armed: bool,
     toggle_chord_down: bool,
     nav_grid_active: bool,
     nav_mouse_down: bool,
@@ -565,6 +601,10 @@ impl Engine {
             switcher_prev_buttons: 0,
             switcher_was_moving: false,
             switcher_cooldown: 0.0,
+            window_layer: false,
+            window_prev_buttons: 0,
+            window_suppress_buttons: 0,
+            window_sticks_armed: false,
             toggle_chord_down: false,
             nav_grid_active: false,
             nav_mouse_down: false,
@@ -649,6 +689,7 @@ impl Engine {
         self.manual_profile_changed = false;
         self.config = config;
         self.rebuild_bindings();
+        crate::altsnap::update_config(&self.config.altsnap);
         #[cfg(feature = "gui")]
         crate::vkeyboard::update_prefs(self.config.keyboard.clone());
     }
@@ -709,6 +750,9 @@ impl Engine {
         if stem.is_empty() || stem == crate::profiles::DEFAULT_NAME {
             self.set_profile("", default_profile());
             return Ok(());
+        }
+        if !profile_stem_is_safe(stem) {
+            return Err(format!("invalid profile name '{stem}'"));
         }
         let path = crate::config::profiles_dir().join(format!("{stem}.json"));
         let profile = crate::profiles::load(&path)?;
@@ -1293,6 +1337,25 @@ impl Engine {
             self.switcher_cooldown = 0.0;
         }
 
+        // --- Window layer: hold both bumpers ---
+        self.window_suppress_buttons &= buttons;
+        let buttons = buttons & !self.window_suppress_buttons;
+        let bumpers = B_LEFT_SHOULDER | B_RIGHT_SHOULDER;
+        let window_control = self.config.altsnap.enabled;
+        if self.window_layer {
+            if window_control && buttons & bumpers == bumpers {
+                self.feed_window_layer(buttons, lx, ly, rx, ry, now, dt);
+            } else {
+                self.exit_window_layer(buttons, dt);
+            }
+            return;
+        }
+        if window_control && buttons & bumpers == bumpers {
+            self.enter_window_layer(buttons);
+            self.feed_window_layer(buttons, lx, ly, rx, ry, now, dt);
+            return;
+        }
+
         // --- Modifier production (double-buffered, 1-frame delay) ---
         self.current_mods = self.next_mods;
         let trigger_threshold = self.config.controller.trigger_threshold;
@@ -1327,7 +1390,9 @@ impl Engine {
             let action = e.def.action.clone();
             // A binding that fires on this frame may ask the engine to change
             // global state; capture it before the (borrowing) step below.
-            let raised = if e.is_down != should {
+            // Engine-level commands are edge triggered: only on the press edge,
+            // otherwise a toggle would fire again on release and cancel itself.
+            let raised = if !e.is_down && should {
                 command_for(&action)
             } else {
                 None
@@ -1369,14 +1434,98 @@ impl Engine {
             if active {
                 flag = true;
                 last_mod = this_mod;
-                self.feed_stick(&e.def.action, axes, dt);
+                self.feed_stick(&e.def.action, axes, dt, e.def.input);
             } else {
-                self.feed_stick(&e.def.action, (0.0, 0.0), dt);
+                self.feed_stick(&e.def.action, (0.0, 0.0), dt, e.def.input);
             }
         }
     }
 
-    fn feed_stick(&mut self, action: &Action, axes: (f32, f32), dt: f64) {
+    /// The dead zone of the stick a binding is attached to, so rescaling or
+    /// rebinding window control to the left stick still respects its own zone.
+    fn stick_dead_zone(&self, input: Input) -> f32 {
+        match input {
+            Input::LeftStick => self.config.controller.left_stick_dead_zone as f32,
+            _ => self.config.controller.right_stick_dead_zone as f32,
+        }
+    }
+
+    /// Enter the window layer: release anything the normal bindings held so no
+    /// key or mouse button can stick, then take over until a bumper is released.
+    fn enter_window_layer(&mut self, buttons: u16) {
+        // Drag lock holds the real left button down; window mode must not start
+        // with a click in flight.
+        if self.drag_locked {
+            mouse::button_up(mouse::MouseButton::Left);
+            self.drag_locked = false;
+        }
+        self.release_layer_entry();
+        self.window_layer = true;
+        self.window_prev_buttons = buttons;
+        self.window_suppress_buttons = 0;
+        self.window_sticks_armed = false;
+        self.rumble_pulse(12000, 14000, 0.05);
+        crate::osd::show_info("▣", "Window mode", "Right stick move · Left stick resize");
+    }
+
+    /// Leave the window layer, finishing an in-progress move/resize so it can
+    /// still snap, and ignoring whatever is held until it is released.
+    fn exit_window_layer(&mut self, buttons: u16, dt: f64) {
+        self.window_drag((0.0, 0.0), dt, self.stick_dead_zone(Input::RightStick));
+        self.window_resize((0.0, 0.0), dt, self.stick_dead_zone(Input::LeftStick));
+        self.release_layer_entry();
+        self.window_layer = false;
+        self.window_prev_buttons = 0;
+        self.window_suppress_buttons = buttons;
+    }
+
+    fn release_layer_entry(&mut self) {
+        for e in &mut self.digital {
+            if e.is_down {
+                let action = e.def.action.clone();
+                on_released(&action, &mut self.key, &self.xinput, self.config.controller.controller_index);
+                e.is_down = false;
+            }
+            e.was_pressed = false;
+        }
+        self.key.release_all();
+        self.move_state = MoveState::default();
+        self.current_mods = 0;
+        self.next_mods = 0;
+    }
+
+    /// While the layer is held: sticks move/resize, face buttons and D-pad act.
+    #[allow(clippy::too_many_arguments)]
+    fn feed_window_layer(&mut self, buttons: u16, lx: f32, ly: f32, rx: f32, ry: f32, now: f64, dt: f64) {
+        let pressed = buttons & !self.window_prev_buttons;
+        self.window_prev_buttons = buttons;
+        let idx = self.config.controller.controller_index;
+        for bit in [
+            B_A, B_B, B_X, B_Y, B_START,
+            B_DPAD_LEFT, B_DPAD_RIGHT, B_DPAD_UP, B_DPAD_DOWN,
+        ] {
+            if pressed & bit != 0 {
+                if let Some(action) = window_layer_action(bit) {
+                    on_pressed(&action, &mut self.key, &self.xinput, idx, now, None);
+                }
+            }
+        }
+        if !self.window_sticks_armed {
+            let left = (lx * lx + ly * ly).sqrt();
+            let right = (rx * rx + ry * ry).sqrt();
+            if left <= self.stick_dead_zone(Input::LeftStick)
+                && right <= self.stick_dead_zone(Input::RightStick)
+            {
+                self.window_sticks_armed = true;
+            }
+        }
+        if self.window_sticks_armed {
+            self.window_drag((rx, ry), dt, self.stick_dead_zone(Input::RightStick));
+            self.window_resize((lx, ly), dt, self.stick_dead_zone(Input::LeftStick));
+        }
+    }
+
+    fn feed_stick(&mut self, action: &Action, axes: (f32, f32), dt: f64, input: Input) {
         match action {
             Action::MouseMove { inverted } => {
                 let inverted = *inverted;
@@ -1387,20 +1536,19 @@ impl Engine {
                 self.mouse_scroll(axes, dt, *flip_y != self.config.mouse.scroll_flip_y)
             }
             Action::WindowDrag => {
-                self.window_drag(axes, dt);
+                self.window_drag(axes, dt, self.stick_dead_zone(input));
             }
             Action::WindowResize => {
-                self.window_resize(axes, dt);
+                self.window_resize(axes, dt, self.stick_dead_zone(input));
             }
             _ => {}
         }
     }
 
     /// Continuous window drag / move driven by stick (native AltSnap replacement).
-    fn window_drag(&mut self, axes: (f32, f32), dt: f64) {
+    fn window_drag(&mut self, axes: (f32, f32), dt: f64, deadzone: f32) {
         let (x, y) = axes;
         let mag = (x * x + y * y).sqrt();
-        let deadzone = self.config.controller.right_stick_dead_zone as f32;
         if mag <= deadzone || mag == 0.0 {
             if let Some(state) = self.stick_drag_state.take() {
                 if self.config.altsnap.auto_maximize {
@@ -1581,10 +1729,9 @@ impl Engine {
     }
 
     /// Continuous window resize driven by stick from closest quadrant (AltSnap).
-    fn window_resize(&mut self, axes: (f32, f32), dt: f64) {
+    fn window_resize(&mut self, axes: (f32, f32), dt: f64, deadzone: f32) {
         let (x, y) = axes;
         let mag = (x * x + y * y).sqrt();
-        let deadzone = self.config.controller.right_stick_dead_zone as f32;
         if mag <= deadzone || mag == 0.0 {
             self.stick_resize_state = None;
             return;
@@ -2300,6 +2447,10 @@ impl Engine {
         self.nav_suppress_buttons = 0;
         self.nav_was_moving = false;
         self.nav_was_moving_right = false;
+        self.window_layer = false;
+        self.window_prev_buttons = 0;
+        self.window_suppress_buttons = 0;
+        self.window_sticks_armed = false;
         if self.drag_locked {
             mouse::button_up(crate::mouse::MouseButton::Left);
             self.drag_locked = false;
@@ -2309,6 +2460,12 @@ impl Engine {
             mouse::button_up(crate::mouse::MouseButton::Left);
             self.nav_mouse_down = false;
         }
+        // Abandon any in-progress stick-driven window move/resize. Dropping the
+        // state intentionally skips the release-path snap/maximise logic, so a
+        // disable, disconnect or fullscreen pause cannot move the window after
+        // the user let go.
+        self.stick_drag_state = None;
+        self.stick_resize_state = None;
         crate::platform::note_controller_left_release();
     }
 
@@ -2318,6 +2475,19 @@ impl Engine {
         self.rumble_until = 0.0;
         self.release_all_if_needed();
         self.key.release_all();
+        // Also covers keys held by other pressers (the on-screen keyboard).
+        crate::keys::release_held_keys();
+    }
+}
+
+/// The next auto-repeat deadline. Normally one `speed` after the last repeat,
+/// but if the loop was stalled (paused, disconnected, a long frame) we resync to
+/// `now` instead of catching up, which would otherwise fire a burst of repeats.
+fn next_repeat_time(last: f64, now: f64, speed: f64) -> f64 {
+    if now - last > speed * 2.0 {
+        now
+    } else {
+        last + speed
     }
 }
 
@@ -2338,7 +2508,7 @@ fn step_digital(
         if let Action::Key { key: k, repeat: true } = action {
             let t = RepeatTiming::default();
             if now - e.repeat_down_tick >= t.delay && now - e.repeat_last >= t.speed {
-                e.repeat_last += t.speed;
+                e.repeat_last = next_repeat_time(e.repeat_last, now, t.speed);
                 key.repeat_tick(*k);
             }
         }
@@ -2389,7 +2559,16 @@ fn on_pressed(
             }
         }
         Action::DisplaySwitch(mode) => {
-            let _ = Command::new("displayswitch.exe").arg(mode.arg()).spawn();
+            // Process creation can take tens of milliseconds; keep it off the
+            // engine lock that also serves window dragging and key release.
+            let arg = mode.arg().to_string();
+            let _ = std::thread::Builder::new()
+                .name("cc-display-switch".into())
+                .spawn(move || {
+                    let _ = Command::new(crate::platform::system32_tool("displayswitch.exe"))
+                        .arg(arg)
+                        .spawn();
+                });
         }
         Action::TurnOffController => xinput.power_off_controller(idx),
         Action::ShowDesktop => {
@@ -2571,6 +2750,52 @@ mod tests {
     use super::*;
     use crate::config::MouseSettings;
 
+    #[test]
+    fn window_layer_maps_face_buttons_and_dpad_to_window_actions() {
+        assert_eq!(window_layer_action(B_A), Some(Action::WindowToggleTopmost));
+        assert_eq!(window_layer_action(B_B), Some(Action::WindowCloseUnderCursor));
+        assert_eq!(window_layer_action(B_X), Some(Action::WindowToggleRoll));
+        assert_eq!(window_layer_action(B_Y), Some(Action::WindowCycleTransparency));
+        assert_eq!(
+            window_layer_action(B_START),
+            Some(Action::WindowToggleMaximizeUnderCursor)
+        );
+        assert_eq!(window_layer_action(B_DPAD_LEFT), Some(Action::SnapWindowLeft));
+        assert_eq!(window_layer_action(B_DPAD_RIGHT), Some(Action::SnapWindowRight));
+        assert_eq!(window_layer_action(B_DPAD_UP), Some(Action::MaximizeWindow));
+        assert_eq!(window_layer_action(B_DPAD_DOWN), Some(Action::MinimizeWindow));
+        // The bumpers are the layer producers, not actions.
+        assert_eq!(window_layer_action(B_LEFT_SHOULDER), None);
+        assert_eq!(window_layer_action(B_RIGHT_SHOULDER), None);
+        assert_eq!(window_layer_action(0), None);
+    }
+
+    #[test]
+    fn profile_names_cannot_escape_the_profiles_folder() {
+        assert!(profile_stem_is_safe("Default"));
+        assert!(profile_stem_is_safe("my profile"));
+        assert!(profile_stem_is_safe("game.v2"));
+        assert!(!profile_stem_is_safe(""));
+        assert!(!profile_stem_is_safe("."));
+        assert!(!profile_stem_is_safe(".."));
+        assert!(!profile_stem_is_safe("../evil"));
+        assert!(!profile_stem_is_safe("nested/profile"));
+        assert!(!profile_stem_is_safe(r"nested\profile"));
+        assert!(!profile_stem_is_safe(r"C:\Windows\evil"));
+        assert!(!profile_stem_is_safe(r"\\server\share\evil"));
+    }
+
+    #[test]
+    fn auto_repeat_resyncs_after_a_stall_instead_of_bursting() {
+        let step = 1.0 + 0.033;
+        // On cadence: one step past the last repeat.
+        assert_eq!(next_repeat_time(1.0, 1.033, 0.033), step);
+        // A slightly late frame keeps the steady cadence.
+        assert_eq!(next_repeat_time(1.0, 1.040, 0.033), step);
+        // A long stall (test paused, pad reconnected) resyncs to now.
+        assert_eq!(next_repeat_time(1.0, 3.0, 0.033), 3.0);
+    }
+
     fn ms() -> MouseSettings {
         MouseSettings::default()
     }
@@ -2640,6 +2865,54 @@ mod tests {
         }
         assert!(v > 0.95, "settles within a third of a second");
         assert_eq!(ease_toward(0.5, 1.0, 1.0), 1.0, "a long frame never overshoots");
+    }
+
+    #[test]
+    fn window_layer_takes_over_and_keeps_held_buttons_quiet_on_exit() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut engine = Engine::new(xinput, Config::default());
+        let bumpers = B_LEFT_SHOULDER | B_RIGHT_SHOULDER;
+
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: bumpers, ..Default::default() }));
+        engine.update(0.0, 0.008);
+        assert!(engine.window_layer, "both bumpers enter the window layer");
+
+        // Release RB: the layer closes and the bumper still held stays quiet.
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_LEFT_SHOULDER,
+            ..Default::default()
+        }));
+        engine.update(0.008, 0.008);
+        assert!(!engine.window_layer, "releasing a bumper leaves the layer");
+        assert_ne!(engine.window_suppress_buttons & B_LEFT_SHOULDER, 0);
+
+        // Release the second bumper: suppression clears.
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
+        engine.update(0.016, 0.008);
+        assert_eq!(engine.window_suppress_buttons, 0);
+    }
+
+    #[test]
+    fn window_layer_waits_for_the_sticks_to_centre_before_moving_a_window() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut engine = Engine::new(xinput, Config::default());
+        let bumpers = B_LEFT_SHOULDER | B_RIGHT_SHOULDER;
+
+        // Both bumpers down with the right stick already pushed.
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: bumpers,
+            sThumbRX: 20000,
+            ..Default::default()
+        }));
+        engine.update(0.0, 0.008);
+        assert!(engine.window_layer);
+        assert!(!engine.window_sticks_armed, "a deflected stick must not arm the layer");
+        assert!(engine.stick_drag_state.is_none(), "no window is grabbed on entry");
+
+        // Centring the stick arms it.
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: bumpers, ..Default::default() }));
+        engine.update(0.008, 0.008);
+        assert!(engine.window_sticks_armed, "centring arms the layer");
     }
 
     #[test]

@@ -1,9 +1,11 @@
-//! Per-user installation, built into the program itself.
+//! Per-machine installation, built into the program itself.
 //!
-//! Running the downloaded `.exe` offers to install it: the app is copied to
-//! `%LOCALAPPDATA%\Programs\Reverse Controller`, gets a Start-menu shortcut
-//! and an entry in Windows "Installed apps", all without administrator
-//! rights. `--uninstall` (what that entry runs) removes it again; settings in
+//! Running the downloaded `.exe` offers to install it: after one administrator
+//! prompt the app is copied to `%ProgramFiles%\Reverse Controller`, gets a
+//! Start-menu shortcut and an entry in Windows "Installed apps". Running from
+//! a protected folder is what makes the elevated logon task safe: a standard
+//! user cannot replace the binary that starts with highest rights.
+//! `--uninstall` (what that entry runs) removes it again; settings in
 //! `%APPDATA%\ControllerCompanionRust` are kept. Choosing not to install is
 //! remembered, so a portable copy is never nagged.
 
@@ -19,6 +21,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 type HKEY = *mut std::ffi::c_void;
 const HKEY_CURRENT_USER: HKEY = 0x8000_0001u32 as usize as HKEY;
+const HKEY_LOCAL_MACHINE: HKEY = 0x8000_0002u32 as usize as HKEY;
 const KEY_ALL_ACCESS: u32 = 0xF003F;
 const REG_SZ: u32 = 1;
 const REG_DWORD: u32 = 4;
@@ -68,8 +71,15 @@ fn message(en: &str, ar: &str, kind: u32) -> i32 {
     unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(APP_NAME).as_ptr(), kind | extra | MB_SETFOREGROUND) }
 }
 
-/// `%LOCALAPPDATA%\Programs\Reverse Controller`.
+/// `%ProgramFiles%\Reverse Controller`.
 pub fn install_dir() -> Option<PathBuf> {
+    std::env::var_os("ProgramW6432")
+        .or_else(|| std::env::var_os("ProgramFiles"))
+        .map(|d| PathBuf::from(d).join(APP_NAME))
+}
+
+/// Where the old per-user installer put the app (`%LOCALAPPDATA%\Programs`).
+fn legacy_install_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs").join(APP_NAME))
 }
 
@@ -77,7 +87,34 @@ pub fn installed_exe() -> Option<PathBuf> {
     install_dir().map(|d| d.join(EXE_NAME))
 }
 
+/// Is this executable inside the protected per-machine install folder?
+///
+/// The elevated logon task must never point at a user-writable location: a
+/// standard user could replace that binary and inherit the task's rights.
+pub fn path_is_protected(exe: &Path) -> bool {
+    let Some(dir) = install_dir() else {
+        return false;
+    };
+    if let (Ok(exe), Ok(dir)) = (exe.canonicalize(), dir.canonicalize()) {
+        return exe.parent() == Some(dir.as_path());
+    }
+    // Paths that do not exist yet (unit tests, first install): compare them
+    // as written, ignoring case like Windows does.
+    let Some(parent) = exe.parent() else {
+        return false;
+    };
+    parent.as_os_str().to_string_lossy().eq_ignore_ascii_case(&dir.as_os_str().to_string_lossy())
+}
+
 fn start_menu_shortcut() -> Option<PathBuf> {
+    std::env::var_os("ProgramData").map(|d| {
+        PathBuf::from(d)
+            .join(r"Microsoft\Windows\Start Menu\Programs")
+            .join(format!("{APP_NAME}.lnk"))
+    })
+}
+
+fn legacy_start_menu_shortcut() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|d| {
         PathBuf::from(d)
             .join(r"Microsoft\Windows\Start Menu\Programs")
@@ -110,7 +147,7 @@ fn installed_version() -> Option<String> {
     let mut len = (buf.len() * 2) as u32;
     let rc = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            HKEY_LOCAL_MACHINE,
             wide(UNINSTALL_KEY).as_ptr(),
             wide("DisplayVersion").as_ptr(),
             RRF_RT_REG_SZ,
@@ -160,7 +197,7 @@ fn set_dword(key: HKEY, name: &str, value: u32) {
 fn register_uninstall_entry(exe: &Path) -> Result<(), String> {
     let mut key: HKEY = std::ptr::null_mut();
     let rc = unsafe {
-        RegCreateKeyExW(HKEY_CURRENT_USER, wide(UNINSTALL_KEY).as_ptr(), 0, std::ptr::null_mut(), 0, KEY_ALL_ACCESS, std::ptr::null_mut(), &mut key, std::ptr::null_mut())
+        RegCreateKeyExW(HKEY_LOCAL_MACHINE, wide(UNINSTALL_KEY).as_ptr(), 0, std::ptr::null_mut(), 0, KEY_ALL_ACCESS, std::ptr::null_mut(), &mut key, std::ptr::null_mut())
     };
     if rc != 0 {
         return Err(format!("could not register in Installed apps (error {rc})"));
@@ -209,13 +246,17 @@ fn stop_running_copy() {
     std::thread::sleep(Duration::from_millis(1500)); // the process exits shortly after its window
 }
 
-/// Copy this program into the install folder and register it.
+/// Copy this program into the protected install folder and register it.
+///
+/// Must run elevated: `--install`/`--uninstall` re-launch themselves through
+/// UAC when they are not. Returns the installed executable.
 pub fn install() -> Result<PathBuf, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let target = installed_exe().ok_or("LOCALAPPDATA is not set")?;
-    if let Some(dir) = target.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-    }
+    let target = installed_exe().ok_or("Program Files is not set")?;
+    let Some(dir) = target.parent() else {
+        return Err("invalid install path".into());
+    };
+    std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
     if !same_file(&me, &target) {
         stop_running_copy();
         let mut last = String::new();
@@ -232,15 +273,58 @@ pub fn install() -> Result<PathBuf, String> {
         }
     }
     if let Some(lnk) = start_menu_shortcut() {
-        let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &shortcut_command(&lnk, &target)])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
+        let _ = std::process::Command::new(crate::platform::system32_tool(
+            r"WindowsPowerShell\v1.0\powershell.exe",
+        ))
+        .args(["-NoProfile", "-NonInteractive", "-Command", &shortcut_command(&lnk, &target)])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
     }
-    register_uninstall_entry(&target)?;
+    if let Err(error) = register_uninstall_entry(&target) {
+        crate::platform::log_debug(&format!("[install] could not register in Installed apps: {error}"));
+    }
+    cleanup_legacy_install(&me, &target);
     let _ = std::fs::remove_file(portable_marker());
+    let autostart = crate::config::Config::try_load(&crate::config::default_config_path())
+        .map(|config| config.autostart)
+        .unwrap_or(false);
+    if let Err(error) = crate::platform::sync_autostart(autostart, &target.to_string_lossy(), true) {
+        crate::platform::log_debug(&format!("[install] autostart setup failed: {error}"));
+    }
     crate::platform::log_debug(&format!("[install] installed to {}", target.display()));
     Ok(target)
+}
+
+/// Remove the previous per-user install (settings are kept).
+fn cleanup_legacy_install(me: &Path, target: &Path) {
+    if let Some(lnk) = legacy_start_menu_shortcut() {
+        let _ = std::fs::remove_file(lnk);
+    }
+    unsafe {
+        RegDeleteTreeW(HKEY_CURRENT_USER, wide(UNINSTALL_KEY).as_ptr());
+    }
+    let Some(old) = legacy_install_dir() else {
+        return;
+    };
+    if let (Ok(old_dir), Some(Ok(new_dir))) = (old.canonicalize(), target.parent().map(|d| d.canonicalize())) {
+        if old_dir == new_dir {
+            return;
+        }
+    }
+    if !old.exists() {
+        return;
+    }
+    if me.starts_with(&old) {
+        // A running executable cannot delete its own folder; let cmd do it
+        // once this process is gone.
+        let _ = std::process::Command::new(crate::platform::system32_tool("cmd.exe"))
+            .arg("/c")
+            .arg(format!("ping 127.0.0.1 -n 3 >nul & rd /s /q \"{}\"", old.display()))
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    } else if let Err(error) = std::fs::remove_dir_all(&old) {
+        crate::platform::log_debug(&format!("[install] could not remove {}: {error}", old.display()));
+    }
 }
 
 fn launch(exe: &Path) {
@@ -264,20 +348,28 @@ pub fn offer_on_launch() -> bool {
         }
         Some(_) => {
             let answer = message(
-                &format!("Update the installed Reverse Controller to version {version}?\n\nYes: update and start it.\nNo: run this copy without installing."),
-                &format!("تحديث Reverse Controller المثبّت إلى الإصدار {version}؟\n\nنعم: تحديث وتشغيل.\nلا: تشغيل هذه النسخة بدون تثبيت."),
-                MB_YESNO | MB_ICONQUESTION,
-            );
-            answer == IDYES && install_and_launch()
-        }
-        None => {
-            let answer = message(
-                "Install Reverse Controller for this user?\n\nIt is added to the Start menu and to Windows Installed apps. No administrator rights are needed.\n\nNo: run this copy without installing (you won't be asked again).",
-                "تثبيت Reverse Controller لهذا المستخدم؟\n\nسيُضاف إلى قائمة ابدأ وإلى التطبيقات المثبتة في ويندوز، بدون صلاحيات مسؤول.\n\nلا: تشغيل هذه النسخة بدون تثبيت (ولن نسألك مرة أخرى).",
+                &format!("Update the installed Reverse Controller to version {version}?\n\nWindows will ask for administrator approval once.\n\nYes: update and start it.\nNo: run this copy without installing."),
+                &format!("تحديث Reverse Controller المثبّت إلى الإصدار {version}؟\n\nسيطلب ويندوز موافقة المسؤول مرة واحدة.\n\nنعم: تحديث وتشغيل.\nلا: تشغيل هذه النسخة بدون تثبيت."),
                 MB_YESNO | MB_ICONQUESTION,
             );
             if answer == IDYES {
-                install_and_launch()
+                elevate_install();
+                true
+            } else {
+                false
+            }
+        }
+        None => {
+            let answer = message(
+                "Install Reverse Controller for everyone on this PC?\n\nIt is copied to Program Files, added to the Start menu and to Windows Installed apps. Windows will ask for administrator approval once; after that it starts with Windows without a prompt.\n\nNo: run this copy without installing (you won't be asked again).",
+                "تثبيت Reverse Controller لكل مستخدمي هذا الجهاز؟\n\nسيُنسخ إلى Program Files ويُضاف إلى قائمة ابدأ وإلى التطبيقات المثبتة. سيطلب ويندوز موافقة المسؤول مرة واحدة، ثم يعمل مع بدء تشغيل ويندوز دون طلب.\n\nلا: تشغيل هذه النسخة بدون تثبيت (ولن نسألك مرة أخرى).",
+                MB_YESNO | MB_ICONQUESTION,
+            );
+            if answer == IDYES {
+                // If approval is refused, stop here instead of asking for
+                // elevation a second time on the normal start path.
+                elevate_install();
+                true
             } else {
                 let _ = std::fs::write(portable_marker(), b"run without installing\n");
                 false
@@ -286,16 +378,15 @@ pub fn offer_on_launch() -> bool {
     }
 }
 
-fn install_and_launch() -> bool {
-    match install() {
-        Ok(path) => {
-            launch(&path);
-            true
-        }
+/// Ask Windows to run `--install` elevated; the elevated copy installs and
+/// starts the installed program. Returns true when this process should exit.
+fn elevate_install() -> bool {
+    match crate::platform::relaunch_elevated(&["--install".to_string()]) {
+        Ok(()) => true,
         Err(error) => {
             message(
-                &format!("Installation failed: {error}\n\nThis copy will run without installing."),
-                &format!("فشل التثبيت: {error}\n\nستعمل هذه النسخة بدون تثبيت."),
+                &format!("Reverse Controller was not installed: administrator approval was not granted ({error})."),
+                &format!("لم يُثبَّت Reverse Controller: لم تُمنح موافقة المسؤول ({error})."),
                 MB_OK | MB_ICONWARNING,
             );
             false
@@ -305,6 +396,13 @@ fn install_and_launch() -> bool {
 
 /// `--install`: install without asking, then start the installed copy.
 pub fn install_command() {
+    if !crate::platform::is_elevated() {
+        if let Err(error) = crate::platform::relaunch_elevated(&["--install".to_string()]) {
+            eprintln!("Could not request administrator approval: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     match install() {
         Ok(path) => {
             println!("Installed to {}", path.display());
@@ -321,27 +419,44 @@ pub fn install_command() {
 pub fn uninstall_command(quiet: bool) {
     if !quiet {
         let answer = message(
-            "Remove Reverse Controller from this PC?\n\nYour settings stay in %APPDATA%\\ControllerCompanionRust in case you install it again.",
-            "إزالة Reverse Controller من هذا الجهاز؟\n\nستبقى إعداداتك في %APPDATA%\\ControllerCompanionRust إذا ثبّته مرة أخرى.",
+            "Remove Reverse Controller from this PC?\n\nWindows will ask for administrator approval once.\n\nYour settings stay in %APPDATA%\\ControllerCompanionRust in case you install it again.",
+            "إزالة Reverse Controller من هذا الجهاز؟\n\nسيطلب ويندوز موافقة المسؤول مرة واحدة.\n\nستبقى إعداداتك في %APPDATA%\\ControllerCompanionRust إذا ثبّته مرة أخرى.",
             MB_YESNO | MB_ICONQUESTION,
         );
         if answer != IDYES {
             return;
         }
     }
+    if !crate::platform::is_elevated() {
+        let args = vec!["--uninstall".to_string(), "--quiet".to_string()];
+        if let Err(error) = crate::platform::relaunch_elevated(&args) {
+            if !quiet {
+                message(
+                    &format!("Could not remove Reverse Controller: administrator approval was not granted ({error})."),
+                    &format!("تعذرت إزالة Reverse Controller: لم تُمنح موافقة المسؤول ({error})."),
+                    MB_OK | MB_ICONWARNING,
+                );
+            }
+        }
+        return;
+    }
     stop_running_copy();
     let _ = crate::platform::set_autostart(false, "");
     let _ = crate::platform::remove_scheduled_task();
-    if let Some(lnk) = start_menu_shortcut() {
-        let _ = std::fs::remove_file(lnk);
+    for shortcut in [start_menu_shortcut(), legacy_start_menu_shortcut()].into_iter().flatten() {
+        let _ = std::fs::remove_file(shortcut);
     }
     unsafe {
+        RegDeleteTreeW(HKEY_LOCAL_MACHINE, wide(UNINSTALL_KEY).as_ptr());
         RegDeleteTreeW(HKEY_CURRENT_USER, wide(UNINSTALL_KEY).as_ptr());
     }
-    // The running program cannot delete itself: remove the folder a moment
+    // The running program cannot delete itself: remove the folders a moment
     // after this process has exited.
-    if let Some(dir) = install_dir().filter(|d| d.exists()) {
-        let _ = std::process::Command::new("cmd")
+    for dir in [install_dir(), legacy_install_dir()].into_iter().flatten() {
+        if !dir.exists() {
+            continue;
+        }
+        let _ = std::process::Command::new(crate::platform::system32_tool("cmd.exe"))
             .arg("/c")
             .arg(format!("ping 127.0.0.1 -n 3 >nul & rd /s /q \"{}\"", dir.display()))
             .creation_flags(CREATE_NO_WINDOW)
@@ -366,10 +481,14 @@ mod tests {
     }
 
     #[test]
-    fn install_paths_live_in_the_users_profile() {
+    fn install_paths_are_under_program_files() {
         if let Some(exe) = installed_exe() {
             let s = exe.display().to_string();
-            assert!(s.ends_with(r"Programs\Reverse Controller\ReverseController.exe"), "{s}");
+            assert!(s.ends_with(r"Reverse Controller\ReverseController.exe"), "{s}");
+            assert!(s.to_ascii_lowercase().contains("program files"), "{s}");
+            let dir = install_dir().expect("install dir");
+            assert!(path_is_protected(&exe));
+            assert!(!path_is_protected(&dir), "the folder itself is not the executable");
         }
         assert!(portable_marker().ends_with("portable.flag"));
     }

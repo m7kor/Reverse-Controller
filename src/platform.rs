@@ -526,7 +526,7 @@ pub fn is_cursor_ibeam() -> bool {
                 0,
                 0x00008000, // LR_SHARED
             );
-            if !ocr_ibeam.is_null() && ci.hCursor == ocr_ibeam as HCURSOR {
+            if !ocr_ibeam.is_null() && std::ptr::eq(ci.hCursor, ocr_ibeam) {
                 return true;
             }
             // 3. Hotspot check: standard arrow has hotspot (0, 0), whereas I-beam hotspot is centered
@@ -2302,6 +2302,10 @@ pub fn com_uninit_thread() {
 /// Ctrl, Shift or the left button stuck system-wide. Only keys that are down
 /// get a key-up, so nothing stray reaches the focused app.
 pub fn release_stuck_input() {
+    // Release any key this process injected and never let go. This covers
+    // ordinary keys (W, Space, Enter, ...), not just modifiers, and needs no
+    // engine lock, so it works from a panic hook or the stalled-loop watchdog.
+    crate::keys::release_held_keys();
     const KEYS: [u16; 8] = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C]; // L/R Shift, Ctrl, Alt, Win
     let mut inputs = Vec::new();
     for vk in KEYS {
@@ -2481,17 +2485,34 @@ pub fn join_command_line(args: &[String]) -> String {
         .join(" ")
 }
 
+/// Absolute path to a tool in the Windows system directory.
+///
+/// Spawning system tools by bare name lets Windows search this process's own
+/// directory and the current directory first, so a planted `powershell.exe`
+/// next to a portable copy — or in the folder a terminal was opened in — would
+/// run with our (possibly elevated) rights.
+pub fn system32_tool(name: &str) -> std::path::PathBuf {
+    system_root().join("System32").join(name)
+}
+
+/// Absolute path to a tool in the Windows directory, such as `explorer.exe`.
+pub fn windows_tool(name: &str) -> std::path::PathBuf {
+    system_root().join(name)
+}
+
+fn system_root() -> std::path::PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+}
+
 /// Remove the elevated logon task, if one exists. Best effort: deleting it
 /// needs administrator rights, and a missing task is not an error.
 pub fn remove_scheduled_task() -> Result<(), String> {
-    let out = std::process::Command::new("schtasks")
-        .args(["/query", "/tn", "ControllerCompanionRust"])
-        .output()
-        .map_err(|e| format!("failed to run schtasks: {e}"))?;
-    if !out.status.success() {
+    if !scheduled_task_exists() {
         return Ok(());
     }
-    let out = std::process::Command::new("schtasks")
+    let out = std::process::Command::new(system32_tool("schtasks.exe"))
         .args(["/delete", "/tn", "ControllerCompanionRust", "/f"])
         .output()
         .map_err(|e| format!("failed to run schtasks: {e}"))?;
@@ -2502,15 +2523,110 @@ pub fn remove_scheduled_task() -> Result<(), String> {
     }
 }
 
+fn scheduled_task_exists() -> bool {
+    std::process::Command::new(system32_tool("schtasks.exe"))
+        .args(["/query", "/tn", "ControllerCompanionRust"])
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false)
+}
+
+/// Reconcile the logon entries with the autostart setting.
+///
+/// The elevated Scheduled Task is the single logon entry, and only when the
+/// binary lives in a protected install folder (so a standard user cannot swap
+/// it for their own executable). Otherwise a per-user Run value is used, which
+/// never elevates. Both entries are never active at once: they race at sign-in
+/// and the losing copy used to trigger a UAC prompt.
+pub fn sync_autostart(enable: bool, exe_path: &str, elevated: bool) -> Result<(), String> {
+    static SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SYNC.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let run_command = format!("\"{exe_path}\" --autostart --no-elevate");
+
+    let protected = crate::install::path_is_protected(std::path::Path::new(exe_path));
+    let task_exists = !elevated && protected && scheduled_task_exists();
+    match logon_plan(enable, elevated, protected, task_exists) {
+        LogonPlan::Remove => {
+            set_autostart(false, &run_command)?;
+            if let Err(error) = remove_scheduled_task() {
+                log_debug(&format!("[autostart] could not remove logon task: {error}"));
+            }
+            Ok(())
+        }
+        LogonPlan::Run => {
+            // A portable copy must never be launched with highest rights: the
+            // folder is user-writable. Drop a task left by an older version.
+            if let Err(error) = remove_scheduled_task() {
+                log_debug(&format!("[autostart] could not remove stale logon task: {error}"));
+            }
+            set_autostart(true, &run_command)
+        }
+        LogonPlan::KeepTask => {
+            // A task already owns sign-in and cannot be changed without
+            // elevation, but the redundant Run value can: remove it so the
+            // two entries never race.
+            if let Err(error) = set_autostart(false, &run_command) {
+                log_debug(&format!("[autostart] could not remove the per-user entry: {error}"));
+                return Err(error);
+            }
+            Ok(())
+        }
+        LogonPlan::Task => match install_scheduled_task(exe_path) {
+            Ok(()) => {
+                // The task replaces the Run value, so sign-in starts exactly
+                // one copy, already elevated, without a consent prompt.
+                set_autostart(false, &run_command)
+            }
+            Err(error) => {
+                log_debug(&format!(
+                    "[autostart] scheduled task failed, using a per-user entry instead: {error}"
+                ));
+                set_autostart(true, &run_command)
+            }
+        },
+    }
+}
+
+/// Which startup entries should exist. Kept separate from the Windows calls so
+/// the policy can be unit tested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LogonPlan {
+    /// Autostart is off: both entries belong gone.
+    Remove,
+    /// Use the per-user Run value, which never elevates.
+    Run,
+    /// A task exists but cannot be managed without elevation: keep the task,
+    /// remove the redundant per-user entry.
+    KeepTask,
+    /// Use the elevated Scheduled Task as the single logon entry.
+    Task,
+}
+
+fn logon_plan(enable: bool, elevated: bool, protected: bool, task_exists: bool) -> LogonPlan {
+    if !enable {
+        return LogonPlan::Remove;
+    }
+    if !protected {
+        return LogonPlan::Run;
+    }
+    if !elevated {
+        // A task already owns sign-in; the enum name says the rest. With no
+        // task (for example `--no-elevate` on an installed copy) the per-user
+        // entry is the only way autostart can work at all.
+        return if task_exists { LogonPlan::KeepTask } else { LogonPlan::Run };
+    }
+    LogonPlan::Task
+}
+
 /// Register an elevated Scheduled Task at logon (matching original Controller Companion TaskRunLevel.Highest)
 pub fn install_scheduled_task(exe_path: &str) -> Result<(), String> {
-    let status = std::process::Command::new("schtasks")
+    let status = std::process::Command::new(system32_tool("schtasks.exe"))
         .args([
             "/create",
             "/tn",
             "ControllerCompanionRust",
             "/tr",
-            &format!("\"{exe_path}\""),
+            &format!("\"{exe_path}\" --autostart"),
             "/sc",
             "onlogon",
             "/rl",
@@ -2644,5 +2760,34 @@ mod hotkey_tests {
     #[test]
     fn test_point_is_text_field_ibeam_fallback() {
         assert!(!point_is_text_field(POINT { x: -9999, y: -9999 }, false));
+    }
+}
+
+#[cfg(test)]
+mod logon_tests {
+    use super::*;
+
+    #[test]
+    fn the_logon_plan_never_gives_a_writable_path_elevation() {
+        assert_eq!(logon_plan(true, true, false, false), LogonPlan::Run);
+        assert_eq!(logon_plan(true, false, false, false), LogonPlan::Run);
+    }
+
+    #[test]
+    fn an_unelevated_installed_copy_does_not_add_a_second_entry() {
+        // A Run entry next to an existing task is the logon race.
+        assert_eq!(logon_plan(true, false, true, true), LogonPlan::KeepTask);
+        assert_eq!(logon_plan(true, true, true, false), LogonPlan::Task);
+    }
+
+    #[test]
+    fn an_unelevated_copy_with_no_task_falls_back_to_the_run_entry() {
+        assert_eq!(logon_plan(true, false, true, false), LogonPlan::Run);
+    }
+
+    #[test]
+    fn disabling_autostart_removes_both_entries() {
+        assert_eq!(logon_plan(false, true, true, true), LogonPlan::Remove);
+        assert_eq!(logon_plan(false, false, false, false), LogonPlan::Remove);
     }
 }

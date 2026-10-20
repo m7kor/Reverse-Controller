@@ -10,6 +10,12 @@
 //!   - Transparency / Opacity cycling & scroll adjustment
 //!   - Lower window (Send to Back) & Close under cursor
 //!   - Both physical Mouse (with Alt/Win/Ctrl/Shift modifier) AND Controller stick/button actions!
+//!
+//! The controller never needs the mouse hook: window move and resize are native
+//! stick actions, and every other window op (snap, pin, roll up, transparency,
+//! close, minimize) is a bindable action. The hook is only a compatibility layer
+//! for a physical mouse, and it is off until `AltSnapSettings::allow_physical_input`
+//! is enabled, so an installed AltSnap or PowerToys is left alone.
 
 #![allow(non_snake_case, dead_code, clippy::not_unsafe_ptr_arg_deref)]
 
@@ -185,6 +191,10 @@ static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static GLOBAL_CONFIG: Mutex<Option<Arc<Mutex<crate::config::Config>>>> = Mutex::new(None);
 
 pub static ALTSNAP_ENABLED: AtomicBool = AtomicBool::new(true);
+/// When false (default) the hook only acts on mouse input this app injected,
+/// so the controller drives AltSnap and a physical AltSnap/PowerToys install
+/// keeps working. When true the physical mouse drives it too.
+pub static ALTSNAP_ALLOW_PHYSICAL: AtomicBool = AtomicBool::new(false);
 pub static ALTSNAP_MODIFIER_VK: AtomicU32 = AtomicU32::new(0x12);
 pub static ALTSNAP_SNAP_DIST: AtomicI32 = AtomicI32::new(15);
 pub static ALTSNAP_SNAP_EDGES: AtomicBool = AtomicBool::new(true);
@@ -299,6 +309,7 @@ static ACTIVE_DRAG: Mutex<Option<MouseDragMode>> = Mutex::new(None);
 /// Update lock-free atomics from configuration so low-level hooks never block on mutexes.
 pub fn update_config(cfg: &crate::config::AltSnapSettings) {
     ALTSNAP_ENABLED.store(cfg.enabled, Ordering::Relaxed);
+    ALTSNAP_ALLOW_PHYSICAL.store(cfg.allow_physical_input, Ordering::Relaxed);
     let vk = match cfg.modifier.as_str() {
         "Ctrl" => 0x11,
         "Shift" => 0x10,
@@ -863,12 +874,31 @@ fn is_modifier_key_down(vk: u32) -> bool {
     }
 }
 
+/// Should the hook act on a mouse event of this origin?
+///
+/// The hook is only a compatibility layer for a physical mouse, and only once
+/// the user opts in: with it off, an installed AltSnap or PowerToys keeps
+/// working. Controller window control never goes through the hook — it uses
+/// native stick actions — so injected events always pass through untouched.
+fn hook_should_handle(from_controller: bool, allow_physical: bool) -> bool {
+    allow_physical && !from_controller
+}
+
 unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: isize) -> isize {
     if code < 0 || lparam == 0 {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
 
     if !ALTSNAP_ENABLED.load(Ordering::Relaxed) {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+
+    let hook_struct = &*(lparam as *const MSLLHOOKSTRUCT);
+    // The hook is physical-only. Controller window control is handled natively
+    // by the engine, so injected events pass straight through and never start a
+    // second, hook-driven drag.
+    let from_controller = hook_struct.dw_extra_info == crate::win32::CONTROLLER_EXTRA_INFO;
+    if !hook_should_handle(from_controller, ALTSNAP_ALLOW_PHYSICAL.load(Ordering::Relaxed)) {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
 
@@ -881,7 +911,6 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
 
-    let hook_struct = &*(lparam as *const MSLLHOOKSTRUCT);
     let pt = hook_struct.pt;
 
     match wparam {
@@ -1359,6 +1388,17 @@ pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::confi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hook_is_a_physical_only_opt_in_compatibility_layer() {
+        // Controller input never uses the hook: native actions handle it.
+        assert!(!hook_should_handle(true, false));
+        assert!(!hook_should_handle(true, true));
+        // Physical input is ignored by default so an installed AltSnap /
+        // PowerToys keeps working, and handled only when opted in.
+        assert!(!hook_should_handle(false, false));
+        assert!(hook_should_handle(false, true));
+    }
 
     #[test]
     fn test_detect_resize_quadrant() {

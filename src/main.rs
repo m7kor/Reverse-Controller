@@ -86,6 +86,26 @@ fn print_usage() {
     );
 }
 
+/// Raise the Windows timer resolution while the engine needs 8 ms frames.
+///
+/// `std::thread::sleep` otherwise rounds up to the default ~15.6 ms tick,
+/// turning the intended 125 Hz input loop into ~64 Hz and making pointer
+/// movement visibly steppy. Windows 10 2004+ refcounts this per process.
+fn set_timer_resolution(period: u32) {
+    #[link(name = "winmm")]
+    extern "system" {
+        fn timeBeginPeriod(uPeriod: u32) -> u32;
+        fn timeEndPeriod(uPeriod: u32) -> u32;
+    }
+    unsafe {
+        if period == 0 {
+            let _ = timeEndPeriod(1);
+        } else {
+            let _ = timeBeginPeriod(period);
+        }
+    }
+}
+
 fn main() {
     std::panic::set_hook(Box::new(|info| {
         let msg = format!("[PANIC] {info}");
@@ -96,10 +116,12 @@ fn main() {
         platform::release_stuck_input();
     }));
     platform::attach_to_interactive_desktop();
+    set_timer_resolution(1);
     unsafe {
         #[link(name = "kernel32")]
         extern "system" {
             fn GetConsoleWindow() -> *mut std::ffi::c_void;
+            fn GetConsoleProcessList(process_list: *mut u32, count: u32) -> u32;
             fn SetErrorMode(uMode: u32) -> u32;
         }
         // SEM_FAILCRITICALERRORS (0x0001) | SEM_NOGPFAULTERRORBOX (0x0002) | SEM_NOOPENFILEERRORBOX (0x8000)
@@ -110,8 +132,12 @@ fn main() {
         }
         let console = GetConsoleWindow();
         if !console.is_null() {
-            let has_cli = std::env::args().any(|a| matches!(a.as_str(), "--help" | "-h" | "--status" | "--doctor"));
-            if !has_cli {
+            // Hide a console created just for us, but never the terminal the
+            // user launched us from: a shared console has other processes
+            // attached (cmd, PowerShell, Windows Terminal).
+            let mut pids = [0u32; 8];
+            let attached = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32);
+            if attached == 1 {
                 ShowWindow(console, 0); // SW_HIDE
             }
         }
@@ -258,9 +284,9 @@ fn main() {
             }
             "--install-task" => {
                 if let Ok(exe) = std::env::current_exe() {
-                    match platform::install_scheduled_task(&exe.to_string_lossy()) {
-                        Ok(_) => println!("[main] Successfully installed elevated Scheduled Task for logon!"),
-                        Err(e) => eprintln!("[main] Failed to install scheduled task: {e}"),
+                    match platform::sync_autostart(true, &exe.to_string_lossy(), platform::is_elevated()) {
+                        Ok(()) => println!("[main] logon entries updated"),
+                        Err(e) => eprintln!("[main] Failed to update logon entries: {e}"),
                     }
                 }
                 return;
@@ -307,7 +333,10 @@ fn main() {
     if !is_cli_helper && !open_standalone_settings && !from_autostart && !demo_or_test && !elevated && install::offer_on_launch() {
         return;
     }
-    if !elevated && !no_elevate && !is_cli_helper {
+    // Automatic Administrator elevation for a normal launch. The logon task
+    // (`--autostart`) is already elevated, and the per-user fallback entry
+    // must never raise a consent prompt at sign-in.
+    if !elevated && !no_elevate && !is_cli_helper && !from_autostart {
         println!("[main] Elevating process to run as Administrator...");
         if let Ok(()) = platform::relaunch_elevated(&args) {
             return;
@@ -436,15 +465,7 @@ fn main() {
         let autostart = config.autostart;
         std::thread::spawn(move || {
             let Ok(exe) = std::env::current_exe() else { return };
-            if elevated {
-                if autostart {
-                    let _ = platform::install_scheduled_task(&exe.to_string_lossy());
-                } else if let Err(error) = platform::remove_scheduled_task() {
-                    platform::log_debug(&format!("[main] could not remove logon task: {error}"));
-                }
-            }
-            let command = format!("\"{}\" --autostart", exe.display());
-            if let Err(e) = platform::set_autostart(autostart, &command) {
+            if let Err(e) = platform::sync_autostart(autostart, &exe.to_string_lossy(), elevated) {
                 platform::log_debug(&format!("[main] autostart apply failed: {e}"));
             }
         });
@@ -782,24 +803,50 @@ fn main() {
     let watch_engine = engine.clone();
     let watch_path = config_path.clone();
     let watch_running = running.clone();
+    let watch_elevated = elevated;
     std::thread::spawn(move || {
         let mut last_mod = std::fs::metadata(&watch_path).and_then(|m| m.modified()).ok();
+        let mut last_autostart = watch_engine.lock().ok().map(|e| e.config().autostart);
         while watch_running.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(400));
             if let Ok(m) = std::fs::metadata(&watch_path).and_then(|m| m.modified()) {
                 if Some(m) != last_mod {
-                    if let Ok(mut e) = watch_engine.lock() {
-                        match e.reload_from_disk(&watch_path) {
-                            Ok(()) => {
-                                last_mod = Some(m);
-                                platform::set_hotkey(crate::config::parse_hotkey(&e.config().toggle_hotkey));
-                                osd::set_osd_enabled(e.config().osd_enabled);
-                                sound::set_sfx_enabled(e.config().keyboard.mechanical_sfx);
-                                altsnap::update_config(&e.config().altsnap);
-                                println!("[main] reloaded updated config from {}", watch_path.display());
+                    // Read and parse before taking the engine lock: the engine
+                    // is the 125 Hz input loop, and a redirected/slow %APPDATA%
+                    // must not stall it.
+                    match Config::try_load(&watch_path) {
+                        Ok(fresh) => {
+                            let autostart = fresh.autostart;
+                            if let Ok(mut e) = watch_engine.lock() {
+                                e.apply_config(fresh);
+                                let hotkey = e.config().toggle_hotkey.clone();
+                                let osd_on = e.config().osd_enabled;
+                                let sfx = e.config().keyboard.mechanical_sfx;
+                                drop(e);
+                                platform::set_hotkey(crate::config::parse_hotkey(&hotkey));
+                                osd::set_osd_enabled(osd_on);
+                                sound::set_sfx_enabled(sfx);
                             }
-                            Err(error) => eprintln!("[main] config reload deferred: {error}"),
+                            // The elevated engine owns the logon task: Settings
+                            // runs without rights and only saves the flag.
+                            if last_autostart != Some(autostart) {
+                                last_autostart = Some(autostart);
+                                if let Ok(exe) = std::env::current_exe() {
+                                    if let Err(error) = platform::sync_autostart(
+                                        autostart,
+                                        &exe.to_string_lossy(),
+                                        watch_elevated,
+                                    ) {
+                                        platform::log_debug(&format!(
+                                            "[main] autostart update failed: {error}"
+                                        ));
+                                    }
+                                }
+                            }
+                            last_mod = Some(m);
+                            println!("[main] reloaded updated config from {}", watch_path.display());
                         }
+                        Err(error) => eprintln!("[main] config reload deferred: {error}"),
                     }
                 }
             }
@@ -847,7 +894,7 @@ fn main() {
         #[cfg(not(feature = "gui"))]
         {
             let _ = &open_engine; // unused in headless mode
-            let _ = std::process::Command::new("notepad.exe")
+            let _ = std::process::Command::new(platform::system32_tool("notepad.exe"))
                 .arg(settings_path.clone())
                 .spawn();
         }
@@ -866,6 +913,8 @@ fn main() {
         platform::log_debug("[main] run_watch detected running=false, waiting for clean shutdown");
         std::thread::sleep(Duration::from_millis(3500));
         platform::log_debug("[main] run_watch safety net timeout expired, exiting");
+        platform::release_stuck_input();
+        set_timer_resolution(0);
         std::process::exit(0);
     });
 
@@ -929,6 +978,8 @@ fn main() {
     }
     platform::log_debug("[main] bye");
     println!("[main] bye");
+    platform::release_stuck_input();
+    set_timer_resolution(0);
     std::process::exit(0);
 }
 

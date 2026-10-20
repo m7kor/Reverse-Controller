@@ -5,6 +5,43 @@ All notable changes to the **Reverse Controller** (Controller Companion — Nati
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
+
+## [Unreleased]
+
+### Controller-first window control
+- **New window mode: hold `LB + RB`.** The pad becomes a window layer with no mouse involved: right stick moves, left stick resizes, `A` pins, `B` closes, `X` rolls up, `Y` cycles transparency, `Start` maximizes/restores, and the D-pad snaps or maximizes/minimizes. Entering and leaving the layer releases everything the normal bindings held, so no key or click can stick. Both sticks must return to centre once after entering, so a stick already pushed cannot grab a window by accident.
+- Window management runs entirely from the controller: `Back + right stick` moves the window under the cursor, `Back + left stick` resizes it, `Back + D-pad` snaps, and pin, roll up, transparency, send-to-back, close, minimize and quadrant snap are bindable actions. No physical mouse or keyboard modifier is required.
+- The low-level mouse hook is now a **physical-only compatibility layer, off by default**, so an installed AltSnap or PowerToys keeps working. Opt in under *Windows → Let a physical mouse & keyboard use window control too*.
+- The feature is presented as **Window Management**; the "AltSnap" name is no longer used in the UI.
+
+### Install & startup
+- The app now installs per machine into `%ProgramFiles%\Reverse Controller` behind a single administrator prompt. Previous `%LOCALAPPDATA%` installs migrate on the next run; the old folder, Start-menu shortcut and Installed-apps entry are removed.
+- **Start with Windows** registers one elevated Scheduled Task and no per-user Run entry. The task only ever points at the protected install folder, so a standard user cannot swap the binary and inherit its rights. Sign-in no longer shows a consent prompt, and two copies no longer race for the single-instance lock.
+- A portable copy keeps working; its **Start with Windows** uses the ordinary per-user entry and never elevates.
+- `--install` and `--uninstall` request elevation themselves; `--autostart` never raises a prompt.
+
+### Security
+- System tools (`schtasks`, `powershell`, `cmd`, `explorer`, `displayswitch`, `notepad`) are started by absolute path, and `xinput*.dll` is loaded from `System32` only. An elevated copy can no longer be tricked into running a same-named program planted next to a portable copy or in the folder it was launched from.
+
+### Fixed
+- Two bindings holding the same key (for example `LT` and a `Ctrl+…` combo) no longer release it while the other is still held; key presses are reference-counted.
+- Auto-repeat resyncs after a stalled frame instead of firing a burst to catch up.
+- `Back + L3` drag lock and profile Next/Previous fire once per press edge instead of toggling twice.
+- Disabling, disconnecting, or pausing for a fullscreen app now releases any in-progress stick window move or resize.
+- `ActivateProfile` rejects names that could escape the profiles folder.
+- Loading a damaged config now restores the backup or resets to defaults and logs the outcome, instead of silently returning defaults.
+- The dynamically loaded XInput library clears its cached function pointers before unloading.
+- A crash, panic, stalled input loop, or forced exit now releases **every** injected key (not just modifiers) and stops rumble; entering window mode also releases a drag-locked click.
+- The on-screen keyboard no longer writes typed characters — including passwords — to `debug.log`.
+- Input blocked by an elevated foreground window (UIPI) no longer makes the loop retry for 5 ms per call, and the failure is logged at most once every five seconds.
+- Starting the app from a terminal no longer hides the terminal, and result-printing flags such as `--validate-config` and `--print-default` stay visible.
+- Reloading settings no longer reads and parses `config.json` while holding the engine lock.
+- The input loop requests a 1 ms timer while running, so its 8 ms frames reach ~125 Hz instead of rounding up to Windows' ~15.6 ms tick (~64 Hz); pointer motion and window dragging are smoother.
+
+### Tooling
+- Added `rust-toolchain.toml` (pinned compiler) and a Windows CI workflow that runs `scripts/check.ps1`.
+
+---
 ## [v1.3.3] — 2026-10-18
 
 ### 🚀 Highlights & Critical Bug Fixes

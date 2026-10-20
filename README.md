@@ -35,11 +35,11 @@
 ## 📥 Install
 
 1. Download `ReverseController.exe` (or the portable zip) from [Releases](https://github.com/m7kor/Reverse-Controller/releases/latest).
-2. Run it. It offers to install for your user — no administrator rights needed: it goes to `%LOCALAPPDATA%\Programs\Reverse Controller`, appears in the Start menu, and can be removed from **Settings → Apps → Installed apps**.
-3. Choose **No** to run it as a portable copy instead (you won't be asked again).
+2. Run it. It offers to install for everyone on the PC: Windows asks for administrator approval once, then the app lives in `%ProgramFiles%\Reverse Controller`, appears in the Start menu, and can be removed from **Settings → Apps → Installed apps**. Installing there is deliberate: the elevated logon task only ever points at a folder normal users cannot write to.
+3. Choose **No** to run it as a portable copy instead (you won't be asked again). A portable copy still works; "Start with Windows" uses a normal per-user entry in that case.
 4. On the first start, Settings opens on **Getting started**: a one-minute tutorial that ticks off each step as you do it on the controller.
 
-Running a newer download updates the installed copy. Command line: `--install`, `--uninstall [--quiet]`.
+Running a newer download offers to update the installed copy (one administrator prompt). Command line: `--install`, `--uninstall [--quiet]`.
 
 ---
 
@@ -59,9 +59,9 @@ Buttons are mapped by position, so every binding works the same on every pad. Wh
 
 What it does:
 
-- 🖱️ **Pointer and scrolling** with dead zones, acceleration, a sustained-push cruise curve, LT *sniper* slow-down, optional AltSnap precision, and a **smart pointer** that eases off over links and buttons so small targets are easy to hit (a full push still sweeps past at full speed).
+- 🖱️ **Pointer and scrolling** with dead zones, acceleration, a sustained-push cruise curve, LT *sniper* slow-down, optional fine-movement slowdown at full tilt, and a **smart pointer** that eases off over links and buttons so small targets are easy to hit (a full push still sweeps past at full speed).
 - ⌨️ **On-screen keyboard** for Arabic and English: D-pad or pointer typing, a split two-stick mode, word suggestions that learn your words, and an editing panel.
-- 🪟 **Window and desktop control**: snap, maximise, minimise, close, task switcher assist, virtual desktops, window dragging with the right stick, radial quick menu.
+- 🪟 **Window and desktop control**: snap, maximise, minimise, close, task switcher assist, virtual desktops, window moving (right stick) and resizing (left stick), radial quick menu.
 - 📚 **A library of 80+ shortcuts** you can put on any button: browser tabs, copy/paste/save/find, screenshot, emoji panel, clipboard history, Run, Search, File Explorer, lock, Task Manager, magnifier, cursor-to-next-monitor and more.
 - 🎮 **Games keep their controller**: desktop control pauses automatically in fullscreen games (browsers and video players stay controllable) and never touches the game's rumble.
 - 🌐 **Bilingual app**: the whole settings window is available in English and Arabic (right-to-left), selectable at any time.
@@ -107,10 +107,29 @@ Every button can be changed on the **Buttons** page of Settings.
 | **Back + L3** | Drag-lock (keeps the left button held) |
 | **Back + R3** | Radial quick menu |
 | **Back + right stick** | Move the window under the pointer |
+| **Back + left stick** | Resize the window under the pointer |
 | **Back + A / Back + Y** | Display: external only / PC screen only |
 | **Back + Guide** | Turn the controller off |
 
 Add a second-layer shortcut to any free button from the Buttons page.
+
+### 2b. Window mode (hold LB + RB)
+
+While both bumpers are held the pad controls the window under the pointer. Nothing else is sent, so no keys or clicks leak while you work on a window.
+
+| Input | Action |
+| :--- | :--- |
+| **Right stick** | Move the window |
+| **Left stick** | Resize from the nearest corner or edge |
+| **A** | Pin / unpin always-on-top |
+| **B** | Close the window |
+| **X** | Roll up / shade to the title bar |
+| **Y** | Cycle transparency |
+| **Start** | Maximize / restore |
+| **D-pad ← / →** | Snap to the left / right half |
+| **D-pad ↑ / ↓** | Maximize / minimize |
+
+Release either bumper to leave the layer; any in-progress move or resize finishes and snaps normally.
 
 ### 3. Task switcher assist
 
@@ -159,7 +178,7 @@ Left-click the tray icon (or run `controller-companion.exe --settings`). The win
 | Page | Highlights |
 | :--- | :--- |
 | **Home** | Live status, profile, battery, conflict warnings, and what every button does right now |
-| **Pointer** | Presets (Precision / Balanced / Large display / Fast), speed, acceleration, sniper, AltSnap, stick curve, scrolling |
+| **Pointer** | Presets (Precision / Balanced / Large display / Fast), speed, acceleration, sniper, fine movement, stick curve, scrolling |
 | **Getting started** | A guided tutorial: move, click, scroll, aim, type, quick menu — each step ticks off when you do it |
 | **Controller** | Supported controllers, live button/trigger/stick monitor, **button-mapping wizard** for any non-Xbox pad, 4-second drift calibration, dead zones, trigger press point, vibration, low-battery warning |
 | **Keyboard** | Position, size, remembered spot, caret avoidance, auto-open, split by default, sound effects, word learning |
@@ -219,7 +238,7 @@ powershell -File scripts\check.ps1    # tests + strict Clippy, GUI and headless 
 | `--no-elevate` | Don't ask for administrator rights at start |
 | `--trace-pad`, `--inject-pad lx,ly,rx,ry[,buttons]` | Input diagnostics without/with a controller |
 
-The app asks for administrator rights at start (so it can control elevated windows); use `--no-elevate` to skip.
+A normal launch asks for administrator rights at start (so it can control elevated windows); use `--no-elevate` to skip. With **Start with Windows** enabled, sign-in needs no prompt: one elevated Scheduled Task starts the installed copy from Program Files.
 
 Settings: `%APPDATA%\ControllerCompanionRust\config.json` · Debug log: `debug.log` in the same folder (rotated at 1 MB).
 

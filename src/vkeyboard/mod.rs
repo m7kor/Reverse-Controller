@@ -1487,7 +1487,7 @@ impl eframe::App for VKbdApp {
             .frame(
                 egui::Frame::none()
                     .fill(C_PANEL)
-                    .stroke(egui::Stroke::new(1.0, C_PANEL_BORDER))
+                    .stroke(egui::Stroke::new(1.0_f32, C_PANEL_BORDER))
                     .rounding(egui::Rounding::same(14.0))
                     .inner_margin(egui::Margin::same(PAD)),
             )

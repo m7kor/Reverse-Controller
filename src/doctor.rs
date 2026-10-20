@@ -251,7 +251,9 @@ pub fn open_report(config_path: &Path) {
     let report = run(config_path);
     match save(config_path, &report.text) {
         Ok(path) => {
-            let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
+            let _ = std::process::Command::new(crate::platform::system32_tool("notepad.exe"))
+                .arg(path)
+                .spawn();
         }
         Err(error) => crate::platform::log_debug(&format!("[doctor] could not save report: {error}")),
     }

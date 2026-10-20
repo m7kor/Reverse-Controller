@@ -100,6 +100,7 @@ pub fn default_profile() -> Vec<PadBindingDef> {
         dm(I::Start, back, A::ToggleEnabled),
         dm(I::LeftThumb, back, A::ToggleDragLock),
         dm(I::RightStick, back, A::WindowDrag),
+        dm(I::LeftStick, back, A::WindowResize),
         dm(I::RightTrigger, back, A::Combo(vec![Key::LControl, Key::LMenu, Key::Tab])),
         dm(I::LeftTrigger, back, A::Key { key: Key::MediaPreviousTrack, repeat: false }),
         dm(I::DPadLeft, back, A::SnapWindowLeft),
@@ -142,6 +143,19 @@ mod tests {
             .any(|b| b.input == Input::RightStick && matches!(b.action, Action::MouseScroll { .. })));
         // A healthy default profile is non-trivial.
         assert!(p.len() >= 20, "expected a full default profile, got {}", p.len());
+    }
+
+    #[test]
+    fn window_move_and_resize_are_controller_first_defaults() {
+        let p = default_profile();
+        // Both halves of window control must be reachable from the pad alone:
+        // Back + right stick moves, Back + left stick resizes. No mouse needed.
+        assert!(p.iter().any(|b| b.input == Input::RightStick
+            && b.modifier == Some(Modifier::Back)
+            && matches!(b.action, Action::WindowDrag)));
+        assert!(p.iter().any(|b| b.input == Input::LeftStick
+            && b.modifier == Some(Modifier::Back)
+            && matches!(b.action, Action::WindowResize)));
     }
 
     #[test]

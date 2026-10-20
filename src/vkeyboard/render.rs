@@ -309,7 +309,7 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
                 egui::pos2(draw_rect.left() + ROUNDING, draw_rect.top() + 0.8),
                 egui::pos2(draw_rect.right() - ROUNDING, draw_rect.top() + 0.8),
             ],
-            egui::Stroke::new(1.0, C_KEY_TOP_BEVEL),
+            egui::Stroke::new(1.0_f32, C_KEY_TOP_BEVEL),
         );
     }
 
@@ -317,7 +317,7 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
         painter.rect_stroke(
             draw_rect,
             ROUNDING,
-            egui::Stroke::new(2.0, egui::Color32::from_rgb(0, 220, 255)),
+            egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(0, 220, 255)),
         );
         painter.text(
             egui::pos2(draw_rect.left() + 5.0, draw_rect.top() + 3.0),
@@ -330,7 +330,7 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
         painter.rect_stroke(
             draw_rect,
             ROUNDING,
-            egui::Stroke::new(2.0, egui::Color32::from_rgb(240, 100, 255)),
+            egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(240, 100, 255)),
         );
         painter.text(
             egui::pos2(draw_rect.left() + 5.0, draw_rect.top() + 3.0),
@@ -343,7 +343,7 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
         painter.rect_stroke(
             draw_rect,
             ROUNDING,
-            egui::Stroke::new(1.5, C_ACCENT_HOVER),
+            egui::Stroke::new(1.5_f32, C_ACCENT_HOVER),
         );
     }
 
@@ -480,7 +480,7 @@ pub fn draw_enter(p: &egui::Painter, rect: egui::Rect, col: egui::Color32) {
     let c = rect.center();
     let w = rect.height() * 0.36;
     let h = rect.height() * 0.36;
-    let stroke = egui::Stroke::new(2.0, col);
+    let stroke = egui::Stroke::new(2.0_f32, col);
     let pt = |x: f32, y: f32| egui::pos2(c.x + x, c.y + y);
     p.line_segment([pt(w * 0.45, -h * 0.40), pt(w * 0.45, h * 0.30)], stroke);
     p.line_segment([pt(w * 0.45, h * 0.30), pt(-w * 0.45, h * 0.30)], stroke);
@@ -491,7 +491,7 @@ pub fn draw_enter(p: &egui::Painter, rect: egui::Rect, col: egui::Color32) {
 pub fn draw_shift_enter(p: &egui::Painter, rect: egui::Rect, col: egui::Color32) {
     let c = rect.center();
     let h = rect.height() * 0.36;
-    let stroke = egui::Stroke::new(2.0, col);
+    let stroke = egui::Stroke::new(2.0_f32, col);
 
     let sx = c.x - 12.0;
     let sy = c.y;
@@ -512,7 +512,7 @@ pub fn draw_backspace(p: &egui::Painter, rect: egui::Rect, col: egui::Color32) {
     let c = rect.center();
     let w = (rect.height() * 0.48).min(rect.width() * 0.35);
     let h = rect.height() * 0.32;
-    let stroke = egui::Stroke::new(1.8, col);
+    let stroke = egui::Stroke::new(1.8_f32, col);
     let p_tip = egui::pos2(c.x - w * 0.55, c.y);
     let p_tl = egui::pos2(c.x - w * 0.18, c.y - h * 0.5);
     let p_tr = egui::pos2(c.x + w * 0.50, c.y - h * 0.5);
@@ -539,7 +539,7 @@ pub fn paint_hints(ui: &mut egui::Ui, area: egui::Rect, lang: Lang) -> bool {
     let resp = ui.interact(panel, egui::Id::new("vk_hints"), egui::Sense::click());
     let p = ui.painter();
     p.rect_filled(panel, 10.0, C_SCRIM);
-    p.rect_stroke(panel, 10.0, egui::Stroke::new(1.5, C_ACCENT));
+    p.rect_stroke(panel, 10.0, egui::Stroke::new(1.5_f32, C_ACCENT));
 
     let is_ar = lang == Lang::Ar;
     let title = if is_ar {
@@ -566,7 +566,7 @@ pub fn paint_hints(ui: &mut egui::Ui, area: egui::Rect, lang: Lang) -> bool {
 
         let badge_rect = egui::Rect::from_min_size(egui::pos2(x, y - 1.0), egui::vec2(126.0, 19.0));
         p.rect_filled(badge_rect, 4.0, C_KEY_SPECIAL);
-        p.rect_stroke(badge_rect, 4.0, egui::Stroke::new(1.0, C_PANEL_BORDER));
+        p.rect_stroke(badge_rect, 4.0, egui::Stroke::new(1.0_f32, C_PANEL_BORDER));
         let button_text = if is_ar { crate::arabic::reshape_ar(button) } else { button.to_string() };
         p.text(
             badge_rect.center(),

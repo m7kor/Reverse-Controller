@@ -32,7 +32,7 @@ pub fn paint_radial_menu(
         202.0,
         egui::Color32::from_rgba_premultiplied(18, 19, 23, 246),
     );
-    painter.circle_stroke(center, 202.0, egui::Stroke::new(1.5, C_PANEL_BORDER));
+    painter.circle_stroke(center, 202.0, egui::Stroke::new(1.5_f32, C_PANEL_BORDER));
 
     let response = ui.allocate_rect(area, egui::Sense::click());
     let ptr = response.hover_pos().or_else(|| ui.input(|i| i.pointer.hover_pos()));
@@ -87,9 +87,9 @@ pub fn paint_radial_menu(
             egui::Color32::from_rgb(38, 40, 47)
         };
         let stroke = if is_active {
-            egui::Stroke::new(2.0, C_ACCENT_HOVER)
+            egui::Stroke::new(2.0_f32, C_ACCENT_HOVER)
         } else {
-            egui::Stroke::new(1.0, C_PANEL_BORDER)
+            egui::Stroke::new(1.0_f32, C_PANEL_BORDER)
         };
         let text_col = if is_active { C_ON_ACCENT } else { C_TEXT };
         let sub_col = if is_active { C_ON_ACCENT } else { C_TEXT_DIM };
@@ -111,7 +111,7 @@ pub fn paint_radial_menu(
         if is_active {
             painter.add(egui::Shape::line(
                 outer_arc,
-                egui::Stroke::new(3.5, C_TEXT),
+                egui::Stroke::new(3.5_f32, C_TEXT),
             ));
         }
 
@@ -140,7 +140,7 @@ pub fn paint_radial_menu(
     painter.circle_stroke(
         center,
         49.0,
-        egui::Stroke::new(2.0, if active_slice.is_some() { C_ACCENT } else { C_PANEL_BORDER }),
+        egui::Stroke::new(2.0_f32, if active_slice.is_some() { C_ACCENT } else { C_PANEL_BORDER }),
     );
 
     if let Some(active_idx) = active_slice {
