@@ -76,15 +76,26 @@ fn note_last_position(pos: (i32, i32)) {
 
 /// Where the keyboard opens: the remembered spot (kept on its own monitor) or
 /// the configured edge of the monitor the user is working on.
-pub fn opening_origin(prefs: &crate::config::KeyboardPrefs, remembered: Option<(i32, i32)>) -> (i32, i32) {
+///
+/// The origin is in logical points, the unit the overlay is laid out in. The
+/// scale factor of that monitor comes with it, because the window itself is
+/// placed in physical pixels.
+pub fn opening_origin(
+    prefs: &crate::config::KeyboardPrefs,
+    remembered: Option<(i32, i32)>,
+) -> ((i32, i32), f32) {
     match remembered.filter(|_| prefs.remember_position) {
         Some((x, y)) => {
             let (w, h) = prefs.window_size();
-            let area = platform::work_area_at(x + w as i32 / 2, y + h as i32 / 2);
-            crate::config::KeyboardPrefs { position: crate::config::KeyboardPosition::Custom, ..prefs.clone() }
-                .anchor(area, Some((x, y)))
+            let (area, scale) = platform::logical_area_at(x + w as i32 / 2, y + h as i32 / 2);
+            let origin = crate::config::KeyboardPrefs { position: crate::config::KeyboardPosition::Custom, ..prefs.clone() }
+                .anchor(area, Some((x, y)));
+            (origin, scale)
         }
-        None => prefs.anchor(platform::work_area_active(), None),
+        None => {
+            let (area, scale) = platform::logical_area_active();
+            (prefs.anchor(area, None), scale)
+        }
     }
 }
 
@@ -95,9 +106,9 @@ pub fn show_keyboard(flag: &Arc<AtomicBool>) {
     flag.store(true, Ordering::SeqCst);
     let prefs = current_prefs();
     let remembered = last_position().or(prefs.last_position);
-    let (x, y) = opening_origin(&prefs, remembered);
+    let ((x, y), scale) = opening_origin(&prefs, remembered);
     let (w, h) = prefs.window_size();
-    platform::place_window(WINDOW_TITLE, x, y, w.round() as i32, h.round() as i32);
+    platform::place_window_logical(WINDOW_TITLE, scale, x, y, w.round() as i32, h.round() as i32);
     let _ = platform::enforce_overlay_style(WINDOW_TITLE, true);
     platform::bring_to_top(WINDOW_TITLE);
     platform::set_window_visible(WINDOW_TITLE, true);
@@ -137,13 +148,13 @@ pub fn toggle_radial_menu(flag: Option<Arc<AtomicBool>>) {
             OVERLAY_MODE.store(1, Ordering::SeqCst);
             platform::push_foreground();
             f.store(true, Ordering::SeqCst);
-            let (wx, wy, ww, wh) = platform::work_area_active();
+            let ((wx, wy, ww, wh), scale) = platform::logical_area_active();
             let want = (430.0f32, 430.0f32);
             let origin = (
                 (wx as f32 + (ww as f32 - want.0) / 2.0).round() as i32,
                 (wy as f32 + (wh as f32 - want.1) / 2.0).round() as i32,
             );
-            platform::place_window(WINDOW_TITLE, origin.0, origin.1, want.0 as i32, want.1 as i32);
+            platform::place_window_logical(WINDOW_TITLE, scale, origin.0, origin.1, want.0 as i32, want.1 as i32);
             let _ = platform::enforce_overlay_style(WINDOW_TITLE, false);
             platform::bring_to_top(WINDOW_TITLE);
             platform::set_window_visible(WINDOW_TITLE, true);
@@ -833,9 +844,9 @@ impl VKbdApp {
         self.dirty = true;
         let (w, h) = self.prefs.window_size();
         let remembered = self.window_pos.or(self.prefs.last_position);
-        let (ox, oy) = opening_origin(&self.prefs, remembered);
+        let ((ox, oy), scale) = opening_origin(&self.prefs, remembered);
         self.sized = (w, h);
-        platform::place_window(WINDOW_TITLE, ox, oy, w.round() as i32, h.round() as i32);
+        platform::place_window_logical(WINDOW_TITLE, scale, ox, oy, w.round() as i32, h.round() as i32);
         let _ = platform::enforce_overlay_style(WINDOW_TITLE, true);
         platform::bring_to_top(WINDOW_TITLE);
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
@@ -914,9 +925,9 @@ impl VKbdApp {
                 self.dirty = true;
                 let (w, h) = self.prefs.window_size();
                 let remembered = self.window_pos.or(self.prefs.last_position);
-                let (ox, oy) = opening_origin(&self.prefs, remembered);
+                let ((ox, oy), scale) = opening_origin(&self.prefs, remembered);
                 self.sized = (w, h);
-                platform::place_window(WINDOW_TITLE, ox, oy, w.round() as i32, h.round() as i32);
+                platform::place_window_logical(WINDOW_TITLE, scale, ox, oy, w.round() as i32, h.round() as i32);
                 let _ = platform::enforce_overlay_style(WINDOW_TITLE, true);
                 platform::bring_to_top(WINDOW_TITLE);
             }
@@ -1272,12 +1283,16 @@ impl eframe::App for VKbdApp {
 
         // A placed keyboard stays on its own monitor; otherwise it follows the
         // monitor of the window being typed into.
-        let (wx, wy, ww, wh) = match self.window_pos {
+        //
+        // Everything from here on is in logical points, the unit the overlay
+        // is laid out in. The scale factor of that monitor converts to the
+        // physical pixels the window is actually placed at.
+        let ((wx, wy, ww, wh), scale) = match self.window_pos {
             Some((x, y)) => {
                 let (w, h) = self.prefs.window_size();
-                platform::work_area_at(x + w as i32 / 2, y + h as i32 / 2)
+                platform::logical_area_at(x + w as i32 / 2, y + h as i32 / 2)
             }
-            None => platform::work_area_active(),
+            None => platform::logical_area_active(),
         };
         let (sw, sh) = (ww as f32, wh as f32);
         if (sw, sh) != self.screen {
@@ -1310,8 +1325,9 @@ impl eframe::App for VKbdApp {
                 (wy as f32 + (sh - want.1) / 2.0).round() as i32,
             );
             if (!self.shown || self.sized != want || self.frame.is_multiple_of(90))
-                && platform::place_window(
+                && platform::place_window_logical(
                     WINDOW_TITLE,
+                    scale,
                     origin.0,
                     origin.1,
                     want.0 as i32,
@@ -1432,7 +1448,7 @@ impl eframe::App for VKbdApp {
                     self.window_pos = Some((nx, ny));
                     self.prefs.remember_position = true;
                     note_last_position((nx, ny));
-                    platform::place_window(WINDOW_TITLE, nx, ny, want.0.round() as i32, want.1.round() as i32);
+                    platform::place_window_logical(WINDOW_TITLE, scale, nx, ny, want.0.round() as i32, want.1.round() as i32);
                     self.last_placed_pos = Some((nx, ny));
                     ctx.request_repaint();
                 }
@@ -1443,8 +1459,9 @@ impl eframe::App for VKbdApp {
         if self.drag_anchor.is_none() && !self.repositioning
             && (!self.shown || self.sized != want || pos_changed || self.frame.is_multiple_of(90))
         {
-            let ok = platform::place_window(
+            let ok = platform::place_window_logical(
                 WINDOW_TITLE,
+                scale,
                 origin.0,
                 origin.1,
                 want.0.round() as i32,
@@ -1605,12 +1622,12 @@ impl eframe::App for VKbdApp {
             self.mode = OverlayMode::RadialMenu;
             self.sized = (430.0, 430.0);
             let want = (430.0f32, 430.0f32);
-            let (wx, wy, ww, wh) = platform::work_area_active();
+            let ((wx, wy, ww, wh), scale) = platform::logical_area_active();
             let origin = (
                 (wx as f32 + (ww as f32 - want.0) / 2.0).round() as i32,
                 (wy as f32 + (wh as f32 - want.1) / 2.0).round() as i32,
             );
-            platform::place_window(WINDOW_TITLE, origin.0, origin.1, want.0 as i32, want.1 as i32);
+            platform::place_window_logical(WINDOW_TITLE, scale, origin.0, origin.1, want.0 as i32, want.1 as i32);
             let _ = platform::enforce_overlay_style(WINDOW_TITLE, false);
             platform::bring_to_top(WINDOW_TITLE);
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(want.0, want.1)));
@@ -1698,7 +1715,7 @@ impl eframe::App for VKbdApp {
                     if self.window_pos != Some((nx, ny)) {
                         self.window_pos = Some((nx, ny));
                         note_last_position((nx, ny));
-                        platform::move_window(WINDOW_TITLE, nx, ny);
+                        platform::move_window_logical(WINDOW_TITLE, scale, nx, ny);
                     }
                 }
             } else {

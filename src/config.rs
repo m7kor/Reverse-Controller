@@ -1075,6 +1075,40 @@ mod tests {
     }
 
     #[test]
+    fn the_keyboard_stays_centred_on_a_scaled_display() {
+        // The overlay is laid out in logical points and the window is placed
+        // in physical pixels. Both the work area and the keyboard size have
+        // to be in the same unit, or the keyboard ends up off-centre and
+        // the wrong size on a display that is not at 100%.
+        let scale = 1.5f32;
+        // A 1920x1080 monitor at 150%: 2880x1620 physical pixels.
+        let physical = (0i32, 0i32, 2880i32, 1620i32);
+        let logical = (
+            (physical.0 as f32 / scale).round() as i32,
+            (physical.1 as f32 / scale).round() as i32,
+            (physical.2 as f32 / scale).round() as i32,
+            (physical.3 as f32 / scale).round() as i32,
+        );
+        let p = KeyboardPrefs::default();
+        let (ox, _) = p.anchor(logical, None);
+        let (lw, lh) = p.window_size();
+        // The window ends up at the scaled position, sized by the scaled
+        // layout.
+        let px = (ox as f32 * scale).round() as i32;
+        let pw = (lw * scale).round() as i32;
+        let ph = (lh * scale).round() as i32;
+        assert_eq!(
+            px + pw / 2,
+            physical.2 / 2,
+            "the keyboard must be centred horizontally on a scaled display"
+        );
+        assert!(
+            ph < physical.3,
+            "the keyboard must fit on the screen it is scaled for"
+        );
+    }
+
+    #[test]
     fn keyboard_honours_every_configured_edge() {
         let (w, h) = KeyboardPrefs::default().window_size();
         let w = w as i32;

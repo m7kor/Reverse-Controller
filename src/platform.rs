@@ -1097,6 +1097,37 @@ pub fn place_window(title: &str, x: i32, y: i32, w: i32, h: i32) -> bool {
     }
 }
 
+/// Convert a length in logical points to physical pixels.
+fn to_physical(value: i32, scale: f32) -> i32 {
+    (value as f32 * scale).round() as i32
+}
+
+/// Place a window at a logical position and size.
+///
+/// The overlay is laid out in logical points, the unit egui works in, but
+/// `SetWindowPos` takes physical pixels. The position and size are
+/// converted here so the overlay ends up where it was designed to be on a
+/// display that is not at 100%.
+///
+/// `scale` is the factor of the monitor the window belongs to; it is 1.0 at
+/// 96 DPI.
+pub fn place_window_logical(title: &str, scale: f32, x: i32, y: i32, w: i32, h: i32) -> bool {
+    place_window(
+        title,
+        to_physical(x, scale),
+        to_physical(y, scale),
+        to_physical(w, scale),
+        to_physical(h, scale),
+    )
+}
+
+/// Move a window to a logical position, without resizing it.
+///
+/// See [`place_window_logical`] for why the conversion happens here.
+pub fn move_window_logical(title: &str, scale: f32, x: i32, y: i32) -> bool {
+    move_window(title, to_physical(x, scale), to_physical(y, scale))
+}
+
 /// Move the overlay without touching its size.
 ///
 /// `SetWindowPos` is *not* a no-op for size unless `SWP_NOSIZE` is passed: a
@@ -1541,11 +1572,56 @@ pub fn active_monitor_dpi() -> u32 {
 
 /// Work area of the monitor the user is working on: the one holding the
 /// window being typed into, else the foreground window, else the cursor.
+/// Work area of the monitor the user is working on, in **physical pixels**.
+///
+/// The on-screen keyboard is laid out in logical points and needs
+/// [`logical_area_active`] instead; this one is for the code that works in
+/// pixels, such as the window-management engine.
 pub fn work_area_active() -> (i32, i32, i32, i32) {
     if let Some(area) = monitor_work_area(active_monitor()) {
         return area;
     }
     work_area()
+}
+
+/// A monitor's work area in logical points, with the factor that converts
+/// logical points to physical pixels on that monitor.
+///
+/// The overlay is laid out in logical points — the unit egui works in — and
+/// Windows places windows in physical pixels. Carrying the factor along
+/// keeps the two apart: at 96 DPI it is 1.0 and the two units are the same.
+pub fn logical_area_of(mon: *mut c_void) -> ((i32, i32, i32, i32), f32) {
+    let scale = (monitor_dpi(mon) as f32 / 96.0).clamp(0.25, 8.0);
+    let Some(area) = monitor_work_area(mon) else {
+        return ((0, 0, 0, 0), scale);
+    };
+    let logical = (
+        (area.0 as f32 / scale).round() as i32,
+        (area.1 as f32 / scale).round() as i32,
+        (area.2 as f32 / scale).round() as i32,
+        (area.3 as f32 / scale).round() as i32,
+    );
+    (logical, scale)
+}
+
+/// The active monitor's work area in logical points, and its scale factor.
+pub fn logical_area_active() -> ((i32, i32, i32, i32), f32) {
+    logical_area_of(active_monitor())
+}
+
+/// The work area of the monitor holding a logical point, in logical points.
+pub fn logical_area_at(x: i32, y: i32) -> ((i32, i32, i32, i32), f32) {
+    // The point is in logical units, but the monitor lookup works in pixels.
+    let scale = active_monitor_scale();
+    let physical_x = (x as f32 * scale).round() as i32;
+    let physical_y = (y as f32 * scale).round() as i32;
+    logical_area_of(unsafe { MonitorFromPoint(POINT { x: physical_x, y: physical_y }, MONITOR_DEFAULTTONEAREST) })
+}
+
+/// The factor between logical points and physical pixels on the monitor the
+/// user is working on: 1.0 at 96 DPI.
+pub fn active_monitor_scale() -> f32 {
+    (active_monitor_dpi() as f32 / 96.0).clamp(0.25, 8.0)
 }
 
 /// Every monitor's work area, ordered left to right, then top to bottom.
@@ -2966,6 +3042,18 @@ pub fn install_scheduled_task(exe_path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod hotkey_tests {
     use super::*;
+
+    #[test]
+    fn logical_points_convert_to_pixels_without_moving_anything_at_96_dpi() {
+        // At 96 DPI the two units are the same, so nothing moves.
+        assert_eq!(to_physical(0, 1.0), 0);
+        assert_eq!(to_physical(100, 1.0), 100);
+        assert_eq!(to_physical(1920, 1.0), 1920);
+        assert_eq!(to_physical(-4000, 1.0), -4000);
+        // On a denser display the same layout covers more pixels.
+        assert_eq!(to_physical(100, 1.5), 150);
+        assert_eq!(to_physical(100, 2.0), 200);
+    }
 
     #[test]
     fn the_gamepad_navigation_backup_survives_a_round_trip() {
