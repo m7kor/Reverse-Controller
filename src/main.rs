@@ -38,11 +38,13 @@ pub mod amgp;
 #[cfg(feature = "gui")]
 pub mod arabic;
 mod bindings;
-mod config;
+  mod com;
+  mod config;
 #[cfg(feature = "gui")]
 mod calibration;
-mod doctor;
-mod engine;
+  mod doctor;
+  mod displayconfig;
+  mod engine;
 mod gamepads;
 mod install;
 #[cfg(feature = "gui")]
@@ -54,7 +56,8 @@ mod platform;
 pub mod predict;
 mod profiles;
 mod runtime_status;
-mod storage;
+  mod storage;
+  mod taskscheduler;
 pub mod sound;
 mod tray;
 mod vknav;
@@ -473,8 +476,9 @@ fn main() {
         config.enabled
     );
 
-    // Match the Windows startup entries to the setting. `schtasks` can take a
-    // moment, so this runs in the background instead of delaying input.
+    // Match the Windows startup entries to the setting. The task scheduler
+    // can take a moment, so this runs in the background instead of delaying
+    // input.
     {
         let autostart = config.autostart;
         std::thread::spawn(move || {

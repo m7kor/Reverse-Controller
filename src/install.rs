@@ -11,6 +11,9 @@
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use windows::core::{HSTRING, Interface};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, IPersistFile};
+use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 
 pub const APP_NAME: &str = "Reverse Controller";
 const EXE_NAME: &str = "ReverseController.exe";
@@ -161,63 +164,6 @@ fn installed_version() -> Option<String> {
 }
 
 /// The GUIDs the shell-link interfaces are addressed by.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Guid {
-    data1: u32,
-    data2: u16,
-    data3: u16,
-    data4: [u8; 8],
-}
-
-/// `CLSID_ShellLink`
-const CLSID_SHELL_LINK: Guid = Guid {
-    data1: 0x0002_1401,
-    data2: 0x0000,
-    data3: 0x0000,
-    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
-};
-/// `IID_IShellLinkW`
-const IID_SHELL_LINK_W: Guid = Guid {
-    data1: 0x0002_14F9,
-    data2: 0x0000,
-    data3: 0x0000,
-    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
-};
-/// `IID_IPersistFile`
-const IID_PERSIST_FILE: Guid = Guid {
-    data1: 0x0000_010B,
-    data2: 0x0000,
-    data3: 0x0000,
-    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
-};
-
-/// A BSTR that frees itself.
-struct Bstr(*mut u16);
-
-impl Bstr {
-    fn new(text: &str) -> Bstr {
-        // The string functions live in oleaut32, not ole32.
-        #[link(name = "oleaut32")]
-        extern "system" {
-            fn SysAllocString(s: *const u16) -> *mut u16;
-        }
-        let mut wide: Vec<u16> = text.encode_utf16().collect();
-        wide.push(0);
-        Bstr(unsafe { SysAllocString(wide.as_ptr()) })
-    }
-}
-
-impl Drop for Bstr {
-    fn drop(&mut self) {
-        #[link(name = "oleaut32")]
-        extern "system" {
-            fn SysFreeString(s: *mut u16);
-        }
-        unsafe { SysFreeString(self.0) }
-    }
-}
-
 /// Create a Start-menu shortcut, the way the shell does it.
 ///
 /// This is what the shell's own "create shortcut" does: an `IShellLink` is
@@ -225,95 +171,34 @@ impl Drop for Bstr {
 /// saved through `IPersistFile`. Nothing is run from a command line, so a
 /// path with a space or a quote in it cannot be read as something else.
 fn create_shortcut(lnk: &Path, exe: &Path) -> Result<(), String> {
-    #[link(name = "ole32")]
-    extern "system" {
-        fn CoInitializeEx(pvReserved: *mut std::ffi::c_void, dwCoInit: u32) -> i32;
-        fn CoUninitialize();
-        fn CoCreateInstance(
-            rclsid: *const Guid,
-            pUnkOuter: *mut std::ffi::c_void,
-            dwClsContext: u32,
-            riid: *const Guid,
-            ppv: *mut *mut std::ffi::c_void,
-        ) -> i32;
-    }
-    /// CLSCTX_INPROC_SERVER
-    const CLSCTX_INPROC_SERVER: u32 = 1;
-    /// COINIT_APARTMENTTHREADED
-    const COINIT_APARTMENTTHREADED: u32 = 0x2;
-
+    let _apartment = crate::com::Apartment::start()?;
     unsafe {
-        // The apartment is opened for the life of this call and closed again
-        // on the way out, however it turns out.
-        struct ComGuard(bool);
-        impl Drop for ComGuard {
-            fn drop(&mut self) {
-                if self.0 {
-                    unsafe { CoUninitialize() };
-                }
-            }
-        }
-        let com = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
-        if com < 0 {
-            return Err(format!("could not open a COM apartment (error {com})"));
-        }
-        let _com = ComGuard(true);
-
-        let mut link: *mut std::ffi::c_void = std::ptr::null_mut();
-        let hr = CoCreateInstance(
-            &CLSID_SHELL_LINK,
-            std::ptr::null_mut(),
-            CLSCTX_INPROC_SERVER,
-            &IID_SHELL_LINK_W,
-            &mut link,
-        );
-        if hr < 0 || link.is_null() {
-            return Err(format!("could not create the shortcut (error {hr})"));
-        }
-
-        let vtable = *(link as *mut *mut usize);
-        // IShellLinkW: SetDescription 7, SetWorkingDirectory 9,
-        // SetIconLocation 17, SetPath 20.
-        type SetString = unsafe extern "system" fn(*mut std::ffi::c_void, *const u16) -> i32;
-        let set_description: SetString = std::mem::transmute(*vtable.add(7));
-        let set_working_dir: SetString = std::mem::transmute(*vtable.add(9));
-        let set_icon: SetString = std::mem::transmute(*vtable.add(17));
-        let set_path: SetString = std::mem::transmute(*vtable.add(20));
+        // The shell's own shortcut writer. This is the mechanism Windows
+        // uses to write shortcuts, called through Microsoft's own bindings.
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
+            .map_err(|error| format!("could not create the shortcut ({error})"))?;
 
         let dir = exe.parent().unwrap_or(Path::new("."));
-        let description = Bstr::new("Use your game controller as a mouse and keyboard");
-        let working = Bstr::new(&dir.to_string_lossy());
-        let icon = Bstr::new(&format!("{},0", exe.display()));
-        let target = Bstr::new(&exe.to_string_lossy());
-        set_description(link, description.0);
-        set_working_dir(link, working.0);
-        set_icon(link, icon.0);
-        set_path(link, target.0);
+        link.SetDescription(&HSTRING::from(
+            "Use your game controller as a mouse and keyboard",
+        ))
+        .map_err(|error| format!("could not describe the shortcut ({error})"))?;
+        link.SetWorkingDirectory(&HSTRING::from(dir.to_string_lossy().as_ref()))
+            .map_err(|error| format!("could not set the shortcut's folder ({error})"))?;
+        link.SetIconLocation(&HSTRING::from(format!("{},0", exe.display())), 0)
+            .map_err(|error| format!("could not set the shortcut's icon ({error})"))?;
+        link.SetPath(&HSTRING::from(exe.to_string_lossy().as_ref()))
+            .map_err(|error| format!("could not point the shortcut at the program ({error})"))?;
 
-        // QueryInterface for IPersistFile: the vtable of the shell link does
-        // not carry it.
-        let mut persist: *mut std::ffi::c_void = std::ptr::null_mut();
-        let hr = {
-            type QueryInterface =
-                unsafe extern "system" fn(*mut std::ffi::c_void, *const Guid, *mut *mut std::ffi::c_void) -> i32;
-            let query: QueryInterface = std::mem::transmute(*vtable.add(0));
-            query(link, &IID_PERSIST_FILE, &mut persist)
-        };
-        if hr < 0 || persist.is_null() {
-            return Err(format!("could not reach the shortcut writer (error {hr})"));
-        }
-        let ptable = *(persist as *mut *mut usize);
-        // IPersistFile::Save is the seventh method of the vtable. It takes
-        // the file name and whether the shell should remember the change.
-        type Save = unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, i32) -> i32;
-        let save: Save = std::mem::transmute(*ptable.add(6));
-        let path = Bstr::new(&lnk.to_string_lossy());
-        let hr = save(persist, path.0, 1);
-        if hr < 0 {
-            return Err(format!("could not save the shortcut (error {hr})"));
-        }
-        Ok(())
+        // The shortcut is also a file, and the shell writes it through the
+        // file interface of the same object.
+        let file: IPersistFile = link
+            .cast()
+            .map_err(|error| format!("could not reach the shortcut writer ({error})"))?;
+        file.Save(&HSTRING::from(lnk.to_string_lossy().as_ref()), true)
+            .map_err(|error| format!("could not save the shortcut ({error})"))?;
     }
+    Ok(())
 }
 
 fn set_string(key: HKEY, name: &str, value: &str) {
@@ -683,93 +568,24 @@ pub fn uninstall_command(quiet: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::System::Com::STGM_READ;
 
     /// Read the target back out of a shortcut, to check it was written.
     fn shortcut_target(lnk: &Path) -> Option<String> {
-        #[link(name = "ole32")]
-        extern "system" {
-            fn CoInitializeEx(pvReserved: *mut std::ffi::c_void, dwCoInit: u32) -> i32;
-            fn CoUninitialize();
-            fn CoCreateInstance(
-                rclsid: *const Guid,
-                pUnkOuter: *mut std::ffi::c_void,
-                dwClsContext: u32,
-                riid: *const Guid,
-                ppv: *mut *mut std::ffi::c_void,
-            ) -> i32;
-        }
-        const CLSCTX_INPROC_SERVER: u32 = 1;
-        const COINIT_APARTMENTTHREADED: u32 = 0x2;
+        let _apartment = crate::com::Apartment::start().ok()?;
         unsafe {
-            let com = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
-            if com < 0 {
-                return None;
-            }
-            let mut link: *mut std::ffi::c_void = std::ptr::null_mut();
-            let hr = CoCreateInstance(
-                &CLSID_SHELL_LINK,
-                std::ptr::null_mut(),
-                CLSCTX_INPROC_SERVER,
-                &IID_SHELL_LINK_W,
-                &mut link,
-            );
-            if hr < 0 || link.is_null() {
-                CoUninitialize();
-                return None;
-            }
-            // The shell link is also a file: ask for the file interface and
-            // read the shortcut in.
-            let mut persist: *mut std::ffi::c_void = std::ptr::null_mut();
-            {
-                type QueryInterface = unsafe extern "system" fn(
-                    *mut std::ffi::c_void,
-                    *const Guid,
-                    *mut *mut std::ffi::c_void,
-                ) -> i32;
-                let vtable = *(link as *mut *mut usize);
-                let query: QueryInterface = std::mem::transmute(*vtable.add(0));
-                let hr = query(link, &IID_PERSIST_FILE, &mut persist);
-                if hr < 0 || persist.is_null() {
-                    CoUninitialize();
-                    return None;
-                }
-            }
-            {
-                // IPersistFile::Load is the sixth method of the vtable. It
-                // takes the file name and how to open it.
-                type Load =
-                    unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, u32) -> i32;
-                let vtable = *(persist as *mut *mut usize);
-                let load: Load = std::mem::transmute(*vtable.add(5));
-                let path = Bstr::new(&lnk.to_string_lossy());
-                let hr = load(persist, path.0, 0);
-                if hr < 0 {
-                    CoUninitialize();
-                    return None;
-                }
-            }
-            let vtable = *(link as *mut *mut usize);
-            // IShellLinkW::GetPath is the fourth method of the vtable. The
-            // third argument is where it would put the file's details; it is
-            // optional, and passing a short buffer for it would be a
-            // mistake.
-            type GetPath = unsafe extern "system" fn(
-                *mut std::ffi::c_void,
-                *mut u16,
-                i32,
-                *mut std::ffi::c_void,
-                u32,
-            ) -> i32;
-            let get_path: GetPath = std::mem::transmute(*vtable.add(3));
-            let mut buffer = vec![0u16; 260];
-            let hr = get_path(link, buffer.as_mut_ptr(), 260, std::ptr::null_mut(), 0);
-            CoUninitialize();
-            if hr < 0 {
-                return None;
-            }
-            let text = String::from_utf16_lossy(&buffer);
-            let end = text.find('\0').unwrap_or(text.len());
-            Some(text[..end].to_string())
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            // The shell link is also a file, so it is read in through the
+            // file interface of the same object.
+            let file: IPersistFile = link.cast().ok()?;
+            file.Load(&HSTRING::from(lnk.to_string_lossy().as_ref()), STGM_READ)
+                .ok()?;
+            let mut buffer = [0u16; 260];
+            // The third argument is where the file's details would be put.
+            // It is not wanted here.
+            link.GetPath(&mut buffer, std::ptr::null_mut(), 0).ok()?;
+            let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
+            Some(String::from_utf16_lossy(&buffer[..end]))
         }
     }
 

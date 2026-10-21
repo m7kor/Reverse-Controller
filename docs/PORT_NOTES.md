@@ -48,8 +48,10 @@ assertion), so the Rust FFI matches the original byte-for-byte on x64.
 - **Default binding set** — exact port of `GetMouseModeBindings()` with the
   **`Back` modifier layer** (second-function row), double-buffered modifier
   state, and the original per-frame edge/dedup ordering.
-- **Commands** — Win+M, Ctrl+Alt+Tab, `displayswitch.exe` (/external, /internal,
-  /extend, /clone), controller power-off (best-effort).
+- **Commands** — Win+M, Ctrl+Alt+Tab, the display layout (PC screen only, external
+  only, extend, duplicate), controller power-off (best-effort). The display
+  layout is changed through the display configuration interface Windows
+  documents; the original called `displayswitch.exe`.
 - **Media/volume keys.**
 - **Profiles** — JSON config save + **live reload**; default profile emitted via
   `--write-default` / `--print-default`. Profiles are switched automatically when

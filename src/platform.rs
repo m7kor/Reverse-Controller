@@ -2927,48 +2927,6 @@ pub fn join_command_line(args: &[String]) -> String {
 /// directory and the current directory first, so a planted `powershell.exe`
 /// next to a portable copy — or in the folder a terminal was opened in — would
 /// run with our (possibly elevated) rights.
-/// Quote one argument for a command line, the way the C runtime expects.
-///
-/// An argument with a space or a quote in it is wrapped in quotes, and the
-/// quotes and backslashes inside it are escaped. This is the same rule the
-/// program itself is launched with, so the two agree on where an argument
-/// starts and ends.
-pub fn quote_argument(arg: &str) -> String {
-    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
-        return arg.to_string();
-    }
-    let mut out = String::with_capacity(arg.len() + 2);
-    out.push('"');
-    let mut backslashes = 0usize;
-    for c in arg.chars() {
-        match c {
-            '\\' => {
-                // Counted here and written out later, so the run can be
-                // doubled when it turns out to be followed by a quote.
-                backslashes += 1;
-                continue;
-            }
-            '"' => {
-                // A quote inside a quoted argument needs the run of
-                // backslashes before it doubled, and one more to escape the
-                // quote itself.
-                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
-                out.push('"');
-                backslashes = 0;
-                continue;
-            }
-            _ => {}
-        }
-        out.extend(std::iter::repeat_n('\\', backslashes));
-        backslashes = 0;
-        out.push(c);
-    }
-    // A run of backslashes at the end has to be doubled as well.
-    out.extend(std::iter::repeat_n('\\', backslashes * 2));
-    out.push('"');
-    out
-}
-
 /// Start a program.
 ///
 /// The standard library does the work here: it starts the program directly,
@@ -3058,31 +3016,13 @@ fn system_root() -> std::path::PathBuf {
 /// Remove the elevated logon task, if one exists. Best effort: deleting it
 /// needs administrator rights, and a missing task is not an error.
 pub fn remove_scheduled_task() -> Result<(), String> {
-    if !scheduled_task_exists() {
-        return Ok(());
-    }
-    let out = quiet_command(system32_tool("schtasks.exe"))
-        .args(["/delete", "/tn", AUTOSTART_TASK, "/f"])
-        .output()
-        .map_err(|e| format!("failed to run schtasks: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    crate::taskscheduler::remove()
 }
 
 /// Is there a logon task with this name?
 fn scheduled_task_exists() -> bool {
-    quiet_command(system32_tool("schtasks.exe"))
-        .args(["/query", "/tn", AUTOSTART_TASK])
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
+    crate::taskscheduler::exists()
 }
-
-/// The name of the Scheduled Task that starts the app at sign-in.
-const AUTOSTART_TASK: &str = "ControllerCompanionRust";
 
 /// Reconcile the logon entries with the autostart setting.
 ///
@@ -3173,31 +3113,11 @@ fn logon_plan(enable: bool, elevated: bool, protected: bool, task_exists: bool) 
 
 /// Register an elevated Scheduled Task at logon (matching original Controller Companion TaskRunLevel.Highest)
 pub fn install_scheduled_task(exe_path: &str) -> Result<(), String> {
-    // The task runs this program with --autostart. What goes in `/tr` is a
-    // command line of its own, so the path is quoted the way the C runtime
-    // expects: a path with a space in it stays one path, and a path ending
-    // in a backslash does not swallow the closing quote.
-    let command = format!("{} {}", quote_argument(exe_path), quote_argument("--autostart"));
-    let out = quiet_command(system32_tool("schtasks.exe"))
-        .args([
-            "/create",
-            "/tn",
-            AUTOSTART_TASK,
-            "/tr",
-            &command,
-            "/sc",
-            "onlogon",
-            "/rl",
-            "highest",
-            "/f",
-        ])
-        .output()
-        .map_err(|e| format!("failed to run schtasks: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    // The task runs this program with --autostart. The path of the program
+    // and the argument are given to the task scheduler as they are, so
+    // nothing is run from a command line and a path with a space in it stays
+    // one path.
+    crate::taskscheduler::install(exe_path)
 }
 
 #[cfg(test)]
@@ -3214,24 +3134,6 @@ mod hotkey_tests {
         // On a denser display the same layout covers more pixels.
         assert_eq!(to_physical(100, 1.5), 150);
         assert_eq!(to_physical(100, 2.0), 200);
-    }
-
-    #[test]
-    fn an_argument_is_quoted_the_way_the_command_line_needs_it() {
-        // A plain argument is left alone.
-        assert_eq!(quote_argument("--settings"), "--settings");
-        // One with a space is wrapped.
-        assert_eq!(
-            quote_argument(r"C:\Program Files\Reverse Controller"),
-            r#""C:\Program Files\Reverse Controller""#
-        );
-        // A quote inside is escaped, and the backslashes before it are
-        // doubled.
-        assert_eq!(quote_argument(r#"a"b"#), r#""a\"b""#);
-        // Backslashes on their own need no quoting.
-        assert_eq!(quote_argument(r"a\\"), r"a\\");
-        // But a run of them at the end of a quoted argument is doubled.
-        assert_eq!(quote_argument(r"a b\\"), r#""a b\\\\""#);
     }
 
     #[test]

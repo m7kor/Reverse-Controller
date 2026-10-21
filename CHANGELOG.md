@@ -20,8 +20,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - A portable copy keeps working; its **Start with Windows** uses the ordinary per-user entry and never elevates.
 - `--install` and `--uninstall` request elevation themselves; `--autostart` never raises a prompt.
 
+### Windows' own interfaces, used directly
+- The **logon task** is made through the Task Scheduler's own interface instead of the `schtasks` command line program. The path of the program and its argument are handed over as they are, so no command line is built at all. Registering a task still needs administrator rights, exactly as before.
+- The **display layout** (PC screen only, external only, extend, duplicate) is changed through the display configuration interface Windows documents, instead of `displayswitch.exe`. Windows is asked whether the layout is possible before it is asked to do it, so a layout the computer cannot do is refused with a message rather than attempted, and the screens are read back afterwards to confirm the change happened. The computer's own screen is recognised by what Windows reports about it, not by its name.
+- The **Start-menu shortcut** is written through Microsoft's own bindings for the shell's interface, so the shapes of the calls come from the SDK rather than from this program.
+- No command line is built anywhere in the program now, so the code that quoted arguments for one has gone with it.
+
 ### Security
-- System tools (`schtasks`, `powershell`, `cmd`, `explorer`, `displayswitch`, `notepad`) are started by absolute path, and `xinput*.dll` is loaded from `System32` only. An elevated copy can no longer be tricked into running a same-named program planted next to a portable copy or in the folder it was launched from.
+- System tools (`powershell`, `cmd`, `explorer`, `notepad`) are started by absolute path, and `xinput*.dll` is loaded from `System32` only. An elevated copy can no longer be tricked into running a same-named program planted next to a portable copy or in the folder it was launched from.
 
 ### Fixed
 - Two bindings holding the same key (for example `LT` and a `Ctrl+…` combo) no longer release it while the other is still held; key presses are reference-counted.
