@@ -2463,6 +2463,48 @@ mod tests {
         assert_eq!(first, second, "the catalog must not be rebuilt");
     }
 
+    /// What the per-frame work in this window used to cost.
+    ///
+    /// The shortcut catalogue used to be rebuilt on every label lookup:
+    /// ninety entries, ten of which own a vector. The buttons page looks a
+    /// label up for every row, so that was the frame's whole cost.
+    ///
+    /// "Has anything changed?" used to turn both configurations into JSON
+    /// trees and compare them, twice a frame.
+    ///
+    /// Run with: cargo test --release -- --nocapture --ignored
+    #[test]
+    #[ignore]
+    fn measures_the_frame_cost() {
+        use std::time::Instant;
+        const ROWS: usize = 34;
+
+        let start = Instant::now();
+        for _ in 0..10_000 {
+            std::hint::black_box(action_catalog());
+        }
+        let cached = start.elapsed() / 10_000;
+        println!("catalogue, per lookup: {cached:?} (it used to rebuild ninety entries every time, about 4.4µs)");
+        println!(
+            "  the buttons page, {ROWS} rows: {:?} of work per frame",
+            cached * ROWS as u32
+        );
+
+        let working = crate::config::Config::default();
+        let baseline = crate::config::Config::default();
+        let start = Instant::now();
+        for _ in 0..1_000 {
+            let _ = serde_json::to_value(&working).ok() != serde_json::to_value(&baseline).ok();
+        }
+        let json = start.elapsed() / 1_000;
+        let start = Instant::now();
+        for _ in 0..1_000 {
+            let _ = working != baseline;
+        }
+        let direct = start.elapsed() / 1_000;
+        println!("has anything changed: two JSON trees {json:?}, compared directly {direct:?}");
+    }
+
     #[test]
     fn every_catalog_entry_has_both_languages_and_a_unique_action() {
         let catalog = action_catalog();
