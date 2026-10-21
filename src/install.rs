@@ -197,7 +197,8 @@ struct Bstr(*mut u16);
 
 impl Bstr {
     fn new(text: &str) -> Bstr {
-        #[link(name = "ole32")]
+        // The string functions live in oleaut32, not ole32.
+        #[link(name = "oleaut32")]
         extern "system" {
             fn SysAllocString(s: *const u16) -> *mut u16;
         }
@@ -209,7 +210,7 @@ impl Bstr {
 
 impl Drop for Bstr {
     fn drop(&mut self) {
-        #[link(name = "ole32")]
+        #[link(name = "oleaut32")]
         extern "system" {
             fn SysFreeString(s: *mut u16);
         }
@@ -302,11 +303,12 @@ fn create_shortcut(lnk: &Path, exe: &Path) -> Result<(), String> {
             return Err(format!("could not reach the shortcut writer (error {hr})"));
         }
         let ptable = *(persist as *mut *mut usize);
-        // IPersistFile: Save 6.
-        type Save = unsafe extern "system" fn(*mut std::ffi::c_void, *const u16) -> i32;
+        // IPersistFile::Save is the seventh method of the vtable. It takes
+        // the file name and whether the shell should remember the change.
+        type Save = unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, i32) -> i32;
         let save: Save = std::mem::transmute(*ptable.add(6));
         let path = Bstr::new(&lnk.to_string_lossy());
-        let hr = save(persist, path.0);
+        let hr = save(persist, path.0, 1);
         if hr < 0 {
             return Err(format!("could not save the shortcut (error {hr})"));
         }
@@ -682,11 +684,100 @@ pub fn uninstall_command(quiet: bool) {
 mod tests {
     use super::*;
 
+    /// Read the target back out of a shortcut, to check it was written.
+    fn shortcut_target(lnk: &Path) -> Option<String> {
+        #[link(name = "ole32")]
+        extern "system" {
+            fn CoInitializeEx(pvReserved: *mut std::ffi::c_void, dwCoInit: u32) -> i32;
+            fn CoUninitialize();
+            fn CoCreateInstance(
+                rclsid: *const Guid,
+                pUnkOuter: *mut std::ffi::c_void,
+                dwClsContext: u32,
+                riid: *const Guid,
+                ppv: *mut *mut std::ffi::c_void,
+            ) -> i32;
+        }
+        const CLSCTX_INPROC_SERVER: u32 = 1;
+        const COINIT_APARTMENTTHREADED: u32 = 0x2;
+        unsafe {
+            let com = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+            if com < 0 {
+                return None;
+            }
+            let mut link: *mut std::ffi::c_void = std::ptr::null_mut();
+            let hr = CoCreateInstance(
+                &CLSID_SHELL_LINK,
+                std::ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_SHELL_LINK_W,
+                &mut link,
+            );
+            if hr < 0 || link.is_null() {
+                CoUninitialize();
+                return None;
+            }
+            // The shell link is also a file: ask for the file interface and
+            // read the shortcut in.
+            let mut persist: *mut std::ffi::c_void = std::ptr::null_mut();
+            {
+                type QueryInterface = unsafe extern "system" fn(
+                    *mut std::ffi::c_void,
+                    *const Guid,
+                    *mut *mut std::ffi::c_void,
+                ) -> i32;
+                let vtable = *(link as *mut *mut usize);
+                let query: QueryInterface = std::mem::transmute(*vtable.add(0));
+                let hr = query(link, &IID_PERSIST_FILE, &mut persist);
+                if hr < 0 || persist.is_null() {
+                    CoUninitialize();
+                    return None;
+                }
+            }
+            {
+                // IPersistFile::Load is the sixth method of the vtable. It
+                // takes the file name and how to open it.
+                type Load =
+                    unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, u32) -> i32;
+                let vtable = *(persist as *mut *mut usize);
+                let load: Load = std::mem::transmute(*vtable.add(5));
+                let path = Bstr::new(&lnk.to_string_lossy());
+                let hr = load(persist, path.0, 0);
+                if hr < 0 {
+                    CoUninitialize();
+                    return None;
+                }
+            }
+            let vtable = *(link as *mut *mut usize);
+            // IShellLinkW::GetPath is the fourth method of the vtable. The
+            // third argument is where it would put the file's details; it is
+            // optional, and passing a short buffer for it would be a
+            // mistake.
+            type GetPath = unsafe extern "system" fn(
+                *mut std::ffi::c_void,
+                *mut u16,
+                i32,
+                *mut std::ffi::c_void,
+                u32,
+            ) -> i32;
+            let get_path: GetPath = std::mem::transmute(*vtable.add(3));
+            let mut buffer = vec![0u16; 260];
+            let hr = get_path(link, buffer.as_mut_ptr(), 260, std::ptr::null_mut(), 0);
+            CoUninitialize();
+            if hr < 0 {
+                return None;
+            }
+            let text = String::from_utf16_lossy(&buffer);
+            let end = text.find('\0').unwrap_or(text.len());
+            Some(text[..end].to_string())
+        }
+    }
+
     #[test]
     fn a_shortcut_is_created_without_a_command_line() {
         // The shortcut is written through the shell's own interface, so this
         // exercises the whole thing: the link is created, given its target,
-        // and saved as a file.
+        // and saved as a file — and the target is read back out again.
         let dir = std::env::temp_dir().join(format!("cc-shortcut-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create the test folder");
@@ -696,6 +787,12 @@ mod tests {
         create_shortcut(&lnk, &target).expect("the shortcut is created");
         let written = std::fs::metadata(&lnk).expect("the shortcut file exists");
         assert!(written.len() > 0, "the shortcut is not empty");
+        let read_back = shortcut_target(&lnk).expect("the shortcut can be read back");
+        assert_eq!(
+            read_back.to_lowercase(),
+            target.to_string_lossy().to_lowercase(),
+            "the shortcut points at the program"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

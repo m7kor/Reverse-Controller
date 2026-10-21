@@ -2617,21 +2617,19 @@ fn on_pressed(
             }
         }
         Action::DisplaySwitch(mode) => {
-            // Changing the display setup talks to the display configuration
-            // service and can take a moment; keep it off the engine lock
-            // that also serves window dragging and key release.
-            let layout = match mode {
-                crate::actions::DisplayMode::External => crate::displayconfig::Layout::ExternalOnly,
-                crate::actions::DisplayMode::Internal => crate::displayconfig::Layout::InternalOnly,
-                crate::actions::DisplayMode::Extend => crate::displayconfig::Layout::Extend,
-                crate::actions::DisplayMode::Clone => crate::displayconfig::Layout::Duplicate,
-            };
+            // Starting the program that changes the display setup can take
+            // tens of milliseconds; keep it off the engine lock that also
+            // serves window dragging and key release.
+            //
+            // The switch it is given is one of four fixed words, so nothing
+            // the user controls reaches the command line.
+            let arg = mode.arg().to_string();
             let _ = std::thread::Builder::new()
                 .name("cc-display-switch".into())
                 .spawn(move || {
-                    if let Err(error) = crate::displayconfig::apply(layout) {
-                        crate::platform::log_debug(&format!("[display] {error}"));
-                    }
+                    let _ = std::process::Command::new(crate::platform::system32_tool("displayswitch.exe"))
+                        .arg(arg)
+                        .spawn();
                 });
         }
         Action::TurnOffController => xinput.power_off_controller(idx),

@@ -41,7 +41,6 @@ mod bindings;
 mod config;
 #[cfg(feature = "gui")]
 mod calibration;
-mod displayconfig;
 mod doctor;
 mod engine;
 mod gamepads;
@@ -57,7 +56,6 @@ mod profiles;
 mod runtime_status;
 mod storage;
 pub mod sound;
-mod taskscheduler;
 mod tray;
 mod vknav;
 #[cfg(feature = "gui")]

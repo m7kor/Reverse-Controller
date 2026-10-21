@@ -2971,118 +2971,17 @@ pub fn quote_argument(arg: &str) -> String {
 
 /// Start a program.
 ///
-/// The program is started directly by Windows, with the command line built
-/// here: there is no shell in between, nothing is looked up on the path, and
-/// the arguments are quoted the same way every time.
+/// The standard library does the work here: it starts the program directly,
+/// with no shell in between, and it quotes the arguments the way the C
+/// runtime expects, so a path with a space or a quote in it cannot be read
+/// as something else.
 pub fn spawn_program(program: &std::path::Path, args: &[String]) -> Result<(), String> {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn CreateProcessW(
-            application: *const u16,
-            command_line: *mut u16,
-            process_attributes: *mut c_void,
-            thread_attributes: *mut c_void,
-            inherit_handles: i32,
-            creation_flags: u32,
-            environment: *mut c_void,
-            current_directory: *const u16,
-            startup_info: *mut c_void,
-            process_information: *mut c_void,
-        ) -> i32;
-        fn CloseHandle(handle: *mut c_void) -> i32;
-        fn GetLastError() -> u32;
-    }
-    /// STARTUPINFOW
-    #[repr(C)]
-    struct StartupInfo {
-        cb: u32,
-        lpReserved: *mut u16,
-        lpDesktop: *mut u16,
-        lpTitle: *mut u16,
-        dwX: u32,
-        dwY: u32,
-        dwXSize: u32,
-        dwYSize: u32,
-        dwXCountChars: u32,
-        dwYCountChars: u32,
-        dwFillAttribute: u32,
-        dwFlags: u32,
-        wShowWindow: u16,
-        cbReserved2: u16,
-        lpReserved2: *mut u8,
-        hStdInput: *mut c_void,
-        hStdOutput: *mut c_void,
-        hStdError: *mut c_void,
-    }
-    /// PROCESS_INFORMATION
-    #[repr(C)]
-    struct ProcessInformation {
-        process: *mut c_void,
-        thread: *mut c_void,
-        process_id: u32,
-        thread_id: u32,
-    }
-
-    let mut command_line = quote_argument(&program.to_string_lossy());
-    for arg in args {
-        command_line.push(' ');
-        command_line.push_str(&quote_argument(arg));
-    }
-    let mut command_line: Vec<u16> = command_line.encode_utf16().collect();
-    command_line.push(0);
-
-    let mut startup = StartupInfo {
-        cb: std::mem::size_of::<StartupInfo>() as u32,
-        lpReserved: std::ptr::null_mut(),
-        lpDesktop: std::ptr::null_mut(),
-        lpTitle: std::ptr::null_mut(),
-        dwX: 0,
-        dwY: 0,
-        dwXSize: 0,
-        dwYSize: 0,
-        dwXCountChars: 0,
-        dwYCountChars: 0,
-        dwFillAttribute: 0,
-        dwFlags: 0,
-        wShowWindow: 0,
-        cbReserved2: 0,
-        lpReserved2: std::ptr::null_mut(),
-        hStdInput: std::ptr::null_mut(),
-        hStdOutput: std::ptr::null_mut(),
-        hStdError: std::ptr::null_mut(),
-    };
-    let mut info = ProcessInformation {
-        process: std::ptr::null_mut(),
-        thread: std::ptr::null_mut(),
-        process_id: 0,
-        thread_id: 0,
-    };
-    let ok = unsafe {
-        CreateProcessW(
-            std::ptr::null(),
-            command_line.as_mut_ptr(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            0,
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            &mut startup as *mut StartupInfo as *mut c_void,
-            &mut info as *mut ProcessInformation as *mut c_void,
-        )
-    };
-    if ok == 0 {
-        return Err(format!(
-            "could not start the program again (error {})",
-            unsafe { GetLastError() }
-        ));
-    }
-    // The new process is on its own; its handles are not needed here.
-    unsafe {
-        CloseHandle(info.thread);
-        CloseHandle(info.process);
-    }
-    Ok(())
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("could not start {}: {e}", program.display()))
 }
 
 /// Start another copy of this program.
@@ -3125,6 +3024,15 @@ pub fn shell_open_file(path: &std::path::Path) -> bool {
     shell_open(&path.to_string_lossy())
 }
 
+/// Absolute path to a tool in the Windows directory.
+///
+/// The path is absolute on purpose: a program started by name is looked up
+/// along the search path, so a copy of it placed in the folder the program
+/// was started from would be run instead.
+pub fn system32_tool(name: &str) -> std::path::PathBuf {
+    system_root().join("System32").join(name)
+}
+
 fn system_root() -> std::path::PathBuf {
     std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
@@ -3137,11 +3045,24 @@ pub fn remove_scheduled_task() -> Result<(), String> {
     if !scheduled_task_exists() {
         return Ok(());
     }
-    crate::taskscheduler::delete_task(AUTOSTART_TASK)
+    let out = std::process::Command::new(system32_tool("schtasks.exe"))
+        .args(["/delete", "/tn", AUTOSTART_TASK, "/f"])
+        .output()
+        .map_err(|e| format!("failed to run schtasks: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
 }
 
+/// Is there a logon task with this name?
 fn scheduled_task_exists() -> bool {
-    crate::taskscheduler::task_exists(AUTOSTART_TASK)
+    std::process::Command::new(system32_tool("schtasks.exe"))
+        .args(["/query", "/tn", AUTOSTART_TASK])
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false)
 }
 
 /// The name of the Scheduled Task that starts the app at sign-in.
@@ -3236,14 +3157,31 @@ fn logon_plan(enable: bool, elevated: bool, protected: bool, task_exists: bool) 
 
 /// Register an elevated Scheduled Task at logon (matching original Controller Companion TaskRunLevel.Highest)
 pub fn install_scheduled_task(exe_path: &str) -> Result<(), String> {
-    let exe = std::path::Path::new(exe_path);
-    let working_dir = exe.parent().unwrap_or(std::path::Path::new("."));
-    crate::taskscheduler::register_logon_task(
-        AUTOSTART_TASK,
-        exe_path,
-        "--autostart",
-        &working_dir.to_string_lossy(),
-    )
+    // The task runs this program with --autostart. What goes in `/tr` is a
+    // command line of its own, so the path is quoted the way the C runtime
+    // expects: a path with a space in it stays one path, and a path ending
+    // in a backslash does not swallow the closing quote.
+    let command = format!("{} {}", quote_argument(exe_path), quote_argument("--autostart"));
+    let out = std::process::Command::new(system32_tool("schtasks.exe"))
+        .args([
+            "/create",
+            "/tn",
+            AUTOSTART_TASK,
+            "/tr",
+            &command,
+            "/sc",
+            "onlogon",
+            "/rl",
+            "highest",
+            "/f",
+        ])
+        .output()
+        .map_err(|e| format!("failed to run schtasks: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
 }
 
 #[cfg(test)]
