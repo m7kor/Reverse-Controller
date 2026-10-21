@@ -8,7 +8,6 @@ use crate::keys::{Key, KeyPresser};
 use crate::mouse;
 use crate::vknav::VkNav;
 use crate::win32::{self as w32, RepeatTiming};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -2618,15 +2617,21 @@ fn on_pressed(
             }
         }
         Action::DisplaySwitch(mode) => {
-            // Process creation can take tens of milliseconds; keep it off the
-            // engine lock that also serves window dragging and key release.
-            let arg = mode.arg().to_string();
+            // Changing the display setup talks to the display configuration
+            // service and can take a moment; keep it off the engine lock
+            // that also serves window dragging and key release.
+            let layout = match mode {
+                crate::actions::DisplayMode::External => crate::displayconfig::Layout::ExternalOnly,
+                crate::actions::DisplayMode::Internal => crate::displayconfig::Layout::InternalOnly,
+                crate::actions::DisplayMode::Extend => crate::displayconfig::Layout::Extend,
+                crate::actions::DisplayMode::Clone => crate::displayconfig::Layout::Duplicate,
+            };
             let _ = std::thread::Builder::new()
                 .name("cc-display-switch".into())
                 .spawn(move || {
-                    let _ = Command::new(crate::platform::system32_tool("displayswitch.exe"))
-                        .arg(arg)
-                        .spawn();
+                    if let Err(error) = crate::displayconfig::apply(layout) {
+                        crate::platform::log_debug(&format!("[display] {error}"));
+                    }
                 });
         }
         Action::TurnOffController => xinput.power_off_controller(idx),

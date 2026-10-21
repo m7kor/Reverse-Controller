@@ -54,7 +54,8 @@ pub enum Action {
     },
     /// One-shot key combo (e.g. Win+M, Ctrl+Alt+Tab). Fired on press edge.
     Combo(Vec<Key>),
-    /// Change display configuration via `displayswitch.exe`.
+    /// Change the display configuration: one display, several, or the same
+    /// picture on all of them.
     DisplaySwitch(DisplayMode),
     /// Best-effort controller power-off (hard rumble fallback).
     TurnOffController,

@@ -246,14 +246,12 @@ pub fn save(config_path: &Path, text: &str) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Build, save and open the report in Notepad (tray and Settings use this).
+/// Build, save and open the report (tray and Settings use this).
 pub fn open_report(config_path: &Path) {
     let report = run(config_path);
     match save(config_path, &report.text) {
         Ok(path) => {
-            let _ = std::process::Command::new(crate::platform::system32_tool("notepad.exe"))
-                .arg(path)
-                .spawn();
+            crate::platform::shell_open_file(&path);
         }
         Err(error) => crate::platform::log_debug(&format!("[doctor] could not save report: {error}")),
     }

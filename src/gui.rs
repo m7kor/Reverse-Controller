@@ -754,7 +754,7 @@ fn tutorial_progress(pad: &crate::win32::XINPUT_GAMEPAD, done: &mut [bool; TUTOR
 }
 
 impl SettingsApp {
-    fn new(engine: Arc<Mutex<Engine>>, config_path: PathBuf) -> Self {
+    fn new(engine: Arc<Mutex<Engine>>, config_path: PathBuf, page: Option<&str>) -> Self {
         let working = engine.lock().map(|e| e.config().clone()).unwrap_or_default();
         let dir = crate::config::profiles_dir();
         let list = crate::profiles::list(&dir);
@@ -765,9 +765,8 @@ impl SettingsApp {
         };
         let lang = resolve_lang(&working.gui_language);
         let learned_words = crate::predict::learned_count(&crate::predict::memory_path_for(&config_path));
-        // `CC_SETTINGS_PAGE=keyboard` opens a page directly (screenshots, docs).
-        let page = std::env::var("CC_SETTINGS_PAGE")
-            .ok()
+        // `--page keyboard` opens a page directly (screenshots, docs).
+        let page = page
             .and_then(|want| {
                 SettingsPage::ALL
                     .into_iter()
@@ -2058,9 +2057,7 @@ impl SettingsApp {
                     }
                 }
                 if ui.button(t("📂 Open profiles folder", "📂 فتح مجلد البروفايلات", lang)).clicked() {
-                    let _ = std::process::Command::new(crate::platform::windows_tool("explorer.exe"))
-                        .arg(&self.profiles_dir)
-                        .spawn();
+                    crate::platform::shell_open_folder(&self.profiles_dir);
                 }
                 if ui.button(t("↻ Refresh", "↻ تحديث", lang)).clicked() {
                     self.refresh_profiles();
@@ -2174,17 +2171,13 @@ impl SettingsApp {
                 let dir = crate::install::install_dir().map(|d| d.display().to_string()).unwrap_or_default();
                 row(ui, lang, &t("Installed for all users", "مثبّت لكل المستخدمين", lang), &dir, |ui| {
                     if ui.button(t("Uninstall…", "إزالة…", lang)).clicked() {
-                        if let Ok(exe) = std::env::current_exe() {
-                            let _ = std::process::Command::new(exe).arg("--uninstall").spawn();
-                        }
+                        let _ = crate::platform::spawn_self(&["--uninstall".to_string()]);
                     }
                 });
             } else {
                 row(ui, lang, &t("Running without installing", "يعمل بدون تثبيت", lang), &t("Install to get a Start-menu entry and uninstall from Windows Settings", "ثبّته ليظهر في قائمة ابدأ ويمكن إزالته من إعدادات ويندوز", lang), |ui| {
                     if ui.add(accent_button(t("Install", "تثبيت", lang))).clicked() {
-                        if let Ok(exe) = std::env::current_exe() {
-                            let _ = std::process::Command::new(exe).arg("--install").spawn();
-                        }
+                        let _ = crate::platform::spawn_self(&["--install".to_string()]);
                     }
                 });
             }
@@ -2201,9 +2194,7 @@ impl SettingsApp {
                 }
                 if ui.button(t("📂 Open settings folder", "📂 فتح مجلد الإعدادات", lang)).clicked() {
                     if let Some(dir) = self.config_path.parent() {
-                        let _ = std::process::Command::new(crate::platform::windows_tool("explorer.exe"))
-                            .arg(dir)
-                            .spawn();
+                        crate::platform::shell_open_folder(dir);
                     }
                 }
                 if ui.button(t("↻ Reload saved settings", "↻ إعادة تحميل الإعدادات", lang)).clicked() {
@@ -2242,9 +2233,7 @@ impl SettingsApp {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 if ui.button(t("🌐 Project page", "🌐 صفحة المشروع", lang)).clicked() {
-                    let _ = std::process::Command::new(crate::platform::windows_tool("explorer.exe"))
-                        .arg("https://github.com/m7kor/Reverse-Controller")
-                        .spawn();
+                    crate::platform::shell_open(crate::install::PROJECT_URL);
                 }
                 ui.label(egui::RichText::new(t("MIT License", "رخصة MIT", lang)).color(C_DIM));
             });
@@ -2397,7 +2386,11 @@ impl eframe::App for SettingsApp {
 const SETTINGS_TITLE: &str = "Reverse Controller — Settings";
 
 /// Run the settings GUI window directly (used when invoked with --settings in a dedicated process).
-pub fn run_settings_standalone(engine: Arc<Mutex<Engine>>, config_path: PathBuf) {
+pub fn run_settings_standalone(
+    engine: Arc<Mutex<Engine>>,
+    config_path: PathBuf,
+    page: Option<&str>,
+) {
     crate::platform::attach_to_interactive_desktop();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -2409,6 +2402,7 @@ pub fn run_settings_standalone(engine: Arc<Mutex<Engine>>, config_path: PathBuf)
     };
     let eng = engine.clone();
     let path = config_path.clone();
+    let page = page.map(|p| p.to_string());
     let result = eframe::run_native(
         SETTINGS_TITLE,
         options,
@@ -2416,7 +2410,7 @@ pub fn run_settings_standalone(engine: Arc<Mutex<Engine>>, config_path: PathBuf)
             crate::vkeyboard::install_fonts(&cc.egui_ctx);
             apply_theme(&cc.egui_ctx);
             crate::platform::trim_working_set();
-            Box::new(SettingsApp::new(eng.clone(), path.clone()))
+            Box::new(SettingsApp::new(eng.clone(), path.clone(), page.as_deref()))
         }),
     );
     if let Err(e) = result {
@@ -2440,13 +2434,18 @@ pub fn open_settings_on(config_path: &std::path::Path, page: Option<&str>) {
     if crate::platform::focus_window_titled(SETTINGS_TITLE) {
         return;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        let mut command = std::process::Command::new(exe);
-        command.arg("--settings").arg("--no-elevate").arg("--config").arg(config_path);
-        if let Some(page) = page {
-            command.env("CC_SETTINGS_PAGE", page);
-        }
-        let _ = command.spawn();
+    let mut args = vec![
+        "--settings".to_string(),
+        "--no-elevate".to_string(),
+        "--config".to_string(),
+        config_path.to_string_lossy().to_string(),
+    ];
+    if let Some(page) = page {
+        args.push("--page".to_string());
+        args.push(page.to_string());
+    }
+    if let Err(error) = crate::platform::spawn_self(&args) {
+        crate::platform::log_debug(&format!("[gui] could not start the settings window: {error}"));
     }
 }
 

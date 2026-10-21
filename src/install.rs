@@ -9,16 +9,13 @@
 //! `%APPDATA%\ControllerCompanionRust` are kept. Choosing not to install is
 //! remembered, so a portable copy is never nagged.
 
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const APP_NAME: &str = "Reverse Controller";
 const EXE_NAME: &str = "ReverseController.exe";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ReverseController";
-const PROJECT_URL: &str = "https://github.com/m7kor/Reverse-Controller";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
+pub const PROJECT_URL: &str = "https://github.com/m7kor/Reverse-Controller";
 type HKEY = *mut std::ffi::c_void;
 const HKEY_CURRENT_USER: HKEY = 0x8000_0001u32 as usize as HKEY;
 const HKEY_LOCAL_MACHINE: HKEY = 0x8000_0002u32 as usize as HKEY;
@@ -163,22 +160,158 @@ fn installed_version() -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..n]))
 }
 
-/// Quote a value for a single-quoted PowerShell string.
-fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+/// The GUIDs the shell-link interfaces are addressed by.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
 }
 
-/// The PowerShell command that writes the Start-menu shortcut.
-fn shortcut_command(lnk: &Path, exe: &Path) -> String {
-    let dir = exe.parent().unwrap_or(Path::new("."));
-    format!(
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut({lnk});$s.TargetPath={exe};$s.WorkingDirectory={dir};$s.IconLocation={icon};$s.Description={desc};$s.Save()",
-        lnk = ps_quote(&lnk.display().to_string()),
-        exe = ps_quote(&exe.display().to_string()),
-        dir = ps_quote(&dir.display().to_string()),
-        icon = ps_quote(&format!("{},0", exe.display())),
-        desc = ps_quote("Use your game controller as a mouse and keyboard"),
-    )
+/// `CLSID_ShellLink`
+const CLSID_SHELL_LINK: Guid = Guid {
+    data1: 0x0002_1401,
+    data2: 0x0000,
+    data3: 0x0000,
+    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+};
+/// `IID_IShellLinkW`
+const IID_SHELL_LINK_W: Guid = Guid {
+    data1: 0x0002_14F9,
+    data2: 0x0000,
+    data3: 0x0000,
+    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+};
+/// `IID_IPersistFile`
+const IID_PERSIST_FILE: Guid = Guid {
+    data1: 0x0000_010B,
+    data2: 0x0000,
+    data3: 0x0000,
+    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+};
+
+/// A BSTR that frees itself.
+struct Bstr(*mut u16);
+
+impl Bstr {
+    fn new(text: &str) -> Bstr {
+        #[link(name = "ole32")]
+        extern "system" {
+            fn SysAllocString(s: *const u16) -> *mut u16;
+        }
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        wide.push(0);
+        Bstr(unsafe { SysAllocString(wide.as_ptr()) })
+    }
+}
+
+impl Drop for Bstr {
+    fn drop(&mut self) {
+        #[link(name = "ole32")]
+        extern "system" {
+            fn SysFreeString(s: *mut u16);
+        }
+        unsafe { SysFreeString(self.0) }
+    }
+}
+
+/// Create a Start-menu shortcut, the way the shell does it.
+///
+/// This is what the shell's own "create shortcut" does: an `IShellLink` is
+/// given a target, a working directory, an icon and a description, and then
+/// saved through `IPersistFile`. Nothing is run from a command line, so a
+/// path with a space or a quote in it cannot be read as something else.
+fn create_shortcut(lnk: &Path, exe: &Path) -> Result<(), String> {
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(pvReserved: *mut std::ffi::c_void, dwCoInit: u32) -> i32;
+        fn CoUninitialize();
+        fn CoCreateInstance(
+            rclsid: *const Guid,
+            pUnkOuter: *mut std::ffi::c_void,
+            dwClsContext: u32,
+            riid: *const Guid,
+            ppv: *mut *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    /// CLSCTX_INPROC_SERVER
+    const CLSCTX_INPROC_SERVER: u32 = 1;
+    /// COINIT_APARTMENTTHREADED
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+
+    unsafe {
+        // The apartment is opened for the life of this call and closed again
+        // on the way out, however it turns out.
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+        let com = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+        if com < 0 {
+            return Err(format!("could not open a COM apartment (error {com})"));
+        }
+        let _com = ComGuard(true);
+
+        let mut link: *mut std::ffi::c_void = std::ptr::null_mut();
+        let hr = CoCreateInstance(
+            &CLSID_SHELL_LINK,
+            std::ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_SHELL_LINK_W,
+            &mut link,
+        );
+        if hr < 0 || link.is_null() {
+            return Err(format!("could not create the shortcut (error {hr})"));
+        }
+
+        let vtable = *(link as *mut *mut usize);
+        // IShellLinkW: SetDescription 7, SetWorkingDirectory 9,
+        // SetIconLocation 17, SetPath 20.
+        type SetString = unsafe extern "system" fn(*mut std::ffi::c_void, *const u16) -> i32;
+        let set_description: SetString = std::mem::transmute(*vtable.add(7));
+        let set_working_dir: SetString = std::mem::transmute(*vtable.add(9));
+        let set_icon: SetString = std::mem::transmute(*vtable.add(17));
+        let set_path: SetString = std::mem::transmute(*vtable.add(20));
+
+        let dir = exe.parent().unwrap_or(Path::new("."));
+        let description = Bstr::new("Use your game controller as a mouse and keyboard");
+        let working = Bstr::new(&dir.to_string_lossy());
+        let icon = Bstr::new(&format!("{},0", exe.display()));
+        let target = Bstr::new(&exe.to_string_lossy());
+        set_description(link, description.0);
+        set_working_dir(link, working.0);
+        set_icon(link, icon.0);
+        set_path(link, target.0);
+
+        // QueryInterface for IPersistFile: the vtable of the shell link does
+        // not carry it.
+        let mut persist: *mut std::ffi::c_void = std::ptr::null_mut();
+        let hr = {
+            type QueryInterface =
+                unsafe extern "system" fn(*mut std::ffi::c_void, *const Guid, *mut *mut std::ffi::c_void) -> i32;
+            let query: QueryInterface = std::mem::transmute(*vtable.add(0));
+            query(link, &IID_PERSIST_FILE, &mut persist)
+        };
+        if hr < 0 || persist.is_null() {
+            return Err(format!("could not reach the shortcut writer (error {hr})"));
+        }
+        let ptable = *(persist as *mut *mut usize);
+        // IPersistFile: Save 6.
+        type Save = unsafe extern "system" fn(*mut std::ffi::c_void, *const u16) -> i32;
+        let save: Save = std::mem::transmute(*ptable.add(6));
+        let path = Bstr::new(&lnk.to_string_lossy());
+        let hr = save(persist, path.0);
+        if hr < 0 {
+            return Err(format!("could not save the shortcut (error {hr})"));
+        }
+        Ok(())
+    }
 }
 
 fn set_string(key: HKEY, name: &str, value: &str) {
@@ -273,12 +406,9 @@ pub fn install() -> Result<PathBuf, String> {
         }
     }
     if let Some(lnk) = start_menu_shortcut() {
-        let _ = std::process::Command::new(crate::platform::system32_tool(
-            r"WindowsPowerShell\v1.0\powershell.exe",
-        ))
-        .args(["-NoProfile", "-NonInteractive", "-Command", &shortcut_command(&lnk, &target)])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
+        if let Err(error) = create_shortcut(&lnk, &target) {
+            crate::platform::log_debug(&format!("[install] could not create the shortcut: {error}"));
+        }
     }
     if let Err(error) = register_uninstall_entry(&target) {
         crate::platform::log_debug(&format!("[install] could not register in Installed apps: {error}"));
@@ -299,32 +429,78 @@ pub fn install() -> Result<PathBuf, String> {
     Ok(target)
 }
 
-/// The `cmd.exe` command line that removes `dir` after a short delay.
-fn remove_dir_command_line(dir: &Path, pings: u32) -> String {
-    format!("ping 127.0.0.1 -n {pings} >nul & rd /s /q \"{}\"", dir.display())
+/// Remove a directory tree, working around the program that runs out of it.
+///
+/// A running executable cannot be deleted, and the folder it lives in
+/// cannot be removed either. Everything else is removed now, and what
+/// Windows still holds is scheduled for the next restart — which is how
+/// Windows itself deals with a file that is in use.
+fn remove_dir_tree(dir: &Path) {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => return,
+        Err(error) => {
+            crate::platform::log_debug(&format!(
+                "[install] could not remove {} right away: {error}",
+                dir.display()
+            ));
+        }
+    }
+    // Remove everything in the folder that is not the program itself.
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if is_running_program(&path) {
+                continue;
+            }
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    schedule_removal_on_restart(dir);
 }
 
-/// Remove a directory tree once this process has exited.
+/// Is this the program that is running right now?
+fn is_running_program(path: &Path) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    // Both sides are resolved: Windows reports the running path one way and
+    // `canonicalize` another, and they are not the same string.
+    match (exe.canonicalize(), path.canonicalize()) {
+        (Ok(exe), Ok(path)) => exe == path,
+        _ => false,
+    }
+}
+
+/// Ask Windows to delete a path at the next restart.
 ///
-/// A running executable cannot delete the folder it lives in, so the removal
-/// is handed to `cmd.exe` after a short delay.
-///
-/// The command line is passed with `raw_arg` on purpose. Rust's normal
-/// argument escaping turns the quotes around the path into `\"`, which
-/// cmd.exe does not understand: it hands `rd` a mangled path, the command
-/// fails with "The filename, directory name, or volume label syntax is
-/// incorrect", and the folder silently survives an uninstall. `raw_arg`
-/// passes the line through verbatim so cmd.exe sees its own quoting.
-fn remove_dir_after_exit(dir: &Path, pings: u32) {
-    let result = std::process::Command::new(crate::platform::system32_tool("cmd.exe"))
-        .raw_arg("/c")
-        .raw_arg(remove_dir_command_line(dir, pings))
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
-    if let Err(error) = result {
+/// This is the system's own way of removing something that is in use: the
+/// request is recorded and carried out before the user logs on.
+fn schedule_removal_on_restart(path: &Path) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 0x0000_0004;
+    let wide = path
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect::<Vec<u16>>();
+    let ok = unsafe { MoveFileExW(wide.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
+    if ok != 0 {
         crate::platform::log_debug(&format!(
-            "[install] could not schedule the removal of {}: {error}",
-            dir.display()
+            "[install] {} will be removed at the next restart",
+            path.display()
+        ));
+    } else {
+        crate::platform::log_debug(&format!(
+            "[install] could not schedule the removal of {}",
+            path.display()
         ));
     }
 }
@@ -349,16 +525,19 @@ fn cleanup_legacy_install(me: &Path, target: &Path) {
         return;
     }
     if me.starts_with(&old) {
-        // A running executable cannot delete its own folder; let cmd do it
-        // once this process is gone.
-        remove_dir_after_exit(&old, 3);
+        // The program is running out of that folder, so it cannot be
+        // deleted until the next restart.
+        remove_dir_tree(&old);
     } else if let Err(error) = std::fs::remove_dir_all(&old) {
         crate::platform::log_debug(&format!("[install] could not remove {}: {error}", old.display()));
     }
 }
 
+/// Start the installed copy of the program.
 fn launch(exe: &Path) {
-    let _ = std::process::Command::new(exe).spawn();
+    if let Err(error) = crate::platform::spawn_program(exe, &[]) {
+        crate::platform::log_debug(&format!("[install] could not start {}: {error}", exe.display()));
+    }
 }
 
 /// At start-up: offer to install (or update) when running a downloaded copy.
@@ -492,7 +671,7 @@ pub fn uninstall_command(quiet: bool) {
         if !dir.exists() {
             continue;
         }
-        remove_dir_after_exit(&dir, 3);
+        remove_dir_tree(&dir);
     }
     if !quiet {
         message("Reverse Controller was removed.", "تمت إزالة Reverse Controller.", MB_OK | MB_ICONINFORMATION);
@@ -504,12 +683,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn powershell_values_survive_quotes_in_paths() {
-        assert_eq!(ps_quote(r"C:\Users\O'Neil\x.lnk"), r"'C:\Users\O''Neil\x.lnk'");
-        let cmd = shortcut_command(Path::new(r"C:\S\Reverse Controller.lnk"), Path::new(r"C:\P\Reverse Controller\ReverseController.exe"));
-        assert!(cmd.contains(r"$s.TargetPath='C:\P\Reverse Controller\ReverseController.exe'"), "{cmd}");
-        assert!(cmd.contains(r"$s.WorkingDirectory='C:\P\Reverse Controller'"), "{cmd}");
-        assert!(cmd.ends_with("$s.Save()"));
+    fn a_shortcut_is_created_without_a_command_line() {
+        // The shortcut is written through the shell's own interface, so this
+        // exercises the whole thing: the link is created, given its target,
+        // and saved as a file.
+        let dir = std::env::temp_dir().join(format!("cc-shortcut-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create the test folder");
+        let lnk = dir.join("Test.lnk");
+        let target = dir.join("target.exe");
+        std::fs::write(&target, b"x").expect("write the target");
+        create_shortcut(&lnk, &target).expect("the shortcut is created");
+        let written = std::fs::metadata(&lnk).expect("the shortcut file exists");
+        assert!(written.len() > 0, "the shortcut is not empty");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -532,34 +719,26 @@ mod tests {
     }
 
     #[test]
-    fn remove_dir_command_line_quotes_the_path_for_cmd() {
-        let line = remove_dir_command_line(Path::new(r"C:\Program Files\Reverse Controller"), 3);
-        assert_eq!(
-            line,
-            r#"ping 127.0.0.1 -n 3 >nul & rd /s /q "C:\Program Files\Reverse Controller""#
-        );
-        // cmd.exe has no backslash escape: a \" would end the quoted path early.
-        assert!(!line.contains("\\\""));
-    }
-
-    #[test]
-    fn scheduled_removal_actually_deletes_a_tree_with_spaces() {
-        // The whole point of using raw_arg is that cmd.exe ends up with a
-        // path it can read. Asserting on the command line alone would not
-        // catch a regression back to Rust's normal argument escaping, so
-        // run it and check the folder is really gone.
+    fn a_folder_that_is_not_being_run_from_is_removed_at_once() {
+        // The uninstaller runs out of the install folder, so that one has to
+        // wait for the next restart. Anything else goes straight away.
         let dir = std::env::temp_dir().join(format!("cc-remove-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create the test folder");
         std::fs::write(dir.join("file.txt"), b"x").expect("write a test file");
+        std::fs::create_dir_all(dir.join("nested")).expect("create a nested folder");
+        std::fs::write(dir.join("nested").join("more.txt"), b"y").expect("write a nested file");
         assert!(dir.exists());
-        remove_dir_after_exit(&dir, 1);
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while dir.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let gone = !dir.exists();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(gone, "cmd.exe did not remove the folder");
+        remove_dir_tree(&dir);
+        assert!(!dir.exists(), "the folder should be gone straight away");
+    }
+
+    #[test]
+    fn the_running_program_is_never_deleted_by_the_removal() {
+        // The program cannot delete itself, so it has to be left for the
+        // next restart instead of being taken out from under itself.
+        let exe = std::env::current_exe().expect("the running program");
+        assert!(is_running_program(&exe));
+        assert!(!is_running_program(Path::new(r"C:\nowhere\at-all")));
     }
 }

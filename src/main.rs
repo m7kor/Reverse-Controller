@@ -41,6 +41,7 @@ mod bindings;
 mod config;
 #[cfg(feature = "gui")]
 mod calibration;
+mod displayconfig;
 mod doctor;
 mod engine;
 mod gamepads;
@@ -56,6 +57,7 @@ mod profiles;
 mod runtime_status;
 mod storage;
 pub mod sound;
+mod taskscheduler;
 mod tray;
 mod vknav;
 #[cfg(feature = "gui")]
@@ -160,6 +162,10 @@ fn main() {
     #[cfg(feature = "gui")]
     let mut demo_kb_ar = false;
     let mut open_standalone_settings = false;
+    // Only the settings window uses the page, and it is not built without
+    // the interface.
+    #[cfg(feature = "gui")]
+    let mut settings_page: Option<String> = None;
     let mut trace_pad = false;
     let mut no_elevate = false;
     let mut from_autostart = false;
@@ -268,6 +274,13 @@ fn main() {
                 }
             }
             "--settings" => open_standalone_settings = true,
+            "--page" => {
+                i += 1;
+                #[cfg(feature = "gui")]
+                {
+                    settings_page = args.get(i).cloned();
+                }
+            }
             "--install" => install_now = true,
             "--uninstall" => uninstall_now = true,
             "--quiet" => quiet = true,
@@ -360,7 +373,7 @@ fn main() {
             });
             let eng = Engine::new(xinput, cfg);
             let eng = Arc::new(Mutex::new(eng));
-            gui::run_settings_standalone(eng, config_path);
+            gui::run_settings_standalone(eng, config_path, settings_page.as_deref());
             return;
         }
     }
@@ -908,9 +921,7 @@ fn main() {
         #[cfg(not(feature = "gui"))]
         {
             let _ = &open_engine; // unused in headless mode
-            let _ = std::process::Command::new(platform::system32_tool("notepad.exe"))
-                .arg(settings_path.clone())
-                .spawn();
+            platform::shell_open_file(&settings_path);
         }
     });
     let tray_thread = std::thread::spawn(move || {

@@ -2465,6 +2465,14 @@ pub fn is_fullscreen_cached() -> bool {
 #[link(name = "shell32")]
 extern "system" {
     fn SHQueryUserNotificationState(pquns: *mut i32) -> i32;
+    fn ShellExecuteW(
+        hwnd: HWND,
+        operation: *const u16,
+        file: *const u16,
+        parameters: *const u16,
+        directory: *const u16,
+        show_cmd: i32,
+    ) -> HINSTANCE;
 }
 
 const QUNS_RUNNING_D3D_FULL_SCREEN: i32 = 3;
@@ -2856,18 +2864,6 @@ pub fn trim_working_set() {
 
 /// Relaunch this process elevated using ShellExecute "runas" (mirrors AdminElevator.cs).
 pub fn relaunch_elevated(args: &[String]) -> Result<(), String> {
-    #[link(name = "shell32")]
-    extern "system" {
-        fn ShellExecuteW(
-            hwnd: HWND,
-            operation: *const u16,
-            file: *const u16,
-            parameters: *const u16,
-            directory: *const u16,
-            show_cmd: i32,
-        ) -> HINSTANCE;
-    }
-
     let exe = std::env::current_exe().map_err(|e| format!("{e}"))?;
     let exe_wide: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
     let op_wide: Vec<u16> = "runas\0".encode_utf16().collect();
@@ -2931,13 +2927,202 @@ pub fn join_command_line(args: &[String]) -> String {
 /// directory and the current directory first, so a planted `powershell.exe`
 /// next to a portable copy — or in the folder a terminal was opened in — would
 /// run with our (possibly elevated) rights.
-pub fn system32_tool(name: &str) -> std::path::PathBuf {
-    system_root().join("System32").join(name)
+/// Quote one argument for a command line, the way the C runtime expects.
+///
+/// An argument with a space or a quote in it is wrapped in quotes, and the
+/// quotes and backslashes inside it are escaped. This is the same rule the
+/// program itself is launched with, so the two agree on where an argument
+/// starts and ends.
+pub fn quote_argument(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for c in arg.chars() {
+        match c {
+            '\\' => {
+                // Counted here and written out later, so the run can be
+                // doubled when it turns out to be followed by a quote.
+                backslashes += 1;
+                continue;
+            }
+            '"' => {
+                // A quote inside a quoted argument needs the run of
+                // backslashes before it doubled, and one more to escape the
+                // quote itself.
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+                continue;
+            }
+            _ => {}
+        }
+        out.extend(std::iter::repeat_n('\\', backslashes));
+        backslashes = 0;
+        out.push(c);
+    }
+    // A run of backslashes at the end has to be doubled as well.
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
 }
 
-/// Absolute path to a tool in the Windows directory, such as `explorer.exe`.
-pub fn windows_tool(name: &str) -> std::path::PathBuf {
-    system_root().join(name)
+/// Start a program.
+///
+/// The program is started directly by Windows, with the command line built
+/// here: there is no shell in between, nothing is looked up on the path, and
+/// the arguments are quoted the same way every time.
+pub fn spawn_program(program: &std::path::Path, args: &[String]) -> Result<(), String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateProcessW(
+            application: *const u16,
+            command_line: *mut u16,
+            process_attributes: *mut c_void,
+            thread_attributes: *mut c_void,
+            inherit_handles: i32,
+            creation_flags: u32,
+            environment: *mut c_void,
+            current_directory: *const u16,
+            startup_info: *mut c_void,
+            process_information: *mut c_void,
+        ) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+    /// STARTUPINFOW
+    #[repr(C)]
+    struct StartupInfo {
+        cb: u32,
+        lpReserved: *mut u16,
+        lpDesktop: *mut u16,
+        lpTitle: *mut u16,
+        dwX: u32,
+        dwY: u32,
+        dwXSize: u32,
+        dwYSize: u32,
+        dwXCountChars: u32,
+        dwYCountChars: u32,
+        dwFillAttribute: u32,
+        dwFlags: u32,
+        wShowWindow: u16,
+        cbReserved2: u16,
+        lpReserved2: *mut u8,
+        hStdInput: *mut c_void,
+        hStdOutput: *mut c_void,
+        hStdError: *mut c_void,
+    }
+    /// PROCESS_INFORMATION
+    #[repr(C)]
+    struct ProcessInformation {
+        process: *mut c_void,
+        thread: *mut c_void,
+        process_id: u32,
+        thread_id: u32,
+    }
+
+    let mut command_line = quote_argument(&program.to_string_lossy());
+    for arg in args {
+        command_line.push(' ');
+        command_line.push_str(&quote_argument(arg));
+    }
+    let mut command_line: Vec<u16> = command_line.encode_utf16().collect();
+    command_line.push(0);
+
+    let mut startup = StartupInfo {
+        cb: std::mem::size_of::<StartupInfo>() as u32,
+        lpReserved: std::ptr::null_mut(),
+        lpDesktop: std::ptr::null_mut(),
+        lpTitle: std::ptr::null_mut(),
+        dwX: 0,
+        dwY: 0,
+        dwXSize: 0,
+        dwYSize: 0,
+        dwXCountChars: 0,
+        dwYCountChars: 0,
+        dwFillAttribute: 0,
+        dwFlags: 0,
+        wShowWindow: 0,
+        cbReserved2: 0,
+        lpReserved2: std::ptr::null_mut(),
+        hStdInput: std::ptr::null_mut(),
+        hStdOutput: std::ptr::null_mut(),
+        hStdError: std::ptr::null_mut(),
+    };
+    let mut info = ProcessInformation {
+        process: std::ptr::null_mut(),
+        thread: std::ptr::null_mut(),
+        process_id: 0,
+        thread_id: 0,
+    };
+    let ok = unsafe {
+        CreateProcessW(
+            std::ptr::null(),
+            command_line.as_mut_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            &mut startup as *mut StartupInfo as *mut c_void,
+            &mut info as *mut ProcessInformation as *mut c_void,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "could not start the program again (error {})",
+            unsafe { GetLastError() }
+        ));
+    }
+    // The new process is on its own; its handles are not needed here.
+    unsafe {
+        CloseHandle(info.thread);
+        CloseHandle(info.process);
+    }
+    Ok(())
+}
+
+/// Start another copy of this program.
+pub fn spawn_self(args: &[String]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("could not find this program: {e}"))?;
+    spawn_program(&exe, args)
+}
+
+/// Open a folder, a file or a link with the shell.
+///
+/// This is the Windows way of saying "show this to the user": the shell
+/// decides which program handles it. Nothing is run from a command line, so
+/// there is no quoting to get wrong and no way for a path to be read as
+/// something other than a path.
+pub fn shell_open(target: &str) -> bool {
+    const SW_SHOWNORMAL: i32 = 1;
+    let operation = to_wide("open");
+    let file = to_wide(target);
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // Anything above 32 is a handle to the thing that was opened.
+    (result as isize) > 32
+}
+
+/// Open a folder with the shell.
+pub fn shell_open_folder(path: &std::path::Path) -> bool {
+    shell_open(&path.to_string_lossy())
+}
+
+/// Open a file with whatever program the shell has for it.
+pub fn shell_open_file(path: &std::path::Path) -> bool {
+    shell_open(&path.to_string_lossy())
 }
 
 fn system_root() -> std::path::PathBuf {
@@ -2952,24 +3137,15 @@ pub fn remove_scheduled_task() -> Result<(), String> {
     if !scheduled_task_exists() {
         return Ok(());
     }
-    let out = std::process::Command::new(system32_tool("schtasks.exe"))
-        .args(["/delete", "/tn", "ControllerCompanionRust", "/f"])
-        .output()
-        .map_err(|e| format!("failed to run schtasks: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    crate::taskscheduler::delete_task(AUTOSTART_TASK)
 }
 
 fn scheduled_task_exists() -> bool {
-    std::process::Command::new(system32_tool("schtasks.exe"))
-        .args(["/query", "/tn", "ControllerCompanionRust"])
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
+    crate::taskscheduler::task_exists(AUTOSTART_TASK)
 }
+
+/// The name of the Scheduled Task that starts the app at sign-in.
+const AUTOSTART_TASK: &str = "ControllerCompanionRust";
 
 /// Reconcile the logon entries with the autostart setting.
 ///
@@ -3060,25 +3236,14 @@ fn logon_plan(enable: bool, elevated: bool, protected: bool, task_exists: bool) 
 
 /// Register an elevated Scheduled Task at logon (matching original Controller Companion TaskRunLevel.Highest)
 pub fn install_scheduled_task(exe_path: &str) -> Result<(), String> {
-    let status = std::process::Command::new(system32_tool("schtasks.exe"))
-        .args([
-            "/create",
-            "/tn",
-            "ControllerCompanionRust",
-            "/tr",
-            &format!("\"{exe_path}\" --autostart"),
-            "/sc",
-            "onlogon",
-            "/rl",
-            "highest",
-            "/f",
-        ])
-        .output();
-    match status {
-        Ok(out) if out.status.success() => Ok(()),
-        Ok(out) => Err(String::from_utf8_lossy(&out.stderr).to_string()),
-        Err(e) => Err(format!("failed to run schtasks: {e}")),
-    }
+    let exe = std::path::Path::new(exe_path);
+    let working_dir = exe.parent().unwrap_or(std::path::Path::new("."));
+    crate::taskscheduler::register_logon_task(
+        AUTOSTART_TASK,
+        exe_path,
+        "--autostart",
+        &working_dir.to_string_lossy(),
+    )
 }
 
 #[cfg(test)]
@@ -3098,8 +3263,25 @@ mod hotkey_tests {
     }
 
     #[test]
-    fn the_gamepad_navigation_backup_survives_a_round_trip() {
-        // A value that was there is written back unchanged.
+    fn an_argument_is_quoted_the_way_the_command_line_needs_it() {
+        // A plain argument is left alone.
+        assert_eq!(quote_argument("--settings"), "--settings");
+        // One with a space is wrapped.
+        assert_eq!(
+            quote_argument(r"C:\Program Files\Reverse Controller"),
+            r#""C:\Program Files\Reverse Controller""#
+        );
+        // A quote inside is escaped, and the backslashes before it are
+        // doubled.
+        assert_eq!(quote_argument(r#"a"b"#), r#""a\"b""#);
+        // Backslashes on their own need no quoting.
+        assert_eq!(quote_argument(r"a\\"), r"a\\");
+        // But a run of them at the end of a quoted argument is doubled.
+        assert_eq!(quote_argument(r"a b\\"), r#""a b\\\\""#);
+    }
+
+    #[test]
+    fn the_gamepad_navigation_backup_survives_a_round_trip() {        // A value that was there is written back unchanged.
         assert_eq!(decode_nav_backup(&encode_nav_backup(NavBackup::Value(1))), NavBackup::Value(1));
         assert_eq!(decode_nav_backup(&encode_nav_backup(NavBackup::Value(0))), NavBackup::Value(0));
         // A value that was not there is remembered as "not there", so the
