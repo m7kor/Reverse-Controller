@@ -708,18 +708,11 @@ pub fn char_to_nav_key(c: char) -> Option<NavKey> {
 mod tests {
     use super::*;
 
-    /// Load a keyboard layout without activating it, so the test does not
-    /// change the input language of the machine it runs on.
-    fn load_layout(id: &str) -> Option<usize> {
-        #[link(name = "user32")]
-        extern "system" {
-            fn LoadKeyboardLayoutW(id: *const u16, flags: u32) -> usize;
-        }
-        let mut name: Vec<u16> = id.encode_utf16().collect();
-        name.push(0);
-        let hkl = unsafe { LoadKeyboardLayoutW(name.as_ptr(), 0) };
-        (hkl != 0).then_some(hkl)
-    }
+    /// The primary layout of a locale has the locale id in both halves of
+    /// the handle.
+    const ARABIC_SAUDI: usize = 0x0401_0401;
+    const ENGLISH_US: usize = 0x0409_0409;
+    const HEBREW: usize = 0x040D_040D;
 
     #[test]
     fn arabic_letters_are_told_apart_from_latin_ones() {
@@ -731,29 +724,33 @@ mod tests {
     }
 
     #[test]
+    fn a_hebrew_letter_is_not_an_arabic_one() {
+        // The Hebrew layout is right-to-left too, but it is not Arabic.
+        assert!(!is_arabic_letter('\u{05E7}'), "ק is a Hebrew letter");
+        assert!(!is_arabic_letter('\u{05D0}'), "א is a Hebrew letter");
+        assert!(!is_arabic_letter('\u{05B0}'), "ְ is a Hebrew point");
+    }
+
+    #[test]
     fn an_arabic_layout_is_recognised_as_arabic() {
         // The old check read the low bits of the layout id, which are the
         // sublanguage: only Saudi Arabia has 1 there, so every other Arabic
         // variant was mistaken for a Latin one. The detection asks the
         // layout what it produces instead.
-        if let Some(hkl) = load_layout("00000401") {
-            assert!(
-                layout_is_arabic(hkl),
-                "the Arabic (Saudi Arabia) layout must be recognised as Arabic"
-            );
-        }
-        if let Some(hkl) = load_layout("00000409") {
-            assert!(
-                !layout_is_arabic(hkl),
-                "the English (United States) layout must not be taken for Arabic"
-            );
-        }
+        assert!(
+            layout_is_arabic(ARABIC_SAUDI),
+            "the Arabic (Saudi Arabia) layout must be recognised as Arabic"
+        );
+        assert!(
+            !layout_is_arabic(ENGLISH_US),
+            "the English (United States) layout must not be taken for Arabic"
+        );
         // Hebrew is right-to-left too, but it is not Arabic.
-        if let Some(hkl) = load_layout("0000040D") {
-            assert!(
-                !layout_is_arabic(hkl),
-                "a right-to-left layout is not necessarily an Arabic one"
-            );
-        }
+        assert!(
+            !layout_is_arabic(HEBREW),
+            "a right-to-left layout is not necessarily an Arabic one"
+        );
+        // A layout that is not there at all is not Arabic either.
+        assert!(!layout_is_arabic(0));
     }
 }
