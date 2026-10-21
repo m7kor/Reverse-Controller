@@ -30,6 +30,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - System tools (`powershell`, `cmd`, `explorer`, `notepad`) are started by absolute path, and `xinput*.dll` is loaded from `System32` only. An elevated copy can no longer be tricked into running a same-named program planted next to a portable copy or in the folder it was launched from.
 
 ### Fixed
+- **A window that is being moved or resized no longer jumps.** The stick has to come back well inside the dead zone before the window is let go, instead of the window being put down and picked straight back up whenever the stick sat at the edge of the dead zone.
+- **A window is not resized larger than the screen it is on.** It could be made arbitrarily large before, which left a window that could not be reached and could not be put back.
+- **A window cannot be dragged out of reach.** A strip of it is kept on the screen, so that it can still be picked up with the controller.
+- **Moving and resizing a window no longer falls behind.** The window is only asked to move once it has got there, so the requests cannot pile up behind a program that is slow to move or redraw its window. Measured on a window in another program: 120 requests left 108 of them still waiting, and the window trailed further and further behind while it was being dragged.
 - Two bindings holding the same key (for example `LT` and a `Ctrl+…` combo) no longer release it while the other is still held; key presses are reference-counted.
 - Auto-repeat resyncs after a stalled frame instead of firing a burst to catch up.
 - `Back + L3` drag lock and profile Next/Previous fire once per press edge instead of toggling twice.

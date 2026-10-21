@@ -593,6 +593,74 @@ pub fn move_window_relative(
     }
 }
 
+/// How far into the dead zone the stick has to come back before a window
+/// that is being moved or resized is put down again.
+///
+/// Without this, a stick that hovers at the edge of the dead zone makes the
+/// window jump: it is put down, which snaps it, and picked up again on the
+/// next frame, over and over.
+const RELEASE_FRACTION: f32 = 0.5;
+
+/// Is the stick still asking for the window to be moved or resized?
+///
+/// A window that has been picked up is only put down once the stick has
+/// come back well inside the dead zone. A stick that is barely past the
+/// dead zone would otherwise put the window down and pick it straight back
+/// up, and the window would jump with it.
+pub fn still_held(magnitude: f32, deadzone: f32) -> bool {
+    magnitude > deadzone * RELEASE_FRACTION
+}
+
+/// The size a window may be resized to.
+///
+/// A window may not be made smaller than a usable size, and not larger than
+/// the screen it is on: a window twice the size of the screen cannot be
+/// reached, and cannot be put back.
+pub fn resize_limits(work_area: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    const MIN_W: i32 = 160;
+    const MIN_H: i32 = 100;
+    let (_, _, width, height) = work_area;
+    (MIN_W, MIN_H, width.max(MIN_W), height.max(MIN_H))
+}
+
+/// How much of a window has to stay on the screen.
+const REACHABLE: i32 = 120;
+
+/// Keep a window where it can still be reached.
+///
+/// A window dragged off the screen cannot be brought back with the
+/// controller, because the controller can only pick up the window under the
+/// pointer. A strip of it is kept on the screen instead.
+pub fn clamp_to_work_area(
+    rect: (i32, i32, i32, i32),
+    work_area: (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    let (mut left, mut top, width, height) = rect;
+    let (wa_x, wa_y, wa_w, wa_h) = work_area;
+    let wa_right = wa_x + wa_w;
+    let wa_bottom = wa_y + wa_h;
+
+    if width >= wa_w {
+        // A window wider than the screen cannot be reached by moving it
+        // about, so it is simply kept with an edge on the screen.
+        left = left.clamp(wa_x, wa_right.saturating_sub(REACHABLE));
+    } else if left > wa_right - REACHABLE {
+        left = wa_right - REACHABLE;
+    } else if left + width < wa_x + REACHABLE {
+        left = wa_x + REACHABLE - width;
+    }
+
+    if height >= wa_h {
+        top = top.clamp(wa_y, wa_bottom.saturating_sub(REACHABLE));
+    } else if top > wa_bottom - REACHABLE {
+        top = wa_bottom - REACHABLE;
+    } else if top + height < wa_y + REACHABLE {
+        top = wa_y + REACHABLE - height;
+    }
+
+    (left, top, width, height)
+}
+
 /// The rectangle a window is resized to.
 ///
 /// `start` is the rectangle the resize began from, `dx` and `dy` how far the
@@ -613,49 +681,48 @@ fn resized_rect(
     snap_distance: i32,
 ) -> (i32, i32, i32, i32) {
     let (mut left, mut top, mut width, mut height) = start;
-    const MIN_W: i32 = 160;
-    const MIN_H: i32 = 100;
+    let (min_w, min_h, max_w, max_h) = resize_limits(work_area);
 
     match quadrant {
         ResizeQuadrant::TopLeft => {
-            let new_w = (width - dx).max(MIN_W);
+            let new_w = (width - dx).clamp(min_w, max_w);
             left += width - new_w;
             width = new_w;
-            let new_h = (height - dy).max(MIN_H);
+            let new_h = (height - dy).clamp(min_h, max_h);
             top += height - new_h;
             height = new_h;
         }
         ResizeQuadrant::TopRight => {
-            width = (width + dx).max(MIN_W);
-            let new_h = (height - dy).max(MIN_H);
+            width = (width + dx).clamp(min_w, max_w);
+            let new_h = (height - dy).clamp(min_h, max_h);
             top += height - new_h;
             height = new_h;
         }
         ResizeQuadrant::BottomLeft => {
-            let new_w = (width - dx).max(MIN_W);
+            let new_w = (width - dx).clamp(min_w, max_w);
             left += width - new_w;
             width = new_w;
-            height = (height + dy).max(MIN_H);
+            height = (height + dy).clamp(min_h, max_h);
         }
         ResizeQuadrant::BottomRight => {
-            width = (width + dx).max(MIN_W);
-            height = (height + dy).max(MIN_H);
+            width = (width + dx).clamp(min_w, max_w);
+            height = (height + dy).clamp(min_h, max_h);
         }
         ResizeQuadrant::Left => {
-            let new_w = (width - dx).max(MIN_W);
+            let new_w = (width - dx).clamp(min_w, max_w);
             left += width - new_w;
             width = new_w;
         }
         ResizeQuadrant::Right => {
-            width = (width + dx).max(MIN_W);
+            width = (width + dx).clamp(min_w, max_w);
         }
         ResizeQuadrant::Top => {
-            let new_h = (height - dy).max(MIN_H);
+            let new_h = (height - dy).clamp(min_h, max_h);
             top += height - new_h;
             height = new_h;
         }
         ResizeQuadrant::Bottom => {
-            height = (height + dy).max(MIN_H);
+            height = (height + dy).clamp(min_h, max_h);
         }
     }
 
@@ -1549,6 +1616,78 @@ pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::confi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_is_only_put_down_once_the_stick_is_well_inside_the_dead_zone() {
+        // A stick that is barely past the dead zone keeps the window held,
+        // so that it does not jump between being held and being put down.
+        assert!(still_held(5000.0, 7849.0));
+        assert!(still_held(4000.0, 7849.0));
+        // Well inside the dead zone puts it down.
+        assert!(!still_held(3000.0, 7849.0));
+        assert!(!still_held(0.0, 7849.0));
+    }
+
+    #[test]
+    fn a_window_is_not_resized_bigger_than_the_screen_it_is_on() {
+        // A window twice the size of the screen cannot be reached, and
+        // cannot be put back.
+        let (min_w, min_h, max_w, max_h) = resize_limits((0, 0, 1920, 1080));
+        assert_eq!((min_w, min_h), (160, 100));
+        assert_eq!((max_w, max_h), (1920, 1080));
+        // A screen smaller than the smallest window still allows it.
+        let (_, _, max_w, max_h) = resize_limits((0, 0, 100, 80));
+        assert_eq!((max_w, max_h), (160, 100));
+    }
+
+    #[test]
+    fn the_resize_stops_at_the_size_of_the_screen() {
+        let work_area = (0, 0, 1920, 1080);
+        // Dragging the right edge far past the edge of the screen.
+        let (left, top, width, height) = resized_rect(
+            (100, 100, 400, 300),
+            5000,
+            5000,
+            ResizeQuadrant::BottomRight,
+            work_area,
+            0,
+        );
+        assert_eq!(width, 1920, "the window is not made wider than the screen");
+        assert_eq!(height, 1080, "the window is not made taller than the screen");
+        assert_eq!((left, top), (100, 100));
+        // The left edge moves with the width, and stops at the screen too.
+        let (left, _, width, _) = resized_rect(
+            (100, 100, 400, 300),
+            -5000,
+            0,
+            ResizeQuadrant::Left,
+            work_area,
+            0,
+        );
+        assert_eq!(width, 1920);
+        assert_eq!(left, 100 - (1920 - 400));
+    }
+
+    #[test]
+    fn a_window_cannot_be_dragged_out_of_reach() {
+        let work_area = (0, 0, 1920, 1080);
+        // Dragged far off the right edge: it stops with 120 pixels of it
+        // still on the screen.
+        let (left, top, width, height) = clamp_to_work_area((5000, 100, 400, 300), work_area);
+        assert_eq!(left, 1920 - 120);
+        assert_eq!((top, width, height), (100, 400, 300));
+        // Dragged far off the left edge.
+        let (left, _, _, _) = clamp_to_work_area((-5000, 100, 400, 300), work_area);
+        assert_eq!(left, 120 - 400);
+        // Dragged far off the bottom.
+        let (_, top, _, _) = clamp_to_work_area((100, 5000, 400, 300), work_area);
+        assert_eq!(top, 1080 - 120);
+        // A window in the middle is left where it is.
+        assert_eq!(
+            clamp_to_work_area((500, 400, 400, 300), work_area),
+            (500, 400, 400, 300)
+        );
+    }
 
     #[test]
     fn the_hook_is_a_physical_only_opt_in_compatibility_layer() {

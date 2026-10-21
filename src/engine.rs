@@ -519,24 +519,89 @@ pub struct Engine {
     missed_polls: u32,
 }
 
-#[derive(Clone, Debug)]
-struct StickDragState {
-    hwnd: usize,
-    pos_x: f32,
-    pos_y: f32,
-    width: i32,
-    height: i32,
-}
+  /// How the requests to a window are kept in step with the window.
+  ///
+  /// A window that belongs to another program is asked to move through a
+  /// posted request, so the request is carried out when that program next
+  /// looks at its messages. Asking every frame would pile requests up
+  /// behind a program that is slow to move its window, and the window would
+  /// fall further and further behind while it was being dragged.
+  ///
+  /// So the window is only asked again once it has got there.
+  #[derive(Clone, Debug)]
+  struct WindowSync {
+      /// The rectangle the window was last asked to be at.
+      asked: (i32, i32, i32, i32),
+      /// The rectangle the window was last seen at.
+      seen: (i32, i32, i32, i32),
+      /// Whether anything has been asked for yet.
+      asked_once: bool,
+      /// When the window last failed to move.
+      waiting_since: Option<std::time::Instant>,
+  }
 
-#[derive(Clone, Debug)]
-struct StickResizeState {
-    hwnd: usize,
-    quadrant: crate::altsnap::ResizeQuadrant,
-    pos_x: f32,
-    pos_y: f32,
-    width: f32,
-    height: f32,
-}
+  impl WindowSync {
+      fn new(rect: (i32, i32, i32, i32)) -> WindowSync {
+          WindowSync {
+              asked: rect,
+              seen: rect,
+              asked_once: false,
+              waiting_since: None,
+          }
+      }
+
+      /// Has the window caught up with the last request?
+      ///
+      /// Returns true when the window may be asked again. A window that
+      /// has not moved for a quarter of a second is taken to be refusing:
+      /// either the program will not move it, or it will not take a size
+      /// that big. The caller then takes the window where it actually is
+      /// and carries on from there, so that the request does not run away
+      /// from the window.
+      fn ready(
+          &mut self,
+          actual: (i32, i32, i32, i32),
+          intent: (i32, i32, i32, i32),
+      ) -> (bool, bool) {
+          let changed = actual != self.seen;
+          self.seen = actual;
+          if changed {
+              self.waiting_since = None;
+          } else if self.waiting_since.is_none() {
+              self.waiting_since = Some(std::time::Instant::now());
+          }
+          let stalled = self
+              .waiting_since
+              .map(|since| since.elapsed() > std::time::Duration::from_millis(250))
+              .unwrap_or(false);
+          // The window is where it was asked to be: it is ready for the
+          // next request.
+          let caught_up = actual == intent;
+          (!self.asked_once || changed || caught_up || stalled, stalled)
+      }
+  }
+
+  struct StickDragState {
+      hwnd: usize,
+      pos_x: f32,
+      pos_y: f32,
+      width: i32,
+      height: i32,
+      /// How the requests to the window are kept in step with it.
+      sync: WindowSync,
+  }
+
+  #[derive(Clone, Debug)]
+  struct StickResizeState {
+      hwnd: usize,
+      quadrant: crate::altsnap::ResizeQuadrant,
+      pos_x: f32,
+      pos_y: f32,
+      width: f32,
+      height: f32,
+      /// How the requests to the window are kept in step with it.
+      sync: WindowSync,
+  }
 
 static PENDING_RUMBLE: Mutex<Option<(u16, u16, f64)>> = Mutex::new(None);
 
@@ -1553,11 +1618,39 @@ impl Engine {
         }
     }
 
+    /// Where a window is now, as (left, top, width, height).
+    fn window_rect_of(hwnd: usize) -> Option<(i32, i32, i32, i32)> {
+        unsafe {
+            #[link(name = "user32")]
+            extern "system" {
+                fn GetWindowRect(hWnd: *mut std::ffi::c_void, lpRect: *mut crate::altsnap::RECT) -> i32;
+            }
+            let mut rect = crate::altsnap::RECT::default();
+            if GetWindowRect(hwnd as _, &mut rect) == 0 {
+                return None;
+            }
+            Some((
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            ))
+        }
+    }
+
     /// Continuous window drag / move driven by stick (native AltSnap replacement).
-    fn window_drag(&mut self, axes: (f32, f32), dt: f64, deadzone: f32) {
-        let (x, y) = axes;
+    fn window_drag(&mut self, axes: (f32, f32), dt: f64, deadzone: f32) {        let (x, y) = axes;
         let mag = (x * x + y * y).sqrt();
-        if mag <= deadzone || mag == 0.0 {
+        // A window that has been picked up is only put down once the stick
+        // has come back well inside the dead zone. A stick hovering at the
+        // edge of the dead zone would otherwise put the window down and
+        // pick it straight back up, and the window would jump with it.
+        let picked_up = self.stick_drag_state.is_some();
+        if !picked_up {
+            if mag <= deadzone || mag == 0.0 {
+                return;
+            }
+        } else if !crate::altsnap::still_held(mag, deadzone) {
             if let Some(state) = self.stick_drag_state.take() {
                 if self.config.altsnap.auto_maximize {
                     let cur_x = state.pos_x.round() as i32;
@@ -1668,6 +1761,7 @@ impl Engine {
                         pos_y: win_y as f32,
                         width: win_w,
                         height: win_h,
+                        sync: WindowSync::new((win_x, win_y, win_w, win_h)),
                     });
                 }
                 match self.stick_drag_state.as_mut() {
@@ -1713,6 +1807,41 @@ impl Engine {
             }
         }
 
+        // A window that is dragged off the screen cannot be picked up
+        // again, so a strip of it is kept on the screen.
+        {
+            let (wa_x, wa_y, wa_w, wa_h) =
+                crate::platform::work_area_at(display_x + state.width / 2, display_y + state.height / 2);
+            let (clamped_x, clamped_y, _, _) = crate::altsnap::clamp_to_work_area(
+                (display_x, display_y, state.width, state.height),
+                (wa_x, wa_y, wa_w, wa_h),
+            );
+            display_x = clamped_x;
+            display_y = clamped_y;
+            state.pos_x = display_x as f32;
+            state.pos_y = display_y as f32;
+        }
+
+        // The window is only asked to move once it has got there. A program
+        // that is slow to move its window would otherwise be given a
+        // request every frame, and it would fall further and further behind
+        // while the window is being dragged.
+        let actual = Self::window_rect_of(state.hwnd).unwrap_or(state.sync.asked);
+        let (ready, stalled) = state
+            .sync
+            .ready(actual, (display_x, display_y, state.width, state.height));
+        if stalled {
+            // The window is not going where it is asked to go. Take it where
+            // it actually is and carry on from there.
+            state.pos_x = actual.0 as f32;
+            state.pos_y = actual.1 as f32;
+            state.width = actual.2;
+            state.height = actual.3;
+        }
+        if !ready {
+            return;
+        }
+
         unsafe {
             #[link(name = "user32")]
             extern "system" {
@@ -1735,6 +1864,8 @@ impl Engine {
                 0,
                 0x0001 /* SWP_NOSIZE */ | 0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */ | 0x4000 /* SWP_ASYNCWINDOWPOS */,
             );
+            state.sync.asked = (display_x, display_y, state.width, state.height);
+            state.sync.asked_once = true;
             crate::win32::set_cursor_pos(display_x + state.width / 2, (display_y + 15).max(0));
         }
     }
@@ -1743,7 +1874,15 @@ impl Engine {
     fn window_resize(&mut self, axes: (f32, f32), dt: f64, deadzone: f32) {
         let (x, y) = axes;
         let mag = (x * x + y * y).sqrt();
-        if mag <= deadzone || mag == 0.0 {
+        // A window that is being resized is only let go once the stick has
+        // come back well inside the dead zone, so that a stick hovering at
+        // the edge of it does not make the window jump between corners.
+        let picked_up = self.stick_resize_state.is_some();
+        if !picked_up {
+            if mag <= deadzone || mag == 0.0 {
+                return;
+            }
+        } else if !crate::altsnap::still_held(mag, deadzone) {
             self.stick_resize_state = None;
             return;
         }
@@ -1779,6 +1918,12 @@ impl Engine {
                         return;
                     }
                     let quad = crate::altsnap::detect_resize_quadrant(&rect, pt.x, pt.y);
+                    let rect_now = (
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                    );
                     self.stick_resize_state = Some(StickResizeState {
                         hwnd: hwnd as usize,
                         quadrant: quad,
@@ -1786,6 +1931,7 @@ impl Engine {
                         pos_y: rect.top as f32,
                         width: (rect.right - rect.left) as f32,
                         height: (rect.bottom - rect.top) as f32,
+                        sync: WindowSync::new(rect_now),
                     });
                 }
                 match self.stick_resize_state.as_mut() {
@@ -1797,47 +1943,55 @@ impl Engine {
 
         let min_w = 160.0f32;
         let min_h = 100.0f32;
+        // A window is not made larger than the screen it is on: one twice
+        // the size of the screen cannot be reached, and cannot be put back.
+        let (_, _, max_w, max_h) = crate::altsnap::resize_limits(crate::platform::work_area_at(
+            state.pos_x.round() as i32 + state.width.round() as i32 / 2,
+            state.pos_y.round() as i32 + state.height.round() as i32 / 2,
+        ));
+        let max_w = max_w as f32;
+        let max_h = max_h as f32;
 
         match state.quadrant {
             crate::altsnap::ResizeQuadrant::TopLeft => {
-                let nw = (state.width - dx).max(min_w);
+                let nw = (state.width - dx).clamp(min_w, max_w);
                 state.pos_x += state.width - nw;
                 state.width = nw;
-                let nh = (state.height - dy).max(min_h);
+                let nh = (state.height - dy).clamp(min_h, max_h);
                 state.pos_y += state.height - nh;
                 state.height = nh;
             }
             crate::altsnap::ResizeQuadrant::TopRight => {
-                state.width = (state.width + dx).max(min_w);
-                let nh = (state.height - dy).max(min_h);
+                state.width = (state.width + dx).clamp(min_w, max_w);
+                let nh = (state.height - dy).clamp(min_h, max_h);
                 state.pos_y += state.height - nh;
                 state.height = nh;
             }
             crate::altsnap::ResizeQuadrant::BottomLeft => {
-                let nw = (state.width - dx).max(min_w);
+                let nw = (state.width - dx).clamp(min_w, max_w);
                 state.pos_x += state.width - nw;
                 state.width = nw;
-                state.height = (state.height + dy).max(min_h);
+                state.height = (state.height + dy).clamp(min_h, max_h);
             }
             crate::altsnap::ResizeQuadrant::BottomRight => {
-                state.width = (state.width + dx).max(min_w);
-                state.height = (state.height + dy).max(min_h);
+                state.width = (state.width + dx).clamp(min_w, max_w);
+                state.height = (state.height + dy).clamp(min_h, max_h);
             }
             crate::altsnap::ResizeQuadrant::Left => {
-                let nw = (state.width - dx).max(min_w);
+                let nw = (state.width - dx).clamp(min_w, max_w);
                 state.pos_x += state.width - nw;
                 state.width = nw;
             }
             crate::altsnap::ResizeQuadrant::Right => {
-                state.width = (state.width + dx).max(min_w);
+                state.width = (state.width + dx).clamp(min_w, max_w);
             }
             crate::altsnap::ResizeQuadrant::Top => {
-                let nh = (state.height - dy).max(min_h);
+                let nh = (state.height - dy).clamp(min_h, max_h);
                 state.pos_y += state.height - nh;
                 state.height = nh;
             }
             crate::altsnap::ResizeQuadrant::Bottom => {
-                state.height = (state.height + dy).max(min_h);
+                state.height = (state.height + dy).clamp(min_h, max_h);
             }
         }
 
@@ -1883,6 +2037,26 @@ impl Engine {
             }
         }
 
+        // The window is only asked to resize once it has got there. A
+        // program that is slow to redraw its window would otherwise be
+        // given a request every frame, and it would fall further and
+        // further behind while the window is being resized.
+        let actual = Self::window_rect_of(state.hwnd).unwrap_or(state.sync.asked);
+        let (ready, stalled) = state
+            .sync
+            .ready(actual, (display_x, display_y, display_w, display_h));
+        if stalled {
+            // The window is not going where it is asked to go. Take it where
+            // it actually is and carry on from there.
+            state.pos_x = actual.0 as f32;
+            state.pos_y = actual.1 as f32;
+            state.width = actual.2 as f32;
+            state.height = actual.3 as f32;
+        }
+        if !ready {
+            return;
+        }
+
         unsafe {
             #[link(name = "user32")]
             extern "system" {
@@ -1905,6 +2079,8 @@ impl Engine {
                 display_h,
                 0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */ | 0x4000 /* SWP_ASYNCWINDOWPOS */,
             );
+            state.sync.asked = (display_x, display_y, display_w, display_h);
+            state.sync.asked_once = true;
         }
     }
 
