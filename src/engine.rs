@@ -2627,9 +2627,11 @@ fn on_pressed(
             let _ = std::thread::Builder::new()
                 .name("cc-display-switch".into())
                 .spawn(move || {
-                    let _ = std::process::Command::new(crate::platform::system32_tool("displayswitch.exe"))
-                        .arg(arg)
-                        .spawn();
+                    let _ = crate::platform::quiet_command(
+                        crate::platform::system32_tool("displayswitch.exe"),
+                    )
+                    .arg(arg)
+                    .spawn();
                 });
         }
         Action::TurnOffController => xinput.power_off_controller(idx),

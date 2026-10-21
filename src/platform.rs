@@ -2976,7 +2976,7 @@ pub fn quote_argument(arg: &str) -> String {
 /// runtime expects, so a path with a space or a quote in it cannot be read
 /// as something else.
 pub fn spawn_program(program: &std::path::Path, args: &[String]) -> Result<(), String> {
-    let mut command = std::process::Command::new(program);
+    let mut command = quiet_command(program);
     command.args(args);
     command
         .spawn()
@@ -3033,6 +3033,22 @@ pub fn system32_tool(name: &str) -> std::path::PathBuf {
     system_root().join("System32").join(name)
 }
 
+/// Start a program without letting it open a console window.
+///
+/// This program is a windowed one, so it has no console of its own. When
+/// it starts one of Windows' command line programs, that program would
+/// otherwise be given a console of its own and flash it on the screen.
+/// The flag only affects command line programs; a windowed program started
+/// this way behaves exactly as before.
+pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    /// Do not give the program a console window.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
 fn system_root() -> std::path::PathBuf {
     std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
@@ -3045,7 +3061,7 @@ pub fn remove_scheduled_task() -> Result<(), String> {
     if !scheduled_task_exists() {
         return Ok(());
     }
-    let out = std::process::Command::new(system32_tool("schtasks.exe"))
+    let out = quiet_command(system32_tool("schtasks.exe"))
         .args(["/delete", "/tn", AUTOSTART_TASK, "/f"])
         .output()
         .map_err(|e| format!("failed to run schtasks: {e}"))?;
@@ -3058,7 +3074,7 @@ pub fn remove_scheduled_task() -> Result<(), String> {
 
 /// Is there a logon task with this name?
 fn scheduled_task_exists() -> bool {
-    std::process::Command::new(system32_tool("schtasks.exe"))
+    quiet_command(system32_tool("schtasks.exe"))
         .args(["/query", "/tn", AUTOSTART_TASK])
         .output()
         .map(|out| out.status.success())
@@ -3162,7 +3178,7 @@ pub fn install_scheduled_task(exe_path: &str) -> Result<(), String> {
     // expects: a path with a space in it stays one path, and a path ending
     // in a backslash does not swallow the closing quote.
     let command = format!("{} {}", quote_argument(exe_path), quote_argument("--autostart"));
-    let out = std::process::Command::new(system32_tool("schtasks.exe"))
+    let out = quiet_command(system32_tool("schtasks.exe"))
         .args([
             "/create",
             "/tn",
