@@ -15,20 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # No `toolchain:` input on purpose: the action then reads
-      # rust-toolchain.toml, so the pin lives in exactly one place and CI
-      # cannot silently drift away from the version developers build with.
-      - uses: dtolnay/rust-toolchain@master
-
-      - name: Cache cargo registry and build
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: ${{ runner.os }}-cargo-
+      # This action reads rust-toolchain.toml, so the pin lives in exactly
+      # one place and CI cannot silently drift away from the version
+      # developers build with. It installs the components listed there
+      # (clippy, rustfmt) and configures the cargo cache itself.
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
 
       - name: Run the full gate
         shell: pwsh

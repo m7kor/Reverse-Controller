@@ -120,7 +120,7 @@ While both bumpers are held the pad controls the window under the pointer. Nothi
 | Input | Action |
 | :--- | :--- |
 | **Right stick** | Move the window |
-| **Left stick** | Resize from the nearest corner or edge |
+| **Left stick** | Grab a side or corner: push toward it, then away to grow or back to shrink |
 | **A** | Pin / unpin always-on-top |
 | **B** | Close the window |
 | **X** | Roll up / shade to the title bar |
@@ -129,7 +129,7 @@ While both bumpers are held the pad controls the window under the pointer. Nothi
 | **D-pad ← / →** | Snap to the left / right half |
 | **D-pad ↑ / ↓** | Maximize / minimize |
 
-Release either bumper to leave the layer; any in-progress move or resize finishes and snaps normally.
+Release either bumper to leave the layer; an in-progress move or resize stops where the window is. **Back** puts a window that is being handled back where it was picked up.
 
 ### 3. Task switcher assist
 
