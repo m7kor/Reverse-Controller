@@ -6,58 +6,21 @@
 //! program cannot be read as anything other than a path.
 
 use windows::core::{BSTR, Interface, VARIANT};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::Foundation::VARIANT_BOOL;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::TaskScheduler::{
     IAction, IExecAction, ITaskDefinition, ITaskFolder, ITaskService, TaskScheduler,
     TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_HIGHEST,
     TASK_TRIGGER_LOGON,
 };
 
+use crate::com::Apartment;
+
 /// The name of the task that starts this program at sign-in.
 pub const AUTOSTART_TASK: &str = "ControllerCompanionRust";
 
 /// The error Windows gives when there is no task with that name.
 const NOT_FOUND: i32 = 0x8007_0002u32 as i32;
-
-/// The interface between the program and Windows' own libraries.
-///
-/// Windows wants the calling thread to be in a place where it can talk to
-/// its own pieces. This puts the thread there and puts it back the way it
-/// was afterwards.
-struct Apartment {
-    /// Whether this is the one that made the change, and so has to undo it.
-    ours: bool,
-}
-
-impl Apartment {
-    fn start() -> Result<Apartment, String> {
-        let result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        if result.is_ok() {
-            // Either it was not there before, or it was already there in
-            // the same way. Either way this call is the one that counts and
-            // it has to be undone.
-            return Ok(Apartment { ours: true });
-        }
-        // The thread was already set up a different way. That is fine; the
-        // task scheduler works in either, but this call did not make the
-        // change and so must not undo it.
-        if result.0 == 0x8001_011Cu32 as i32 {
-            return Ok(Apartment { ours: false });
-        }
-        Err(format!("Windows could not be talked to (error {})", result.0))
-    }
-}
-
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        if self.ours {
-            unsafe { CoUninitialize() };
-        }
-    }
-}
 
 /// Open the task scheduler and hand back the folder that holds the tasks.
 unsafe fn service_and_folder() -> Result<(ITaskService, ITaskFolder), String> {
@@ -111,9 +74,9 @@ pub fn remove() -> Result<(), String> {
 
 /// Register the logon task that starts this program at sign-in.
 ///
-/// The task runs with the highest rights the signed-in user has, and runs
-/// for whichever user signs in. The program to run is given as a path, not
-/// as a command line.
+/// The task runs with the highest rights the signed-in user has, for that
+/// user, and runs for as long as the user is signed in. The program to run
+/// is given as a path, not as a command line.
 pub fn install(exe_path: &str) -> Result<(), String> {
     let _apartment = Apartment::start()?;
     unsafe {
@@ -121,6 +84,23 @@ pub fn install(exe_path: &str) -> Result<(), String> {
         let definition: ITaskDefinition = service
             .NewTask(0)
             .map_err(|error| format!("the task could not be made ({error})"))?;
+
+        // Windows' own defaults for a new task are meant for maintenance
+        // jobs: it is not started while on battery, it is stopped when the
+        // machine switches to battery, and it is ended after three days.
+        // This task is the program's own start-up, so none of that applies.
+        let settings = definition
+            .Settings()
+            .map_err(|error| format!("the task settings could not be read ({error})"))?;
+        settings
+            .SetDisallowStartIfOnBatteries(VARIANT_BOOL::from(false))
+            .map_err(|error| format!("the task could not be allowed on battery ({error})"))?;
+        settings
+            .SetStopIfGoingOnBatteries(VARIANT_BOOL::from(false))
+            .map_err(|error| format!("the task could not be kept on battery ({error})"))?;
+        settings
+            .SetExecutionTimeLimit(&BSTR::from("PT0S"))
+            .map_err(|error| format!("the task could not be given no time limit ({error})"))?;
 
         // Run with the highest rights the user has, so the program starts
         // the same way whether it is signed in as an administrator or not.
@@ -130,7 +110,7 @@ pub fn install(exe_path: &str) -> Result<(), String> {
             .SetRunLevel(TASK_RUNLEVEL_HIGHEST)
             .map_err(|error| format!("the task could not be made to run with the highest rights ({error})"))?;
 
-        // At sign-in, for whichever user signs in.
+        // At sign-in, for the user who registers the task.
         definition
             .Triggers()
             .map_err(|error| format!("the task triggers could not be read ({error})"))?

@@ -2921,12 +2921,6 @@ pub fn join_command_line(args: &[String]) -> String {
         .join(" ")
 }
 
-/// Absolute path to a tool in the Windows system directory.
-///
-/// Spawning system tools by bare name lets Windows search this process's own
-/// directory and the current directory first, so a planted `powershell.exe`
-/// next to a portable copy — or in the folder a terminal was opened in — would
-/// run with our (possibly elevated) rights.
 /// Start a program.
 ///
 /// The standard library does the work here: it starts the program directly,
@@ -2982,15 +2976,6 @@ pub fn shell_open_file(path: &std::path::Path) -> bool {
     shell_open(&path.to_string_lossy())
 }
 
-/// Absolute path to a tool in the Windows directory.
-///
-/// The path is absolute on purpose: a program started by name is looked up
-/// along the search path, so a copy of it placed in the folder the program
-/// was started from would be run instead.
-pub fn system32_tool(name: &str) -> std::path::PathBuf {
-    system_root().join("System32").join(name)
-}
-
 /// Start a program without letting it open a console window.
 ///
 /// This program is a windowed one, so it has no console of its own. When
@@ -3005,12 +2990,6 @@ pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Comm
     let mut command = std::process::Command::new(program);
     command.creation_flags(CREATE_NO_WINDOW);
     command
-}
-
-fn system_root() -> std::path::PathBuf {
-    std::env::var_os("SystemRoot")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
 }
 
 /// Remove the elevated logon task, if one exists. Best effort: deleting it

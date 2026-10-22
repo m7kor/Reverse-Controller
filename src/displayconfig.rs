@@ -17,8 +17,7 @@
 //! Four things happen. The screens that could be on are read first. Windows
 //! is then asked whether the change is possible, and it is only made if it
 //! says yes. Then the change is made. Then the screens are read back to
-//! confirm the change took effect. A change that cannot be made leaves the
-//! screens exactly as they were.
+//! confirm the change took effect. A layout Windows refuses is never applied.
 
 use crate::actions::DisplayMode;
 use windows::Win32::Devices::Display::{
@@ -171,11 +170,10 @@ unsafe fn target_mode(
 
 /// The screens that should be on for the given layout.
 ///
-/// For a layout that shows every screen, the screens that are on now are
-/// the ones that stay on. For a layout that shows one kind of screen, the
-/// screens of that kind are the ones that stay on — including the
-/// computer's own screen when it is off at the moment, which is how it is
-/// turned back on.
+/// For a layout that shows every screen, every plugged-in screen is used,
+/// whether it is on at the moment or not — that is how a screen that was
+/// switched off is brought back. For a layout that shows one kind of screen,
+/// every plugged-in screen of that kind is used, for the same reason.
 ///
 /// This is the part that can be tested without a second screen, so it is
 /// kept apart from the calls into Windows.
@@ -190,13 +188,13 @@ fn wanted_screens(mode: DisplayMode, screens: &[ScreenInfo]) -> Vec<usize> {
         DisplayMode::External => screens
             .iter()
             .enumerate()
-            .filter(|(_, screen)| screen.available && screen.on && !screen.internal)
+            .filter(|(_, screen)| screen.available && !screen.internal)
             .map(|(index, _)| index)
             .collect(),
         DisplayMode::Extend | DisplayMode::Clone => screens
             .iter()
             .enumerate()
-            .filter(|(_, screen)| screen.on)
+            .filter(|(_, screen)| screen.available)
             .map(|(index, _)| index)
             .collect(),
     }
@@ -324,7 +322,7 @@ fn place_mode(
 /// Check that the screens are the ones that were asked for.
 fn verify(mode: DisplayMode, wanted: &[usize], before: &Setup, after: &Setup) -> Result<(), String> {
     if after.paths.iter().filter(|path| path.is_on()).count() == 0 {
-        return Err("the screens were all turned off, so they were put back".to_string());
+        return Err("the screens were all turned off afterwards".to_string());
     }
     let wanted_internal = wanted
         .iter()
@@ -343,18 +341,24 @@ fn verify(mode: DisplayMode, wanted: &[usize], before: &Setup, after: &Setup) ->
         .count();
     match mode {
         DisplayMode::Internal => {
-            if internal != wanted_internal || external != 0 {
-                return Err("another screen was left on, so the change was not made".to_string());
+            if external != 0 {
+                return Err("another screen was left on".to_string());
+            }
+            if internal != wanted_internal {
+                return Err("the built-in screen did not come on".to_string());
             }
         }
         DisplayMode::External => {
-            if external != wanted_external || internal != 0 {
-                return Err("the built-in screen was left on, so the change was not made".to_string());
+            if internal != 0 {
+                return Err("the built-in screen was left on".to_string());
+            }
+            if external != wanted_external {
+                return Err("the external screen did not come on".to_string());
             }
         }
         DisplayMode::Extend | DisplayMode::Clone => {
             if internal + external != wanted.len() {
-                return Err("the number of screens changed, so the change was not made".to_string());
+                return Err("a different number of screens came on".to_string());
             }
         }
     }
@@ -469,8 +473,26 @@ mod tests {
     }
 
     #[test]
+    fn external_only_brings_a_plugged_in_screen_back_on() {
+        // The built-in screen is on and the external one is plugged in but
+        // off, which is the projector case: asking for the external screen
+        // alone has to turn it on.
+        let screens = vec![screen(true, true, true), screen(true, false, false)];
+        assert_eq!(wanted_screens(DisplayMode::External, &screens), vec![1]);
+    }
+
+    #[test]
     fn extend_and_duplicate_keep_every_screen_that_is_on() {
         let screens = vec![screen(true, true, true), screen(true, true, false)];
+        assert_eq!(wanted_screens(DisplayMode::Extend, &screens), vec![0, 1]);
+        assert_eq!(wanted_screens(DisplayMode::Clone, &screens), vec![0, 1]);
+    }
+
+    #[test]
+    fn extending_turns_on_a_screen_that_is_plugged_in_but_off() {
+        // Plugging in a monitor and asking for Extend has to bring it on,
+        // the same way Windows' own display switch does.
+        let screens = vec![screen(true, true, true), screen(true, false, false)];
         assert_eq!(wanted_screens(DisplayMode::Extend, &screens), vec![0, 1]);
         assert_eq!(wanted_screens(DisplayMode::Clone, &screens), vec![0, 1]);
     }

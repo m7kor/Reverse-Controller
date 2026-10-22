@@ -57,7 +57,9 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// Show the user's language: the settings choice, else the Windows UI language.
 fn arabic_ui() -> bool {
-    let setting = crate::config::Config::load(&crate::config::default_config_path()).gui_language;
+    let setting = crate::config::Config::try_load(&crate::config::default_config_path())
+        .map(|config| config.gui_language)
+        .unwrap_or_default();
     match setting.to_ascii_lowercase().as_str() {
         "ar" => true,
         "en" => false,
@@ -346,6 +348,18 @@ fn remove_dir_tree(dir: &Path) {
             }
         }
     }
+    // The running program cannot delete its own file, and the folder cannot
+    // be removed while that file is still in it. Both go on Windows' list
+    // for the next restart, the file first so the folder is empty by then.
+    if let (Ok(exe), Ok(canonical_dir)) = (std::env::current_exe(), dir.canonicalize()) {
+        let inside = exe
+            .canonicalize()
+            .map(|exe| exe.starts_with(&canonical_dir))
+            .unwrap_or_else(|_| exe.starts_with(dir));
+        if inside {
+            schedule_removal_on_restart(&exe);
+        }
+    }
     schedule_removal_on_restart(dir);
 }
 
@@ -552,8 +566,8 @@ pub fn uninstall_command(quiet: bool) {
         RegDeleteTreeW(HKEY_LOCAL_MACHINE, wide(UNINSTALL_KEY).as_ptr());
         RegDeleteTreeW(HKEY_CURRENT_USER, wide(UNINSTALL_KEY).as_ptr());
     }
-    // The running program cannot delete itself: remove the folders a moment
-    // after this process has exited.
+    // The running program cannot delete itself: it and its folder are removed
+    // at the next restart. Other folders go straight away.
     for dir in [install_dir(), legacy_install_dir()].into_iter().flatten() {
         if !dir.exists() {
             continue;

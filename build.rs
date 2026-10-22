@@ -5,7 +5,7 @@
 //! SDK component.
 //!
 //! This is the one place the project still runs another program, and it is
-//! at build time only — the program itself now starts nothing. Putting a
+//! at build time only — the program itself starts no external tools. Putting a
 //! resource section into an executable is what the resource compiler is
 //! for; the standard library cannot do it, and the crates that can
 //! (`winresource`, `embed-resource`) run a resource compiler too. Dropping

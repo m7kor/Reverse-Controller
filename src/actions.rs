@@ -17,17 +17,6 @@ pub enum DisplayMode {
     Clone,
 }
 
-impl DisplayMode {
-    pub fn arg(self) -> &'static str {
-        match self {
-            DisplayMode::External => "/external",
-            DisplayMode::Internal => "/internal",
-            DisplayMode::Extend => "/extend",
-            DisplayMode::Clone => "/clone",
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Modifier {
     Back,
