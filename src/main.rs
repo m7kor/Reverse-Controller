@@ -38,13 +38,13 @@ pub mod amgp;
 #[cfg(feature = "gui")]
 pub mod arabic;
 mod bindings;
-  mod com;
-  mod config;
+mod com;
+mod config;
 #[cfg(feature = "gui")]
 mod calibration;
-  mod doctor;
-  mod displayconfig;
-  mod engine;
+mod doctor;
+mod displayconfig;
+mod engine;
 mod gamepads;
 mod install;
 #[cfg(feature = "gui")]
@@ -56,8 +56,9 @@ mod platform;
 pub mod predict;
 mod profiles;
 mod runtime_status;
-  mod storage;
-  mod taskscheduler;
+mod snap_overlay;
+mod storage;
+mod taskscheduler;
 pub mod sound;
 mod tray;
 mod vknav;
@@ -506,6 +507,7 @@ fn main() {
     // Spawn minimalist native OSD / HUD overlay
     osd::spawn();
     osd::set_osd_enabled(config.osd_enabled);
+    snap_overlay::spawn();
     sound::set_sfx_enabled(config.keyboard.mechanical_sfx);
     match &load_outcome {
         config::LoadOutcome::RestoredBackup { .. } => {

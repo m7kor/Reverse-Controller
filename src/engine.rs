@@ -281,8 +281,35 @@ fn scroll_ticks(
     (ticks_x, ticks_y)
 }
 
-/// AltSnap speed multiplier for a given raw stick magnitude.
+/// The movement of a window, or of one of its sides, in one frame of stick
+/// input.
 ///
+/// The stick is measured from the edge of its dead zone, not from the centre.
+/// Raw input starts at the dead-zone radius, which on a typical pad is a
+/// quarter of the axis, so mapping it raw would have the window set off at a
+/// quarter of its top speed the instant the stick left the middle. Measuring
+/// from the dead zone lets fine positioning start from a standstill, while
+/// full deflection still gives the whole speed. The direction is normalised
+/// first, so a diagonal push is no faster than a straight one.
+fn window_stick_delta(axes: (f32, f32), deadzone: f32, speed: f32, dt: f64) -> (f32, f32) {
+    let (x, y) = axes;
+    let mag = (x * x + y * y).sqrt();
+    if mag <= deadzone || mag == 0.0 {
+        return (0.0, 0.0);
+    }
+    let push = ((mag - deadzone) / (32767.0 - deadzone).max(1.0)).clamp(0.0, 1.0);
+    // A slight curve gives the first part of the travel finer control without
+    // leaving a full push feeling slow.
+    let push = push.powf(1.35);
+    let (ux, uy) = (x / mag, y / mag);
+    (
+        ux * speed * push * dt as f32,
+        // XInput Y grows upwards, screen Y grows downwards.
+        -uy * speed * push * dt as f32,
+    )
+}
+
+/// AltSnap speed multiplier for a given raw stick magnitude.
 /// Pushing the stick hard turns it into a precision tool: the per-frame step
 /// shrinks as deflection grows, so a fast drag stays smooth but can no longer
 /// skip past a small target. The curve is continuous — exactly `1.0` at
@@ -383,6 +410,29 @@ fn window_layer_action(button: u16) -> Option<Action> {
         B_DPAD_DOWN => Action::MinimizeWindow,
         _ => return None,
     })
+}
+
+/// Does this window action move, resize, roll up or close the window?
+///
+/// Such an action cannot be combined with a stick gesture: the gesture state
+/// still holds the old rectangle and would ask the window straight back to
+/// where it was. The gesture is ended instead, so the action wins.
+fn window_action_changes_geometry(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::SnapWindowLeft
+            | Action::SnapWindowRight
+            | Action::MaximizeWindow
+            | Action::MinimizeWindow
+            | Action::WindowCloseUnderCursor
+            | Action::WindowToggleRoll
+            | Action::WindowToggleMaximizeUnderCursor
+            | Action::WindowMinimizeUnderCursor
+            | Action::WindowSnapTopLeft
+            | Action::WindowSnapTopRight
+            | Action::WindowSnapBottomLeft
+            | Action::WindowSnapBottomRight
+    )
 }
 
 /// A saved profile is addressed by a bare file stem. Anything that could escape
@@ -505,10 +555,13 @@ pub struct Engine {
     /// Buttons held when the layer closed, ignored until released so they
     /// cannot leak into the normal bindings.
     window_suppress_buttons: u16,
-    /// Both sticks must return to centre once after entering the layer, so a
-    /// stick already deflected (e.g. while steering the pointer) cannot grab
-    /// and move a window the instant the bumpers go down.
-    window_sticks_armed: bool,
+    /// Each stick must return to centre once after entering the layer, so a
+    /// stick already deflected cannot grab a window the instant the bumpers
+    /// go down. They are tracked apart: steering the pointer with the left
+    /// stick while entering must not stop the right stick from moving a
+    /// window (and the other way round).
+    window_drag_armed: bool,
+    window_resize_armed: bool,
     toggle_chord_down: bool,
     nav_grid_active: bool,
     nav_mouse_down: bool,
@@ -516,6 +569,10 @@ pub struct Engine {
     was_fullscreen_paused: bool,
     stick_drag_state: Option<StickDragState>,
     stick_resize_state: Option<StickResizeState>,
+    /// After a window disappears mid-gesture, the stick is usually still
+    /// deflected. Refuse new grabs briefly so it cannot instantly latch onto
+    /// whatever window is now under the parked pointer.
+    window_grab_blocked_until: std::time::Instant,
     missed_polls: u32,
 }
 
@@ -583,22 +640,100 @@ pub struct Engine {
 
   struct StickDragState {
       hwnd: usize,
+      /// Where the window was when it was picked up, so Back can put it back.
+      start: (i32, i32, i32, i32),
+      /// A maximized window is restored to be moved; Back puts it back.
+      was_zoomed: bool,
       pos_x: f32,
       pos_y: f32,
       width: i32,
       height: i32,
+      /// Invisible resize border of the window, per side. Snapping the outer
+      /// rectangle to a screen edge would leave a gap; the visible edge is
+      /// what has to line up.
+      borders: (i32, i32, i32, i32),
+      /// Where the pointer was last warped to while the window was moved.
+      /// Warping it on every frame churns the whole desktop's mouse input;
+      /// it only has to stay near the window.
+      last_warp: Option<(i32, i32)>,
       /// How the requests to the window are kept in step with it.
       sync: WindowSync,
+  }
+
+  /// The sides of a window that a controller resize is moving.
+  ///
+  /// They are chosen when the window is picked up, from the direction the
+  /// stick was pushed, and then stay put for the gesture: the window is
+  /// grabbed by a corner or an edge the way a border is grabbed with a
+  /// mouse. Pushing the stick away from the window grows it, pulling back
+  /// shrinks it. Returning the stick to the middle lets go; a new push picks
+  /// a new corner.
+  #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+  struct ResizeEdges {
+      left: bool,
+      top: bool,
+      right: bool,
+      bottom: bool,
+  }
+
+  impl ResizeEdges {
+      fn any(self) -> bool {
+          self.left || self.top || self.right || self.bottom
+      }
+
+      /// The overlay's order: left, top, right, bottom.
+      fn overlay(self) -> (bool, bool, bool, bool) {
+          (self.left, self.top, self.right, self.bottom)
+      }
+
+      /// Which sides the initial push grabs.
+      ///
+      /// A cardinal push takes one side. A diagonal push (neither axis more
+      /// than 1.5 times the other) takes the corner between them. Raw XInput
+      /// Y grows upwards, so pushing up grabs the top side.
+      fn from_stick(x: f32, y: f32) -> Option<Self> {
+          let ax = x.abs();
+          let ay = y.abs();
+          if ax == 0.0 && ay == 0.0 {
+              return None;
+          }
+          let horizontal = ay <= ax * 1.5;
+          let vertical = ax <= ay * 1.5;
+          let mut edges = Self::default();
+          if horizontal {
+              edges.right = x > 0.0;
+              edges.left = x < 0.0;
+          }
+          if vertical {
+              edges.top = y > 0.0;
+              edges.bottom = y < 0.0;
+          }
+          edges.any().then_some(edges)
+      }
   }
 
   #[derive(Clone, Debug)]
   struct StickResizeState {
       hwnd: usize,
-      quadrant: crate::altsnap::ResizeQuadrant,
-      pos_x: f32,
-      pos_y: f32,
-      width: f32,
-      height: f32,
+      /// The window's outer rectangle as the last request left it.
+      rect: (f32, f32, f32, f32),
+      /// The sides the stick grabbed, fixed for the gesture.
+      edges: ResizeEdges,
+      /// The farthest each visible side may travel: the screen edge, or
+      /// where the side already was if the window arrived larger than the
+      /// screen. A side may always be pulled inward from this.
+      limits: (f32, f32, f32, f32),
+      /// Where the window was before the resize, for Back.
+      origin: (i32, i32, i32, i32),
+      /// A maximized window is restored to be resized; Back puts it back.
+      was_zoomed: bool,
+      /// The invisible resize border, so the visible frame is what meets the
+      /// screen and what the outline draws.
+      borders: (i32, i32, i32, i32),
+      /// The outline last sent, and when the next one may be sent. The
+      /// overlay repaints a whole window, so it is not fed at 125 Hz.
+      outline: Option<(i32, i32, i32, i32)>,
+      next_outline: std::time::Instant,
       /// How the requests to the window are kept in step with it.
       sync: WindowSync,
   }
@@ -675,7 +810,9 @@ impl Engine {
             window_layer: false,
             window_prev_buttons: 0,
             window_suppress_buttons: 0,
-            window_sticks_armed: false,
+            window_drag_armed: false,
+            window_resize_armed: false,
+            window_grab_blocked_until: std::time::Instant::now(),
             toggle_chord_down: false,
             nav_grid_active: false,
             nav_mouse_down: false,
@@ -1536,9 +1673,10 @@ impl Engine {
         self.window_layer = true;
         self.window_prev_buttons = buttons;
         self.window_suppress_buttons = 0;
-        self.window_sticks_armed = false;
+        self.window_drag_armed = false;
+        self.window_resize_armed = false;
         self.rumble_pulse(12000, 14000, 0.05);
-        crate::osd::show_info("▣", "Window mode", "Right stick move · Left stick resize");
+        crate::osd::show_info("▣", "Window mode", "R move · L resize · D-pad snaps");
     }
 
     /// Leave the window layer, finishing an in-progress move/resize so it can
@@ -1546,6 +1684,7 @@ impl Engine {
     fn exit_window_layer(&mut self, buttons: u16, dt: f64) {
         self.window_drag((0.0, 0.0), dt, self.stick_dead_zone(Input::RightStick));
         self.window_resize((0.0, 0.0), dt, self.stick_dead_zone(Input::LeftStick));
+        crate::snap_overlay::hide();
         self.release_layer_entry();
         self.window_layer = false;
         self.window_prev_buttons = 0;
@@ -1567,34 +1706,150 @@ impl Engine {
         self.next_mods = 0;
     }
 
+    /// Put a moved or resized window back where it was picked up and drop the
+    /// gesture. Unlike letting the stick go, this does not snap.
+    fn cancel_window_gesture(&mut self) -> bool {
+        fn restore(hwnd: usize, rect: (i32, i32, i32, i32)) {
+            unsafe {
+                #[link(name = "user32")]
+                extern "system" {
+                    fn SetWindowPos(
+                        hWnd: *mut std::ffi::c_void,
+                        after: *mut std::ffi::c_void,
+                        x: i32,
+                        y: i32,
+                        cx: i32,
+                        cy: i32,
+                        flags: u32,
+                    ) -> i32;
+                }
+                SetWindowPos(
+                    hwnd as _,
+                    std::ptr::null_mut(),
+                    rect.0,
+                    rect.1,
+                    rect.2.max(1),
+                    rect.3.max(1),
+                    0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */
+                        | 0x4000, /* SWP_ASYNCWINDOWPOS */
+                );
+            }
+        }
+
+        /// A window that was maximized when it was picked up has nothing to
+        /// restore to a rectangle: put it back maximized instead.
+        fn put_back(hwnd: usize, was_zoomed: bool, rect: (i32, i32, i32, i32)) {
+            if was_zoomed {
+                crate::altsnap::snap_window(hwnd as _, crate::altsnap::SnapQuadrant::Maximize);
+            } else {
+                restore(hwnd, rect);
+            }
+        }
+
+        if let Some(state) = self.stick_drag_state.take() {
+            put_back(state.hwnd, state.was_zoomed, state.start);
+            // Require the stick to be centred again, or the still-deflected
+            // one would pick a window straight back up.
+            self.window_drag_armed = false;
+            self.window_resize_armed = false;
+            crate::snap_overlay::hide();
+            crate::osd::show_info("↺", "Move cancelled", "Window put back");
+            return true;
+        }
+        if let Some(state) = self.stick_resize_state.take() {
+            put_back(state.hwnd, state.was_zoomed, state.origin);
+            self.window_drag_armed = false;
+            self.window_resize_armed = false;
+            crate::snap_overlay::hide();
+            crate::osd::show_info("↺", "Resize cancelled", "Window put back");
+            return true;
+        }
+        false
+    }
+
+    /// The window the layer is working on, if there is one.
+    ///
+    /// A gesture wins over the pointer: while a window is being resized, the
+    /// edge moves away from the pointer, and an action meant for that window
+    /// must not land on whatever happens to be under the pointer by then.
+    fn window_layer_target(&self) -> Option<usize> {
+        self.stick_drag_state
+            .as_ref()
+            .map(|state| state.hwnd)
+            .or_else(|| self.stick_resize_state.as_ref().map(|state| state.hwnd))
+            .or_else(|| crate::altsnap::get_window_under_cursor().map(|hwnd| hwnd as usize))
+    }
+
+    /// Drop a stick gesture without putting the window back.
+    ///
+    /// Used when another action has just moved or closed the window: the
+    /// held rectangle is stale, and the gesture would drag the window back.
+    /// The stick has to be centred again before it can pick a window up.
+    fn end_window_gesture(&mut self) {
+        let active = self.stick_drag_state.is_some() || self.stick_resize_state.is_some();
+        self.stick_drag_state = None;
+        self.stick_resize_state = None;
+        self.window_drag_armed = false;
+        self.window_resize_armed = false;
+        if active {
+            crate::snap_overlay::hide();
+        }
+    }
+
     /// While the layer is held: sticks move/resize, face buttons and D-pad act.
     #[allow(clippy::too_many_arguments)]
     fn feed_window_layer(&mut self, buttons: u16, lx: f32, ly: f32, rx: f32, ry: f32, now: f64, dt: f64) {
         let pressed = buttons & !self.window_prev_buttons;
         self.window_prev_buttons = buttons;
         let idx = self.config.controller.controller_index;
+        // Only look for a window when a button was actually pressed: the
+        // layer is fed every frame, and the pointer lookup is a system call.
+        let target = if pressed != 0 { self.window_layer_target() } else { None };
         for bit in [
             B_A, B_B, B_X, B_Y, B_START,
             B_DPAD_LEFT, B_DPAD_RIGHT, B_DPAD_UP, B_DPAD_DOWN,
         ] {
             if pressed & bit != 0 {
                 if let Some(action) = window_layer_action(bit) {
-                    on_pressed(&action, &mut self.key, &self.xinput, idx, now, None);
+                    on_pressed(&action, &mut self.key, &self.xinput, idx, now, None, target);
+                    if window_action_changes_geometry(&action) {
+                        self.end_window_gesture();
+                    }
                 }
             }
         }
-        if !self.window_sticks_armed {
-            let left = (lx * lx + ly * ly).sqrt();
-            let right = (rx * rx + ry * ry).sqrt();
-            if left <= self.stick_dead_zone(Input::LeftStick)
-                && right <= self.stick_dead_zone(Input::RightStick)
-            {
-                self.window_sticks_armed = true;
-            }
+        if pressed & B_BACK != 0 {
+            self.cancel_window_gesture();
         }
-        if self.window_sticks_armed {
-            self.window_drag((rx, ry), dt, self.stick_dead_zone(Input::RightStick));
-            self.window_resize((lx, ly), dt, self.stick_dead_zone(Input::LeftStick));
+        let left_zone = self.stick_dead_zone(Input::LeftStick);
+        let right_zone = self.stick_dead_zone(Input::RightStick);
+        if !self.window_drag_armed && (rx * rx + ry * ry).sqrt() <= right_zone {
+            self.window_drag_armed = true;
+        }
+        if !self.window_resize_armed && (lx * lx + ly * ly).sqrt() <= left_zone {
+            self.window_resize_armed = true;
+        }
+        // A stick that has not been centred yet is fed nothing, so it cannot
+        // grab a window; the other stick is unaffected.
+        let drag = if self.window_drag_armed { (rx, ry) } else { (0.0, 0.0) };
+        let resize = if self.window_resize_armed { (lx, ly) } else { (0.0, 0.0) };
+        // Only one window is handled at a time. Both sticks used to feed
+        // their own window state every frame: moving and resizing then
+        // fought over the same window, and after a move the resize picked
+        // its edge from the cursor, which the move had parked on the
+        // title bar. Whichever stick picked a window up first keeps it
+        // until it is let go.
+        if self.stick_drag_state.is_some() {
+            self.window_drag(drag, dt, right_zone);
+            self.window_resize((0.0, 0.0), dt, left_zone);
+        } else if self.stick_resize_state.is_some() {
+            self.window_resize(resize, dt, left_zone);
+            self.window_drag((0.0, 0.0), dt, right_zone);
+        } else {
+            self.window_drag(drag, dt, right_zone);
+            if self.stick_drag_state.is_none() {
+                self.window_resize(resize, dt, left_zone);
+            }
         }
     }
 
@@ -1609,9 +1864,14 @@ impl Engine {
                 self.mouse_scroll(axes, dt, *flip_y != self.config.mouse.scroll_flip_y)
             }
             Action::WindowDrag => {
+                // The same one-window rule as the window layer: when both
+                // sticks are bound to window actions, the first one to pick a
+                // window up keeps it.
+                let axes = if self.stick_resize_state.is_some() { (0.0, 0.0) } else { axes };
                 self.window_drag(axes, dt, self.stick_dead_zone(input));
             }
             Action::WindowResize => {
+                let axes = if self.stick_drag_state.is_some() { (0.0, 0.0) } else { axes };
                 self.window_resize(axes, dt, self.stick_dead_zone(input));
             }
             _ => {}
@@ -1638,9 +1898,148 @@ impl Engine {
         }
     }
 
+    /// The window an action was aimed at by the caller, if it is still alive.
+    ///
+    /// While a window is being moved or resized, the pointer can drift off it
+    /// (a resize grows away from the pointer), so the layer hands the actions
+    /// the window it is working on instead of looking under the pointer.
+    fn explicit_window(target: Option<usize>) -> Option<*mut std::ffi::c_void> {
+        target
+            .map(|hwnd| hwnd as *mut std::ffi::c_void)
+            .filter(|hwnd| crate::altsnap::window_alive(*hwnd))
+    }
+
+    /// The window an action should act on: the one it was aimed at, or the
+    /// one under the pointer.
+    fn action_window(target: Option<usize>) -> Option<*mut std::ffi::c_void> {
+        Self::explicit_window(target).or_else(crate::altsnap::get_window_under_cursor)
+    }
+
+    /// Is the window exactly where the gesture wants it, and was that already
+    /// the last thing it was asked for?
+    ///
+    /// A window that is being held still would otherwise be sent a
+    /// `SetWindowPos` on every frame, which is a context switch into the
+    /// window's process for no change at all.
+    fn window_is_already_there(
+        actual: (i32, i32, i32, i32),
+        intent: (i32, i32, i32, i32),
+        asked: (i32, i32, i32, i32),
+    ) -> bool {
+        actual == intent && asked == intent
+    }
+
+    /// The free position after the screen clamp has had its say.
+    ///
+    /// The drawn position is a whole pixel, but the free position is not: the
+    /// fraction is what makes a slow stick move the window smoothly instead
+    /// of in one-pixel steps. Only the clamp's correction is carried back.
+    fn clamp_free_position(
+        free: (f32, f32),
+        display: (i32, i32),
+        clamped: (i32, i32),
+    ) -> (f32, f32) {
+        (
+            free.0 + (clamped.0 - display.0) as f32,
+            free.1 + (clamped.1 - display.1) as f32,
+        )
+    }
+
+    /// Is this still a window that can be moved or resized?
+    fn window_is_live(hwnd: usize) -> bool {
+        unsafe {
+            #[link(name = "user32")]
+            extern "system" {
+                fn IsWindow(hWnd: *mut std::ffi::c_void) -> i32;
+                fn IsIconic(hWnd: *mut std::ffi::c_void) -> i32;
+                fn IsZoomed(hWnd: *mut std::ffi::c_void) -> i32;
+            }
+            // A window that became maximized mid-gesture would ignore the
+            // move/resize requests and keep the sync loop waiting forever.
+            IsWindow(hwnd as _) != 0 && IsIconic(hwnd as _) == 0 && IsZoomed(hwnd as _) == 0
+        }
+    }
+
+    /// Where the magnet puts a window edge, if it is holding.
+    ///
+    /// `pos` and `size` are the visible rectangle, and `leading` selects the
+    /// left/top edge rather than the right/bottom one. The magnet holds while
+    /// the edge is inside the band and the stick is not pulling away from the
+    /// edge. It is only ever applied to the frame that is drawn: the free
+    /// position keeps moving underneath, so pulling away lets go at once and
+    /// pushing on takes the window past the edge to the next monitor.
+    fn magnet_edge(
+        pos: f32,
+        size: f32,
+        work_start: f32,
+        work_end: f32,
+        delta: f32,
+        snap: f32,
+        leading: bool,
+    ) -> Option<f32> {
+        if leading {
+            (delta <= 0.0 && pos >= work_start && pos - work_start <= snap).then_some(work_start)
+        } else {
+            let end = pos + size;
+            (delta >= 0.0 && end <= work_end && work_end - end <= snap).then_some(work_end - size)
+        }
+    }
+
+    /// The visible frame with the screen edges it has gripped applied.
+    ///
+    /// `vis` is the free visible rectangle, `work` the work area and `delta`
+    /// the movement of this frame. The band grows with the movement, because
+    /// a window can travel further in one frame than a fixed band is wide,
+    /// and it would be jumped over at speed. Once one axis is gripped the
+    /// other is caught from a wider corner band, so a window aimed at a
+    /// corner sticks there instead of sliding past it.
+    fn magnet_frame(
+        vis: (f32, f32, f32, f32),
+        work: (f32, f32, f32, f32),
+        delta: (f32, f32),
+        snap: f32,
+    ) -> (f32, f32) {
+        let (vx, vy, vw, vh) = vis;
+        let (wx, wy, ww, wh) = work;
+        let (dx, dy) = delta;
+        let (wr, wb) = (wx + ww, wy + wh);
+        let band_x = snap.max(dx.abs() * 1.5).max(1.0);
+        let band_y = snap.max(dy.abs() * 1.5).max(1.0);
+        let corner_x = (snap * 2.5).max(band_x * 1.5);
+        let corner_y = (snap * 2.5).max(band_y * 1.5);
+        let axis = |pos: f32, size: f32, start: f32, end: f32, delta: f32, band: f32| {
+            Self::magnet_edge(pos, size, start, end, delta, band, true)
+                .or_else(|| Self::magnet_edge(pos, size, start, end, delta, band, false))
+        };
+        let x = axis(vx, vw, wx, wr, dx, band_x);
+        let y = axis(vy, vh, wy, wb, dy, band_y);
+        let x = match (x, y) {
+            (None, Some(_)) => axis(vx, vw, wx, wr, dx, corner_x),
+            _ => x,
+        };
+        let y = match (x, y) {
+            (Some(_), None) => axis(vy, vh, wy, wb, dy, corner_y),
+            _ => y,
+        };
+        (x.unwrap_or(vx), y.unwrap_or(vy))
+    }
+
     /// Continuous window drag / move driven by stick (native AltSnap replacement).
-    fn window_drag(&mut self, axes: (f32, f32), dt: f64, deadzone: f32) {        let (x, y) = axes;
+    fn window_drag(&mut self, axes: (f32, f32), dt: f64, deadzone: f32) {
+        let (x, y) = axes;
         let mag = (x * x + y * y).sqrt();
+        // The window may have been closed (or minimised) while it was being
+        // dragged. Continuing would send requests nowhere and keep warping
+        // the pointer to a window that is no longer there.
+        if self
+            .stick_drag_state
+            .as_ref()
+            .is_some_and(|state| !Self::window_is_live(state.hwnd))
+        {
+            self.stick_drag_state = None;
+            self.window_grab_blocked_until =
+                std::time::Instant::now() + std::time::Duration::from_millis(400);
+        }
         // A window that has been picked up is only put down once the stick
         // has come back well inside the dead zone. A stick hovering at the
         // edge of the dead zone would otherwise put the window down and
@@ -1650,47 +2049,18 @@ impl Engine {
             if mag <= deadzone || mag == 0.0 {
                 return;
             }
-        } else if !crate::altsnap::still_held(mag, deadzone) {
-            if let Some(state) = self.stick_drag_state.take() {
-                if self.config.altsnap.auto_maximize {
-                    let cur_x = state.pos_x.round() as i32;
-                    let cur_y = state.pos_y.round() as i32;
-                    let (wa_x, wa_y, wa_w, wa_h) = crate::platform::work_area_at(cur_x + state.width / 2, cur_y + 20);
-                    let wa_right = wa_x + wa_w;
-                    let wa_bottom = wa_y + wa_h;
-
-                    unsafe {
-                        #[link(name = "user32")]
-                        extern "system" {
-                            fn ShowWindowAsync(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
-                        }
-                        if cur_y <= wa_y {
-                            ShowWindowAsync(state.hwnd as _, 3 /* SW_MAXIMIZE */);
-                        } else if cur_x <= wa_x && cur_y <= wa_y + 40 {
-                            crate::altsnap::snap_window(state.hwnd as _, crate::altsnap::SnapQuadrant::TopLeft);
-                        } else if cur_x + state.width >= wa_right && cur_y <= wa_y + 40 {
-                            crate::altsnap::snap_window(state.hwnd as _, crate::altsnap::SnapQuadrant::TopRight);
-                        } else if cur_x <= wa_x && cur_y + state.height >= wa_bottom - 40 {
-                            crate::altsnap::snap_window(state.hwnd as _, crate::altsnap::SnapQuadrant::BottomLeft);
-                        } else if cur_x + state.width >= wa_right && cur_y + state.height >= wa_bottom - 40 {
-                            crate::altsnap::snap_window(state.hwnd as _, crate::altsnap::SnapQuadrant::BottomRight);
-                        } else if cur_x <= wa_x {
-                            crate::altsnap::snap_window(state.hwnd as _, crate::altsnap::SnapQuadrant::LeftHalf);
-                        } else if cur_x + state.width >= wa_right {
-                            crate::altsnap::snap_window(state.hwnd as _, crate::altsnap::SnapQuadrant::RightHalf);
-                        }
-                    }
-                }
+            if std::time::Instant::now() < self.window_grab_blocked_until {
+                return;
             }
+        } else if !crate::altsnap::still_held(mag, deadzone) {
+            // Let go. Snapping and maximizing are the D-pad's job; the stick
+            // just puts the window where it was left.
+            self.stick_drag_state = None;
             return;
         }
 
-        let speed = 900.0f32; // smooth window move speed in pixels/s
-        let dx = (x / 32767.0) * speed * dt as f32;
-        let dy = (-y / 32767.0) * speed * dt as f32; // Invert stick Y for screen Y
-
-        let snap_dist = self.config.altsnap.snap_distance;
-        let snap_edges = self.config.altsnap.snap_to_edges;
+        let speed = 1200.0f32; // pixels/s at full deflection
+        let (dx, dy) = window_stick_delta((x, y), deadzone, speed, dt);
 
         let state = match self.stick_drag_state.as_mut() {
             Some(s) => s,
@@ -1715,7 +2085,8 @@ impl Engine {
                         ) -> i32;
                     }
                     SetForegroundWindow(hwnd);
-                    let (win_x, win_y, win_w, win_h) = if IsZoomed(hwnd) != 0 {
+                    let zoomed = IsZoomed(hwnd) != 0;
+                    let (win_x, win_y, win_w, win_h) = if zoomed {
                         let mut wp: crate::altsnap::WINDOWPLACEMENT = std::mem::zeroed();
                         wp.length = std::mem::size_of::<crate::altsnap::WINDOWPLACEMENT>() as u32;
                         let (mut rw, mut rh) = (960, 600);
@@ -1757,10 +2128,14 @@ impl Engine {
 
                     self.stick_drag_state = Some(StickDragState {
                         hwnd: hwnd as usize,
+                        start: (win_x, win_y, win_w, win_h),
+                        was_zoomed: zoomed,
                         pos_x: win_x as f32,
                         pos_y: win_y as f32,
                         width: win_w,
                         height: win_h,
+                        borders: crate::altsnap::window_borders(hwnd),
+                        last_warp: None,
                         sync: WindowSync::new((win_x, win_y, win_w, win_h)),
                     });
                 }
@@ -1771,55 +2146,75 @@ impl Engine {
             }
         };
 
+        // Free movement with a light grip at the screen edges and corners:
+        // there is no zone to snap to on release, and the D-pad is what snaps
+        // and maximizes. The grip is applied to the drawn position only (see
+        // `magnet_frame`), never written back into the free position.
         state.pos_x += dx;
         state.pos_y += dy;
 
         let mut display_x = state.pos_x.round() as i32;
         let mut display_y = state.pos_y.round() as i32;
 
-        if snap_edges && snap_dist > 0 {
-            let mut pt = crate::altsnap::POINT::default();
-            unsafe {
-                #[link(name = "user32")]
-                extern "system" {
-                    fn GetCursorPos(lpPoint: *mut crate::altsnap::POINT) -> i32;
-                }
-                GetCursorPos(&mut pt);
-            }
-            let (wa_x, wa_y, wa_w, wa_h) = crate::platform::work_area_at(pt.x, pt.y);
-            let wa_right = wa_x + wa_w;
-            let wa_bottom = wa_y + wa_h;
-
-            if state.width < wa_w - snap_dist * 3 {
-                if (display_x - wa_x).abs() <= snap_dist {
-                    display_x = wa_x;
-                } else if (display_x + state.width - wa_right).abs() <= snap_dist {
-                    display_x = wa_right - state.width;
-                }
-            }
-
-            if state.height < wa_h - snap_dist * 3 {
-                if (display_y - wa_y).abs() <= snap_dist {
-                    display_y = wa_y;
-                } else if (display_y + state.height - wa_bottom).abs() <= snap_dist {
-                    display_y = wa_bottom - state.height;
-                }
-            }
-        }
-
         // A window that is dragged off the screen cannot be picked up
-        // again, so a strip of it is kept on the screen.
-        {
-            let (wa_x, wa_y, wa_w, wa_h) =
-                crate::platform::work_area_at(display_x + state.width / 2, display_y + state.height / 2);
-            let (clamped_x, clamped_y, _, _) = crate::altsnap::clamp_to_work_area(
-                (display_x, display_y, state.width, state.height),
-                (wa_x, wa_y, wa_w, wa_h),
+        // again, so a strip of it is kept on the screen. The work area is
+        // taken at the window's centre, so the window can be carried to
+        // another monitor and is then kept on that one. The clamp is a hard
+        // limit, so its correction is applied to the free position as well;
+        // a frame that the clamp leaves alone must not be rounded into the
+        // free position, or slow movement would lose its fraction every
+        // frame and the window would step a pixel at a time instead of
+        // gliding.
+        let (wa_x, wa_y, wa_w, wa_h) = crate::platform::work_area_at(
+            display_x + state.width / 2,
+            display_y + state.height / 2,
+        );
+        let (clamped_x, clamped_y, _, _) = crate::altsnap::clamp_to_work_area(
+            (display_x, display_y, state.width, state.height),
+            (wa_x, wa_y, wa_w, wa_h),
+        );
+        let (free_x, free_y) = Self::clamp_free_position(
+            (state.pos_x, state.pos_y),
+            (display_x, display_y),
+            (clamped_x, clamped_y),
+        );
+        state.pos_x = free_x;
+        state.pos_y = free_y;
+        display_x = clamped_x;
+        display_y = clamped_y;
+
+        // Grip the screen's edges: a window that comes up to an edge is
+        // lined up with it, and stays lined up while the stick is still.
+        // Pulling the stick away lets go at once, and pushing on carries the
+        // window past the edge to the next monitor, because the magnet is
+        // only ever applied to what is drawn, never written back as the
+        // window's position.
+        let snap_edges = self.config.altsnap.snap_to_edges;
+        let snap_dist = self.config.altsnap.snap_distance;
+        if snap_edges && snap_dist > 0 {
+            let (border_left, border_top, border_right, border_bottom) = state.borders;
+            let vis_w = (state.width - border_left - border_right).max(1);
+            let vis_h = (state.height - border_top - border_bottom).max(1);
+            let free = (
+                (display_x + border_left) as f32,
+                (display_y + border_top) as f32,
+                vis_w as f32,
+                vis_h as f32,
             );
-            display_x = clamped_x;
-            display_y = clamped_y;
-            state.pos_x = display_x as f32;
-            state.pos_y = display_y as f32;
+            let (mx, my) = Self::magnet_frame(
+                free,
+                (wa_x as f32, wa_y as f32, wa_w as f32, wa_h as f32),
+                (dx, dy),
+                snap_dist as f32,
+            );
+            // A window that is already wider or taller than the screen has
+            // no inside to line up from; leave that axis alone.
+            if vis_w < wa_w - snap_dist * 3 {
+                display_x = mx.round() as i32 - border_left;
+            }
+            if vis_h < wa_h - snap_dist * 3 {
+                display_y = my.round() as i32 - border_top;
+            }
         }
 
         // The window is only asked to move once it has got there. A program
@@ -1827,9 +2222,23 @@ impl Engine {
         // request every frame, and it would fall further and further behind
         // while the window is being dragged.
         let actual = Self::window_rect_of(state.hwnd).unwrap_or(state.sync.asked);
-        let (ready, stalled) = state
-            .sync
-            .ready(actual, (display_x, display_y, state.width, state.height));
+        if (state.width, state.height) != (actual.2, actual.3) {
+            // Moving a window to a monitor with a different scaling factor
+            // resizes it (Windows' own DPI change), and a program may resize
+            // itself too. The drag never sets the size, so follow the window;
+            // otherwise the clamp, the magnet and the border compensation
+            // would all work from the size it used to be.
+            state.width = actual.2;
+            state.height = actual.3;
+            state.borders = crate::altsnap::window_borders(state.hwnd as _);
+        }
+        // Holding the stick still used to send the window the same position
+        // every frame, a context switch into the window's process for nothing.
+        let intent = (display_x, display_y, state.width, state.height);
+        if Self::window_is_already_there(actual, intent, state.sync.asked) {
+            return;
+        }
+        let (ready, stalled) = state.sync.ready(actual, intent);
         if stalled {
             // The window is not going where it is asked to go. Take it where
             // it actually is and carry on from there.
@@ -1866,194 +2275,308 @@ impl Engine {
             );
             state.sync.asked = (display_x, display_y, state.width, state.height);
             state.sync.asked_once = true;
-            crate::win32::set_cursor_pos(display_x + state.width / 2, (display_y + 15).max(0));
+            // Keep the pointer near the window being moved, but not on every
+            // frame: each warp is a system-wide mouse move, and at the loop's
+            // 125 Hz that churn costs more than it buys. A few dozen pixels
+            // of lag still leaves the pointer well inside the window.
+            if state.last_warp.is_none_or(|(wx, wy)| {
+                (display_x - wx).abs() >= 32 || (display_y - wy).abs() >= 32
+            }) {
+                state.last_warp = Some((display_x, display_y));
+                // Y is deliberately not clamped to zero: a monitor above the
+                // primary one lives at negative coordinates, and clamping put
+                // the pointer on the primary screen instead of on the window.
+                crate::win32::set_cursor_pos(display_x + state.width / 2, display_y + 15);
+            }
         }
     }
 
-    /// Continuous window resize driven by stick from closest quadrant (AltSnap).
+    /// Say which side a resize grabbed, and how to grow or shrink it.
+    ///
+    /// The outline colours the grabbed sides, but a colour alone does not
+    /// tell a first-time user which way the window will move. A short toast
+    /// names the side and the two directions.
+    fn announce_resize(edges: ResizeEdges) {
+        let side = match (edges.left, edges.top, edges.right, edges.bottom) {
+            (true, true, _, _) => "Top-left corner",
+            (true, _, _, true) => "Bottom-left corner",
+            (_, true, true, _) => "Top-right corner",
+            (_, _, true, true) => "Bottom-right corner",
+            (true, _, _, _) => "Left edge",
+            (_, true, _, _) => "Top edge",
+            (_, _, true, _) => "Right edge",
+            _ => "Bottom edge",
+        };
+        crate::osd::show_info("⤢", side, "Away grows · back shrinks");
+    }
+
+    /// Continuous window resize from the left stick, worked the way a mouse
+    /// works a border.
+    ///
+    /// The direction the stick is first pushed grabs a side, or the corner
+    /// between two: that side stays grabbed for the gesture. Pushing the
+    /// stick away from the window grows it; pulling it back shrinks it, so
+    /// the window can be made smaller as easily as larger. A side stops dead
+    /// at the edge of the screen it is on and cannot be pushed past it, and
+    /// the window never drops below a usable minimum. Snapping and
+    /// maximizing are the D-pad's job.
     fn window_resize(&mut self, axes: (f32, f32), dt: f64, deadzone: f32) {
         let (x, y) = axes;
         let mag = (x * x + y * y).sqrt();
-        // A window that is being resized is only let go once the stick has
-        // come back well inside the dead zone, so that a stick hovering at
-        // the edge of it does not make the window jump between corners.
+        let release = deadzone.max(1.0) * 0.55;
+        // The window may have been closed (or minimised) while it was being
+        // resized; a stale handle would keep sending requests nowhere.
+        if self
+            .stick_resize_state
+            .as_ref()
+            .is_some_and(|state| !Self::window_is_live(state.hwnd))
+        {
+            if self.stick_resize_state.as_ref().is_some_and(|s| s.outline.is_some()) {
+                crate::snap_overlay::hide();
+            }
+            self.stick_resize_state = None;
+            self.window_grab_blocked_until =
+                std::time::Instant::now() + std::time::Duration::from_millis(400);
+        }
         let picked_up = self.stick_resize_state.is_some();
         if !picked_up {
             if mag <= deadzone || mag == 0.0 {
                 return;
             }
-        } else if !crate::altsnap::still_held(mag, deadzone) {
+            if std::time::Instant::now() < self.window_grab_blocked_until {
+                return;
+            }
+        } else if x.abs() < release && y.abs() < release {
+            // Both axes came back to the middle: the stick has been let go.
+            if self.stick_resize_state.as_ref().is_some_and(|s| s.outline.is_some()) {
+                crate::snap_overlay::hide();
+            }
             self.stick_resize_state = None;
             return;
         }
 
-        let speed = 900.0f32;
-        let dx = (x / 32767.0) * speed * dt as f32;
-        let dy = (-y / 32767.0) * speed * dt as f32;
+        // Resizing is a one-to-one drag with a mouse: at full stick the edge
+        // has to cross a screen quickly, or it feels like the window is not
+        // keeping up.
+        let speed = 1500.0f32;
+        let (dx, dy) = window_stick_delta((x, y), deadzone, speed, dt);
 
-        let snap_dist = self.config.altsnap.snap_distance;
-        let snap_edges = self.config.altsnap.snap_to_edges;
-
-        let state = match self.stick_resize_state.as_mut() {
-            Some(s) => s,
-            None => {
-                let Some(hwnd) = crate::altsnap::get_window_under_cursor() else { return; };
-                unsafe {
-                    #[link(name = "user32")]
-                    extern "system" {
-                        fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
-                        fn IsZoomed(hWnd: *mut std::ffi::c_void) -> i32;
-                        fn ShowWindow(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
-                        fn GetCursorPos(lpPoint: *mut crate::altsnap::POINT) -> i32;
-                        fn GetWindowRect(hWnd: *mut std::ffi::c_void, lpRect: *mut crate::altsnap::RECT) -> i32;
-                    }
-                    SetForegroundWindow(hwnd);
-                    if IsZoomed(hwnd) != 0 {
-                        ShowWindow(hwnd, 9 /* SW_RESTORE */);
-                    }
-                    let mut pt = crate::altsnap::POINT::default();
-                    let mut rect = crate::altsnap::RECT::default();
-                    GetCursorPos(&mut pt);
-                    if GetWindowRect(hwnd, &mut rect) == 0 {
-                        return;
-                    }
-                    let quad = crate::altsnap::detect_resize_quadrant(&rect, pt.x, pt.y);
-                    let rect_now = (
-                        rect.left,
-                        rect.top,
-                        rect.right - rect.left,
-                        rect.bottom - rect.top,
-                    );
-                    self.stick_resize_state = Some(StickResizeState {
-                        hwnd: hwnd as usize,
-                        quadrant: quad,
-                        pos_x: rect.left as f32,
-                        pos_y: rect.top as f32,
-                        width: (rect.right - rect.left) as f32,
-                        height: (rect.bottom - rect.top) as f32,
-                        sync: WindowSync::new(rect_now),
-                    });
-                }
-                match self.stick_resize_state.as_mut() {
-                    Some(state) => state,
-                    None => return,
-                }
-            }
-        };
-
-        let min_w = 160.0f32;
-        let min_h = 100.0f32;
-        // A window is not made larger than the screen it is on: one twice
-        // the size of the screen cannot be reached, and cannot be put back.
-        let (_, _, max_w, max_h) = crate::altsnap::resize_limits(crate::platform::work_area_at(
-            state.pos_x.round() as i32 + state.width.round() as i32 / 2,
-            state.pos_y.round() as i32 + state.height.round() as i32 / 2,
-        ));
-        let max_w = max_w as f32;
-        let max_h = max_h as f32;
-
-        match state.quadrant {
-            crate::altsnap::ResizeQuadrant::TopLeft => {
-                let nw = (state.width - dx).clamp(min_w, max_w);
-                state.pos_x += state.width - nw;
-                state.width = nw;
-                let nh = (state.height - dy).clamp(min_h, max_h);
-                state.pos_y += state.height - nh;
-                state.height = nh;
-            }
-            crate::altsnap::ResizeQuadrant::TopRight => {
-                state.width = (state.width + dx).clamp(min_w, max_w);
-                let nh = (state.height - dy).clamp(min_h, max_h);
-                state.pos_y += state.height - nh;
-                state.height = nh;
-            }
-            crate::altsnap::ResizeQuadrant::BottomLeft => {
-                let nw = (state.width - dx).clamp(min_w, max_w);
-                state.pos_x += state.width - nw;
-                state.width = nw;
-                state.height = (state.height + dy).clamp(min_h, max_h);
-            }
-            crate::altsnap::ResizeQuadrant::BottomRight => {
-                state.width = (state.width + dx).clamp(min_w, max_w);
-                state.height = (state.height + dy).clamp(min_h, max_h);
-            }
-            crate::altsnap::ResizeQuadrant::Left => {
-                let nw = (state.width - dx).clamp(min_w, max_w);
-                state.pos_x += state.width - nw;
-                state.width = nw;
-            }
-            crate::altsnap::ResizeQuadrant::Right => {
-                state.width = (state.width + dx).clamp(min_w, max_w);
-            }
-            crate::altsnap::ResizeQuadrant::Top => {
-                let nh = (state.height - dy).clamp(min_h, max_h);
-                state.pos_y += state.height - nh;
-                state.height = nh;
-            }
-            crate::altsnap::ResizeQuadrant::Bottom => {
-                state.height = (state.height + dy).clamp(min_h, max_h);
-            }
-        }
-
-        let mut display_x = state.pos_x.round() as i32;
-        let mut display_y = state.pos_y.round() as i32;
-        let mut display_w = state.width.round() as i32;
-        let mut display_h = state.height.round() as i32;
-
-        if snap_edges && snap_dist > 0 {
-            let mut pt = crate::altsnap::POINT::default();
+        if !picked_up {
+            let Some(hwnd) = crate::altsnap::get_window_under_cursor() else { return; };
             unsafe {
                 #[link(name = "user32")]
                 extern "system" {
-                    fn GetCursorPos(lpPoint: *mut crate::altsnap::POINT) -> i32;
+                    fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
+                    fn IsZoomed(hWnd: *mut std::ffi::c_void) -> i32;
+                    fn ShowWindow(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
+                    fn GetWindowRect(hWnd: *mut std::ffi::c_void, lpRect: *mut crate::altsnap::RECT) -> i32;
                 }
-                GetCursorPos(&mut pt);
-            }
-            let (wa_x, wa_y, wa_w, wa_h) = crate::platform::work_area_at(pt.x, pt.y);
-            let wa_right = wa_x + wa_w;
-            let wa_bottom = wa_y + wa_h;
-
-            if matches!(state.quadrant, crate::altsnap::ResizeQuadrant::TopLeft | crate::altsnap::ResizeQuadrant::BottomLeft | crate::altsnap::ResizeQuadrant::Left)
-                && (display_x - wa_x).abs() <= snap_dist
-            {
-                display_w += display_x - wa_x;
-                display_x = wa_x;
-            }
-            if matches!(state.quadrant, crate::altsnap::ResizeQuadrant::TopRight | crate::altsnap::ResizeQuadrant::BottomRight | crate::altsnap::ResizeQuadrant::Right)
-                && (display_x + display_w - wa_right).abs() <= snap_dist
-            {
-                display_w = wa_right - display_x;
-            }
-            if matches!(state.quadrant, crate::altsnap::ResizeQuadrant::TopLeft | crate::altsnap::ResizeQuadrant::TopRight | crate::altsnap::ResizeQuadrant::Top)
-                && (display_y - wa_y).abs() <= snap_dist
-            {
-                display_h += display_y - wa_y;
-                display_y = wa_y;
-            }
-            if matches!(state.quadrant, crate::altsnap::ResizeQuadrant::BottomLeft | crate::altsnap::ResizeQuadrant::BottomRight | crate::altsnap::ResizeQuadrant::Bottom)
-                && (display_y + display_h - wa_bottom).abs() <= snap_dist
-            {
-                display_h = wa_bottom - display_y;
+                SetForegroundWindow(hwnd);
+                let zoomed = IsZoomed(hwnd) != 0;
+                if zoomed {
+                    ShowWindow(hwnd, 9 /* SW_RESTORE */);
+                }
+                let mut rect = crate::altsnap::RECT::default();
+                if GetWindowRect(hwnd, &mut rect) == 0 {
+                    return;
+                }
+                let rect_now = (
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                );
+                let borders = crate::altsnap::window_borders(hwnd);
+                let (wa_x, wa_y, wa_w, wa_h) = crate::platform::work_area_at(
+                    rect_now.0 + rect_now.2 / 2,
+                    rect_now.1 + rect_now.3 / 2,
+                );
+                // The visible frame is what meets the screen. A side that
+                // already sits inside the screen may not be pushed past its
+                // edge; a side already outside (a window larger than the
+                // screen) may be pulled in but not pushed further out.
+                let vis_left = rect_now.0 + borders.0;
+                let vis_top = rect_now.1 + borders.1;
+                let vis_right = rect_now.0 + rect_now.2 - borders.2;
+                let vis_bottom = rect_now.1 + rect_now.3 - borders.3;
+                let wa_right = wa_x + wa_w;
+                let wa_bottom = wa_y + wa_h;
+                let limits = (
+                    (if vis_left >= wa_x { wa_x } else { vis_left }) as f32,
+                    (if vis_top >= wa_y { wa_y } else { vis_top }) as f32,
+                    (if vis_right <= wa_right { wa_right } else { vis_right }) as f32,
+                    (if vis_bottom <= wa_bottom { wa_bottom } else { vis_bottom }) as f32,
+                );
+                let Some(edges) = ResizeEdges::from_stick(x, y) else {
+                    return;
+                };
+                self.stick_resize_state = Some(StickResizeState {
+                    hwnd: hwnd as usize,
+                    rect: (
+                        rect_now.0 as f32,
+                        rect_now.1 as f32,
+                        rect_now.2 as f32,
+                        rect_now.3 as f32,
+                    ),
+                    edges,
+                    limits,
+                    origin: rect_now,
+                    was_zoomed: zoomed,
+                    borders,
+                    outline: None,
+                    next_outline: std::time::Instant::now(),
+                    sync: WindowSync::new(rect_now),
+                });
+                Self::announce_resize(edges);
             }
         }
+
+        let state = match self.stick_resize_state.as_mut() {
+            Some(state) => state,
+            None => return,
+        };
+
+        // Work in the visible frame: the outer rectangle includes Windows'
+        // invisible resize border, and the visible edge is what the user sees
+        // meet the screen.
+        let border_left = state.borders.0.max(0) as f32;
+        let border_top = state.borders.1.max(0) as f32;
+        let border_right = state.borders.2.max(0) as f32;
+        let border_bottom = state.borders.3.max(0) as f32;
+        let mut left = state.rect.0 + border_left;
+        let mut top = state.rect.1 + border_top;
+        let mut width = (state.rect.2 - border_left - border_right).max(1.0);
+        let mut height = (state.rect.3 - border_top - border_bottom).max(1.0);
+
+        // Move only the grabbed sides, each around the side opposite it.
+        // Pulling the stick the other way moves the same side back inward,
+        // which shrinks the window.
+        if state.edges.right {
+            width += dx;
+        }
+        if state.edges.left {
+            left += dx;
+            width -= dx;
+        }
+        if state.edges.bottom {
+            height += dy;
+        }
+        if state.edges.top {
+            top += dy;
+            height -= dy;
+        }
+
+        let mut right = left + width;
+        let mut bottom = top + height;
+
+        // A grabbed side stops dead at the screen edge it is on. The side
+        // opposite it does not move, so this only ever makes the window
+        // smaller. A window that was already bigger than the screen cannot
+        // be pushed further out, only pulled in.
+        if state.edges.left {
+            left = left.max(state.limits.0);
+        }
+        if state.edges.top {
+            top = top.max(state.limits.1);
+        }
+        if state.edges.right {
+            right = right.min(state.limits.2);
+        }
+        if state.edges.bottom {
+            bottom = bottom.min(state.limits.3);
+        }
+
+        // Never shrink below a usable window: the grabbed side stops
+        // instead, leaving the opposite side where it is.
+        const MIN_W: f32 = 160.0;
+        const MIN_H: f32 = 100.0;
+        if right - left < MIN_W {
+            if state.edges.left {
+                left = right - MIN_W;
+            } else if state.edges.right {
+                right = left + MIN_W;
+            }
+        }
+        if bottom - top < MIN_H {
+            if state.edges.top {
+                top = bottom - MIN_H;
+            } else if state.edges.bottom {
+                bottom = top + MIN_H;
+            }
+        }
+        // The screen edge wins over the minimum on a screen too small to
+        // hold a window; the window must never be pushed off the screen.
+        if state.edges.left {
+            left = left.max(state.limits.0);
+        }
+        if state.edges.right {
+            right = right.min(state.limits.2);
+        }
+        if state.edges.top {
+            top = top.max(state.limits.1);
+        }
+        if state.edges.bottom {
+            bottom = bottom.min(state.limits.3);
+        }
+
+        let width = right - left;
+        let height = bottom - top;
+
+        let outer_left = left - border_left;
+        let outer_top = top - border_top;
+        let outer_width = width + border_left + border_right;
+        let outer_height = height + border_top + border_bottom;
+        state.rect = (outer_left, outer_top, outer_width, outer_height);
+
+        let display_x = outer_left.round() as i32;
+        let display_y = outer_top.round() as i32;
+        let display_w = outer_width.round() as i32;
+        let display_h = outer_height.round() as i32;
 
         // The window is only asked to resize once it has got there. A
         // program that is slow to redraw its window would otherwise be
         // given a request every frame, and it would fall further and
         // further behind while the window is being resized.
         let actual = Self::window_rect_of(state.hwnd).unwrap_or(state.sync.asked);
-        let (ready, stalled) = state
-            .sync
-            .ready(actual, (display_x, display_y, display_w, display_h));
+        let intent = (display_x, display_y, display_w, display_h);
+        let (ready, stalled) = state.sync.ready(actual, intent);
         if stalled {
             // The window is not going where it is asked to go. Take it where
             // it actually is and carry on from there.
-            state.pos_x = actual.0 as f32;
-            state.pos_y = actual.1 as f32;
-            state.width = actual.2 as f32;
-            state.height = actual.3 as f32;
+            state.rect = (
+                actual.0 as f32,
+                actual.1 as f32,
+                actual.2 as f32,
+                actual.3 as f32,
+            );
+        }
+
+        // Outline what the window is actually doing, with the sides that
+        // were grabbed picked out. Drawing the requested frame instead made
+        // the outline lead the window by however far the window was behind.
+        // The overlay repaints a whole window, so it is fed at ~60 Hz and
+        // only when the frame actually changed.
+        let (ax, ay, aw, ah) = actual;
+        let frame = (
+            ax + state.borders.0,
+            ay + state.borders.1,
+            (aw - state.borders.0 - state.borders.2).max(1),
+            (ah - state.borders.1 - state.borders.3).max(1),
+        );
+        let now = std::time::Instant::now();
+        if state.outline != Some(frame) && now >= state.next_outline {
+            state.outline = Some(frame);
+            state.next_outline = now + std::time::Duration::from_millis(16);
+            if crate::osd::is_osd_enabled() {
+                crate::snap_overlay::show_outline(frame, state.edges.overlay());
+            }
         }
         if !ready {
+            return;
+        }
+        // Holding the stick still used to send the window the same rectangle
+        // every frame, a context switch into the window's process for nothing.
+        if Self::window_is_already_there(actual, intent, state.sync.asked) {
             return;
         }
 
@@ -2684,7 +3207,8 @@ impl Engine {
         self.window_layer = false;
         self.window_prev_buttons = 0;
         self.window_suppress_buttons = 0;
-        self.window_sticks_armed = false;
+        self.window_drag_armed = false;
+        self.window_resize_armed = false;
         if self.drag_locked {
             mouse::button_up(crate::mouse::MouseButton::Left);
             self.drag_locked = false;
@@ -2700,6 +3224,7 @@ impl Engine {
         // the user let go.
         self.stick_drag_state = None;
         self.stick_resize_state = None;
+        crate::snap_overlay::hide();
         crate::platform::note_controller_left_release();
     }
 
@@ -2753,7 +3278,7 @@ fn step_digital(
         e.is_down = false;
         e.was_pressed = false;
     } else if !e.is_down && should {
-        on_pressed(action, key, xinput, idx, now, vk);
+        on_pressed(action, key, xinput, idx, now, vk, None);
         e.is_down = true;
         e.was_pressed = true;
         e.repeat_down_tick = now;
@@ -2768,6 +3293,7 @@ fn on_pressed(
     idx: u32,
     now: f64,
     vk: Option<&Arc<AtomicBool>>,
+    target: Option<usize>,
 ) {
     match action {
         Action::Key { key: k, repeat } => {
@@ -2845,6 +3371,11 @@ fn on_pressed(
             key.up(crate::keys::Key::LWin);
         }
         Action::SnapWindowLeft => {
+            if let Some(hwnd) = Engine::explicit_window(target) {
+                crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::LeftHalf);
+                crate::osd::show_snap("Left Half");
+                return;
+            }
             // `Win+Left`: snap window to left half
             key.down(crate::keys::Key::LWin);
             key.down(crate::keys::Key::Left);
@@ -2853,6 +3384,11 @@ fn on_pressed(
             crate::osd::show_snap("Left Half");
         }
         Action::SnapWindowRight => {
+            if let Some(hwnd) = Engine::explicit_window(target) {
+                crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::RightHalf);
+                crate::osd::show_snap("Right Half");
+                return;
+            }
             // `Win+Right`: snap window to right half
             key.down(crate::keys::Key::LWin);
             key.down(crate::keys::Key::Right);
@@ -2861,6 +3397,11 @@ fn on_pressed(
             crate::osd::show_snap("Right Half");
         }
         Action::MaximizeWindow => {
+            if let Some(hwnd) = Engine::explicit_window(target) {
+                crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::Maximize);
+                crate::osd::show_snap("Maximized");
+                return;
+            }
             // `Win+Up`: maximize window
             key.down(crate::keys::Key::LWin);
             key.down(crate::keys::Key::Up);
@@ -2869,6 +3410,11 @@ fn on_pressed(
             crate::osd::show_snap("Maximized");
         }
         Action::MinimizeWindow => {
+            if let Some(hwnd) = Engine::explicit_window(target) {
+                crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::Minimize);
+                crate::osd::show_snap("Minimized");
+                return;
+            }
             // `Win+Down`: minimize window
             key.down(crate::keys::Key::LWin);
             key.down(crate::keys::Key::Down);
@@ -2893,57 +3439,58 @@ fn on_pressed(
             let _ = vk;
         }
         Action::WindowToggleTopmost => {
-            if let Some(hwnd) = crate::altsnap::get_window_under_cursor() {
+            if let Some(hwnd) = Engine::action_window(target) {
                 crate::altsnap::toggle_topmost(hwnd);
             }
         }
         Action::WindowToggleRoll => {
-            if let Some(hwnd) = crate::altsnap::get_window_under_cursor() {
+            if let Some(hwnd) = Engine::action_window(target) {
                 crate::altsnap::toggle_roll_up(hwnd);
             }
         }
         Action::WindowCycleTransparency => {
-            if let Some(hwnd) = crate::altsnap::get_window_under_cursor() {
-                crate::altsnap::cycle_transparency(hwnd, 20);
+            if let Some(hwnd) = Engine::action_window(target) {
+                let step = crate::altsnap::ALTSNAP_TRANSPARENCY_STEP.load(Ordering::Relaxed);
+                crate::altsnap::cycle_transparency(hwnd, step);
             }
         }
         Action::WindowLower => {
-            if let Some(hwnd) = crate::altsnap::get_window_under_cursor() {
+            if let Some(hwnd) = Engine::action_window(target) {
                 crate::altsnap::lower_window(hwnd);
             }
         }
         Action::WindowCloseUnderCursor => {
-            if let Some(hwnd) = crate::altsnap::get_window_under_cursor() {
+            if let Some(hwnd) = Engine::action_window(target) {
                 crate::altsnap::close_window(hwnd);
             }
         }
         Action::WindowToggleMaximizeUnderCursor => {
-            if let Some(hwnd) = crate::altsnap::get_window_under_cursor() {
+            if let Some(hwnd) = Engine::action_window(target) {
                 crate::altsnap::toggle_maximize(hwnd);
             }
         }
         Action::WindowMinimizeUnderCursor => {
-            if let Some(hwnd) = crate::altsnap::get_window_under_cursor() {
+            if let Some(hwnd) = Engine::action_window(target) {
                 crate::altsnap::minimize_window(hwnd);
             }
         }
         Action::WindowSnapTopLeft => {
-            if let Some(hwnd) = crate::altsnap::get_window_under_cursor() {
+            if let Some(hwnd) = Engine::action_window(target) {
                 crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::TopLeft);
             }
         }
         Action::WindowSnapTopRight => {
-            if let Some(hwnd) = crate::altsnap::get_window_under_cursor() {
+            if let Some(hwnd) = Engine::action_window(target) {
                 crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::TopRight);
             }
         }
         Action::WindowSnapBottomLeft => {
-            if let Some(hwnd) = crate::altsnap::get_window_under_cursor() {
+            if let Some(hwnd) = Engine::action_window(target) {
                 crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::BottomLeft);
             }
         }
         Action::WindowSnapBottomRight => {
-            if let Some(hwnd) = crate::altsnap::get_window_under_cursor() {
+            if let Some(hwnd) = Engine::action_window(target) {
                 crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::BottomRight);
             }
         }
@@ -3020,6 +3567,95 @@ mod tests {
         assert_eq!(window_layer_action(B_LEFT_SHOULDER), None);
         assert_eq!(window_layer_action(B_RIGHT_SHOULDER), None);
         assert_eq!(window_layer_action(0), None);
+    }
+
+    #[test]
+    fn a_window_action_that_moves_the_window_ends_the_stick_gesture() {
+        // These move, roll up or close the window: a live gesture still holds
+        // the rectangle from before and would pull the window straight back.
+        for action in [
+            Action::SnapWindowLeft,
+            Action::SnapWindowRight,
+            Action::MaximizeWindow,
+            Action::MinimizeWindow,
+            Action::WindowCloseUnderCursor,
+            Action::WindowToggleRoll,
+            Action::WindowToggleMaximizeUnderCursor,
+            Action::WindowMinimizeUnderCursor,
+            Action::WindowSnapTopLeft,
+            Action::WindowSnapTopRight,
+            Action::WindowSnapBottomLeft,
+            Action::WindowSnapBottomRight,
+        ] {
+            assert!(
+                window_action_changes_geometry(&action),
+                "{action:?} changes the window and must end the gesture"
+            );
+        }
+        // These leave the rectangle alone, so the gesture carries on.
+        for action in [
+            Action::WindowToggleTopmost,
+            Action::WindowCycleTransparency,
+            Action::WindowLower,
+        ] {
+            assert!(
+                !window_action_changes_geometry(&action),
+                "{action:?} does not move the window"
+            );
+        }
+    }
+
+    #[test]
+    fn a_window_that_is_already_there_is_not_asked_again() {
+        let rect = (100, 100, 400, 300);
+        assert!(Engine::window_is_already_there(rect, rect, rect));
+        // The window has not reached the requested rectangle yet.
+        assert!(!Engine::window_is_already_there(rect, (101, 100, 400, 300), rect));
+        // The window happens to be there, but the last request was another
+        // rectangle: the request is made again rather than assumed.
+        assert!(!Engine::window_is_already_there(rect, rect, (99, 100, 400, 300)));
+    }
+
+    #[test]
+    fn a_window_starts_from_a_standstill_and_reaches_full_speed() {
+        let zone = 8689.0;
+        let dt = 1.0 / 125.0;
+        // Inside the dead zone nothing moves.
+        assert_eq!(window_stick_delta((zone, 0.0), zone, 1200.0, dt), (0.0, 0.0));
+        // Just outside it the window creeps instead of setting off at a
+        // quarter of its top speed.
+        let creep = window_stick_delta((zone + 60.0, 0.0), zone, 1200.0, dt).0;
+        assert!(creep > 0.0 && creep < 0.6, "creep was {creep}");
+        // Full deflection gives the full speed.
+        let full = window_stick_delta((32767.0, 0.0), zone, 1200.0, dt).0;
+        assert!((full - 1200.0 * dt as f32).abs() < 0.01, "full was {full}");
+        // Up on the stick is up on the screen, and a diagonal push is no
+        // faster than a straight one.
+        let (dx, dy) = window_stick_delta((16384.0, 16384.0), zone, 1200.0, dt);
+        assert!(dx > 0.0 && dy < 0.0);
+        let len = (dx * dx + dy * dy).sqrt();
+        let mag = (16384.0f32 * 16384.0 * 2.0).sqrt();
+        let push = ((mag - zone) / (32767.0 - zone)).powf(1.35);
+        let expected = 1200.0 * push * dt as f32;
+        assert!((len - expected).abs() < 0.01, "diagonal was {len}, expected {expected}");
+    }
+
+    #[test]
+    fn slow_movement_keeps_its_fraction() {        // At a third of a pixel a frame the drawn position stays put for two
+        // frames, but the free position has to keep the fraction: rounding it
+        // back would leave the window stuck.
+        let mut free = 0.0f32;
+        for _ in 0..10 {
+            free += 0.3;
+            let display = free.round() as i32;
+            free = Engine::clamp_free_position((free, 0.0), (display, 0), (display, 0)).0;
+        }
+        assert!((free - 3.0).abs() < 0.001, "free position drifted to {free}");
+        // A clamp that moves the window takes the free position with it, so
+        // pulling away from the edge moves at once instead of after a run-up.
+        let (x, y) = Engine::clamp_free_position((10.4, 10.6), (10, 11), (7, 11));
+        assert!((x - 7.4).abs() < 0.001, "clamped free x was {x}");
+        assert!((y - 10.6).abs() < 0.001, "clamped free y was {y}");
     }
 
     #[test]
@@ -3158,13 +3794,96 @@ mod tests {
         }));
         engine.update(0.0, 0.008);
         assert!(engine.window_layer);
-        assert!(!engine.window_sticks_armed, "a deflected stick must not arm the layer");
+        assert!(!engine.window_drag_armed, "a deflected stick must not arm the layer");
         assert!(engine.stick_drag_state.is_none(), "no window is grabbed on entry");
 
         // Centring the stick arms it.
         engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: bumpers, ..Default::default() }));
         engine.update(0.008, 0.008);
-        assert!(engine.window_sticks_armed, "centring arms the layer");
+        assert!(engine.window_drag_armed, "centring arms the layer");
+    }
+
+    #[test]
+    fn steering_the_pointer_with_the_left_stick_does_not_stop_a_window_move() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut engine = Engine::new(xinput, test_config());
+        let bumpers = B_LEFT_SHOULDER | B_RIGHT_SHOULDER;
+
+        // Entering the layer while the mouse stick is held over: the right
+        // stick still has to be able to move a window, and the held left
+        // stick must not be able to resize one.
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: bumpers,
+            sThumbLX: 20000,
+            ..Default::default()
+        }));
+        engine.update(0.0, 0.008);
+        assert!(engine.window_layer);
+        assert!(engine.window_drag_armed, "the resting right stick may move a window");
+        assert!(!engine.window_resize_armed, "the held left stick must not resize one");
+
+        // Centring the left stick arms the resize too.
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: bumpers,
+            ..Default::default()
+        }));
+        engine.update(0.008, 0.008);
+        assert!(engine.window_resize_armed);
+    }
+
+    #[test]
+    fn the_magnet_grips_edges_corners_and_keeps_up_with_the_stick() {
+        let work = (0.0, 0.0, 1920.0, 1080.0);
+        let mid = (100.0, 100.0, 800.0, 600.0);
+        // Nothing near an edge: the frame is left alone.
+        assert_eq!(Engine::magnet_frame(mid, work, (-7.0, 7.0), 15.0), (100.0, 100.0));
+        // Coming up to the left edge.
+        let near = (9.0, 100.0, 800.0, 600.0);
+        assert_eq!(Engine::magnet_frame(near, work, (-7.0, 0.0), 15.0).0, 0.0);
+        // Standing still just inside the band: still lined up.
+        assert_eq!(Engine::magnet_frame(near, work, (0.0, 0.0), 15.0).0, 0.0);
+        // Pulling away lets go at once.
+        assert_eq!(Engine::magnet_frame(near, work, (7.0, 0.0), 15.0).0, 9.0);
+        // One frame can be wider than a fixed band. 30 px inside at 20 px a
+        // frame is still caught, because the band grows with the movement.
+        let fast = (30.0, 100.0, 800.0, 600.0);
+        assert_eq!(Engine::magnet_frame(fast, work, (-20.0, 0.0), 15.0).0, 0.0);
+        // Far enough that even a fast frame is not a snap.
+        let far = (80.0, 100.0, 800.0, 600.0);
+        assert_eq!(Engine::magnet_frame(far, work, (-20.0, 0.0), 15.0).0, 80.0);
+        // Near the corner: the top is gripped, so the left catches from the
+        // wider corner band instead of sliding past.
+        let corner = (35.0, 3.0, 800.0, 600.0);
+        assert_eq!(Engine::magnet_frame(corner, work, (-7.0, -7.0), 15.0), (0.0, 0.0));
+        // The same 35 px without the other axis near an edge is not a corner.
+        let edge = (35.0, 300.0, 800.0, 600.0);
+        assert_eq!(Engine::magnet_frame(edge, work, (-7.0, 0.0), 15.0), (35.0, 300.0));
+    }
+
+    #[test]
+    fn the_resize_grabs_the_corner_the_stick_pushes_toward() {
+        // A cardinal push grabs one side, and the side matches the push.
+        assert_eq!(ResizeEdges::from_stick(20_000.0, 0.0), Some(ResizeEdges { right: true, ..Default::default() }));
+        assert_eq!(ResizeEdges::from_stick(-20_000.0, 0.0), Some(ResizeEdges { left: true, ..Default::default() }));
+        // Raw XInput Y grows upwards, so pushing up grabs the top.
+        assert_eq!(ResizeEdges::from_stick(0.0, 20_000.0), Some(ResizeEdges { top: true, ..Default::default() }));
+        assert_eq!(ResizeEdges::from_stick(0.0, -20_000.0), Some(ResizeEdges { bottom: true, ..Default::default() }));
+        // A little noise does not turn a side into a corner.
+        assert_eq!(ResizeEdges::from_stick(20_000.0, 5_000.0), Some(ResizeEdges { right: true, ..Default::default() }));
+        // Roughly diagonal: the corner between the two pushes.
+        assert_eq!(
+            ResizeEdges::from_stick(20_000.0, 20_000.0),
+            Some(ResizeEdges { top: true, right: true, ..Default::default() })
+        );
+        assert_eq!(
+            ResizeEdges::from_stick(-20_000.0, -20_000.0),
+            Some(ResizeEdges { bottom: true, left: true, ..Default::default() })
+        );
+        // Nothing pushed: nothing to grab.
+        assert_eq!(ResizeEdges::from_stick(0.0, 0.0), None);
+        // The overlay is told about exactly the grabbed sides.
+        let edges = ResizeEdges::from_stick(15_000.0, -15_000.0).unwrap();
+        assert_eq!(edges.overlay(), (false, false, true, true));
     }
 
     #[test]
