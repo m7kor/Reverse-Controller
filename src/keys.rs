@@ -395,6 +395,31 @@ impl KeyPresser {
         self.send_key(key, true);
     }
 
+    /// Tap `key` `count` times in one `SendInput` batch.
+    ///
+    /// Erasing a whole word one `SendInput` per character floods the input
+    /// queue and makes the target application process a burst of separate
+    /// presses. A single down/up pair per character in one batch is
+    /// indistinguishable to the target and much cheaper.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))] // the overlay is the only caller
+    pub fn tap_repeated(&mut self, key: Key, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let vk = key.vk();
+        let scan = w32::map_vk_to_scancode(vk);
+        let mut flags = 0;
+        if key.is_extended() {
+            flags |= w32::KEYEVENTF_EXTENDEDKEY;
+        }
+        let mut inputs = Vec::with_capacity(count * 2);
+        for _ in 0..count {
+            inputs.push(w32::key_input(vk, scan, flags));
+            inputs.push(w32::key_input(vk, scan, flags | w32::KEYEVENTF_KEYUP));
+        }
+        w32::send_inputs(&inputs);
+    }
+
     /// A repeat tick: up+down cycle so applications observe auto-repeat
     /// (mirrors `RepeatingButtonKeyBinding.ButtonHeld`'s Released+Pressed).
     pub fn repeat_tick(&mut self, key: Key) {

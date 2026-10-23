@@ -60,6 +60,9 @@ pub struct VkNav {
     pub right_stick_x: f32,
     /// Raw right stick Y (-32768..32767) for keyboard repositioning.
     pub right_stick_y: f32,
+    /// The configured right-stick dead zone, so repositioning starts moving at
+    /// the same push as moving a window.
+    pub right_stick_dead_zone: f32,
     /// Whether keyboard repositioning / move mode is currently active.
     pub is_repositioning: bool,
     /// Whether D-pad arrow navigation is actively focused on the keyboard grid.
@@ -83,6 +86,7 @@ impl VkNav {
         let radial = self.radial_active;
         let rx = self.right_stick_x;
         let ry = self.right_stick_y;
+        let rz = self.right_stick_dead_zone;
         let sx = self.stick_x;
         let sy = self.stick_y;
         let s = *self;
@@ -93,6 +97,7 @@ impl VkNav {
         self.radial_active = radial;
         self.right_stick_x = rx;
         self.right_stick_y = ry;
+        self.right_stick_dead_zone = rz;
         self.stick_x = sx;
         self.stick_y = sy;
         s

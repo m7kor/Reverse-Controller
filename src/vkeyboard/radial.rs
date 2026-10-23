@@ -150,11 +150,12 @@ pub fn paint_radial_menu(
         painter.circle_filled(tip, 4.0, C_ACCENT_HOVER);
     }
 
-    let center_label = if let Some(s) = active_slice {
-        slices[s].0
-    } else {
-        "✕\nClose"
-    };
+    // `selected_slice` comes from stick math that should stay inside 0..8,
+    // but painting must not panic on a value from a stale or external caller.
+    let center_label = active_slice
+        .and_then(|s| slices.get(s))
+        .map(|&(title, _)| title)
+        .unwrap_or("✕\nClose");
     painter.text(
         center,
         egui::Align2::CENTER_CENTER,

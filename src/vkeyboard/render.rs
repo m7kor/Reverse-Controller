@@ -78,6 +78,15 @@ pub struct Chrome {
     pub drag: egui::Response,
 }
 
+/// Vertical centre of the chrome strip.
+///
+/// The strip is `CHROME_H + PAD` tall and starts at `top - PAD`, so its
+/// midpoint simplifies to this. Spelling it once keeps the painted buttons
+/// and the hit-test in the tests from drifting apart.
+fn chrome_center_y(area: egui::Rect) -> f32 {
+    area.top() + (CHROME_H - PAD) * 0.5
+}
+
 /// Top Fluent chrome strip
 pub fn paint_chrome(ui: &mut egui::Ui, area: egui::Rect, st: &ChromeStatus) -> Chrome {
     let painter = ui.painter_at(area.expand(PAD));
@@ -91,7 +100,7 @@ pub fn paint_chrome(ui: &mut egui::Ui, area: egui::Rect, st: &ChromeStatus) -> C
         C_CHROME,
     );
 
-    let cy = area.top() + (CHROME_H - PAD) * 0.5 + 2.0;
+    let cy = chrome_center_y(area);
 
     let icon = || egui::FontId::proportional(13.0);
     let button = |ui: &mut egui::Ui,
@@ -604,7 +613,7 @@ mod tests {
         let ctx = egui::Context::default();
         let area = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(300.0, 40.0));
         // The help button sits at the left of the chrome strip.
-        let cy = area.top() + (CHROME_H - PAD) * 0.5 + 2.0;
+        let cy = chrome_center_y(area);
         let pos = egui::pos2(area.left() + 14.0, cy);
 
         let mut reported = 0;

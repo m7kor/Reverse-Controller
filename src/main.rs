@@ -57,6 +57,7 @@ pub mod predict;
 mod profiles;
 mod runtime_status;
 mod snap_overlay;
+mod stick;
 mod storage;
 mod taskscheduler;
 pub mod sound;
@@ -507,19 +508,34 @@ fn main() {
     // Spawn minimalist native OSD / HUD overlay
     osd::spawn();
     osd::set_osd_enabled(config.osd_enabled);
+    osd::set_language(&config.gui_language);
     snap_overlay::spawn();
     sound::set_sfx_enabled(config.keyboard.mechanical_sfx);
     match &load_outcome {
         config::LoadOutcome::RestoredBackup { .. } => {
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_millis(800));
-                osd::show_info("🛟", "Settings restored", "The settings file was damaged; the last good copy is in use");
+                osd::show_info(
+                    "🛟",
+                    &osd::tr("Settings restored", "تمت استعادة الإعدادات"),
+                    &osd::tr(
+                        "The settings file was damaged; the last good copy is in use",
+                        "كان ملف الإعدادات تالفاً؛ يجري استخدام آخر نسخة سليمة",
+                    ),
+                );
             });
         }
         config::LoadOutcome::ResetToDefaults { .. } => {
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_millis(800));
-                osd::show_info("🛟", "Settings reset", "The settings file was damaged; defaults are in use");
+                osd::show_info(
+                    "🛟",
+                    &osd::tr("Settings reset", "تمت إعادة تعيين الإعدادات"),
+                    &osd::tr(
+                        "The settings file was damaged; defaults are in use",
+                        "كان ملف الإعدادات تالفاً؛ يجري استخدام الإعدادات الافتراضية",
+                    ),
+                );
             });
         }
         _ => {}
@@ -604,10 +620,15 @@ fn main() {
                             // - Physical mouse guard: Handled inside is_physical_mouse_button_down() which ignores controller clicks.
                             let immunity_passed = opened_at.map(|t| t.elapsed() >= Duration::from_millis(800)).unwrap_or(false);
                             let outside_overlay = !platform::cursor_is_inside_overlay();
-                            if immunity_passed && outside_overlay && platform::is_physical_mouse_button_down() {
-                                f2.store(false, Ordering::SeqCst);
-                                platform::set_window_visible(crate::vkeyboard::WINDOW_TITLE, false);
-                                vkeyboard::request_vkeyboard_repaint();
+                            // A physical click *into a text field* is the user
+                            // asking to keep typing, not dismissing the
+                            // keyboard; only clicks elsewhere put it away.
+                            if immunity_passed
+                                && outside_overlay
+                                && !physical_text_click
+                                && platform::is_physical_mouse_button_down()
+                            {
+                                vkeyboard::hide_keyboard(&f2);
                                 opened_at = None;
                             }
                         } else {
@@ -735,8 +756,13 @@ fn main() {
         let mut publish_failed = false;
         let mut last: Option<(runtime_status::RuntimeStatus, Instant)> = None;
         while status_running.load(Ordering::Relaxed) {
-            let current = status_engine.lock().ok().map(|engine| engine.runtime_status());
-            if let Some(status) = current {
+            let current = status_engine.lock().ok().map(|engine| {
+                (
+                    engine.runtime_status(),
+                    engine.config().gui_language.clone(),
+                )
+            });
+            if let Some((status, gui_language)) = current {
                 // Write when something changed, plus a heartbeat so readers can
                 // tell a running engine from a stale file.
                 if runtime_status::should_publish(last.as_ref(), &status) {
@@ -750,7 +776,10 @@ fn main() {
                     }
                     last = Some((status.clone(), Instant::now()));
                 }
-                tray::refresh_status(&status);
+                tray::refresh_status(
+                    &status,
+                    crate::config::gui_language_is_arabic(&gui_language),
+                );
             }
             std::thread::sleep(Duration::from_millis(250));
         }

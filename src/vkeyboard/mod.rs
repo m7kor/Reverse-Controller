@@ -30,7 +30,7 @@ use crate::keys::{Key as NavKey, KeyPresser};
 use crate::platform;
 use crate::vknav::VkNav;
 use eframe::egui;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -56,7 +56,14 @@ pub fn request_vkeyboard_repaint() {
 
 /// The latest keyboard preferences, for code outside the overlay thread.
 static CURRENT_PREFS: Mutex<Option<crate::config::KeyboardPrefs>> = Mutex::new(None);
-/// Where the user last dragged or moved the keyboard, saved on exit.
+/// Where the user last dragged or moved the keyboard, in **physical**
+/// virtual-desktop pixels, saved on exit.
+///
+/// Physical pixels are the only unit that survives a mixed-DPI desktop: a
+/// logical position measured on a 150% monitor means something else on a 100%
+/// one, and egui's logical rectangle even changes scale while the window is
+/// dragged across monitors. Readers resolve the monitor from the physical
+/// point and convert with that monitor's factor.
 static LAST_POSITION: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
 fn current_prefs() -> crate::config::KeyboardPrefs {
@@ -77,19 +84,30 @@ fn note_last_position(pos: (i32, i32)) {
 /// Where the keyboard opens: the remembered spot (kept on its own monitor) or
 /// the configured edge of the monitor the user is working on.
 ///
-/// The origin is in logical points, the unit the overlay is laid out in. The
-/// scale factor of that monitor comes with it, because the window itself is
-/// placed in physical pixels.
+/// `remembered` is in physical pixels, like everything the config stores; the
+/// origin is in logical points, the unit the overlay is laid out in. The scale
+/// factor of that monitor comes with it, because the window itself is placed
+/// in physical pixels.
 pub fn opening_origin(
     prefs: &crate::config::KeyboardPrefs,
     remembered: Option<(i32, i32)>,
 ) -> ((i32, i32), f32) {
     match remembered.filter(|_| prefs.remember_position) {
-        Some((x, y)) => {
-            let (w, h) = prefs.window_size();
-            let (area, scale) = platform::logical_area_at(x + w as i32 / 2, y + h as i32 / 2);
-            let origin = crate::config::KeyboardPrefs { position: crate::config::KeyboardPosition::Custom, ..prefs.clone() }
-                .anchor(area, Some((x, y)));
+        Some((px, py)) => {
+            // Resolve the monitor from the saved pixel position, then clamp in
+            // *its* logical units: the same logical size covers more pixels on
+            // a denser display, so mixing the units would push the keyboard
+            // off the screen.
+            let (area, scale) = platform::logical_area_at_physical(px, py);
+            let logical = (
+                (px as f32 / scale).round() as i32,
+                (py as f32 / scale).round() as i32,
+            );
+            let origin = crate::config::KeyboardPrefs {
+                position: crate::config::KeyboardPosition::Custom,
+                ..prefs.clone()
+            }
+            .anchor(area, Some(logical));
             (origin, scale)
         }
         None => {
@@ -102,16 +120,23 @@ pub fn opening_origin(
 /// Show the on-screen keyboard at its preferred size and place.
 pub fn show_keyboard(flag: &Arc<AtomicBool>) {
     OVERLAY_MODE.store(0, Ordering::SeqCst);
+    SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
     platform::push_foreground();
     flag.store(true, Ordering::SeqCst);
     let prefs = current_prefs();
     let remembered = last_position().or(prefs.last_position);
     let ((x, y), scale) = opening_origin(&prefs, remembered);
     let (w, h) = prefs.window_size();
-    platform::place_window_logical(WINDOW_TITLE, scale, x, y, w.round() as i32, h.round() as i32);
     let _ = platform::enforce_overlay_style(WINDOW_TITLE, true);
-    platform::bring_to_top(WINDOW_TITLE);
+    // Show first, then place: Windows re-evaluates a window's DPI when a
+    // *visible* window is moved, and that is what tells winit the display
+    // scale changed while the keyboard was hidden. Placing the hidden window
+    // left egui on the old pixels-per-point, so a keyboard reopened after
+    // Windows scaling changed drew oversized keys until it was moved again.
+    // The window is parked off-screen, so it is never visible at the old spot.
     platform::set_window_visible(WINDOW_TITLE, true);
+    platform::place_window_logical(WINDOW_TITLE, scale, x, y, w.round() as i32, h.round() as i32);
+    platform::bring_to_top(WINDOW_TITLE);
     request_vkeyboard_repaint();
 }
 
@@ -146,6 +171,7 @@ pub fn toggle_radial_menu(flag: Option<Arc<AtomicBool>>) {
             return;
         } else {
             OVERLAY_MODE.store(1, Ordering::SeqCst);
+            SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
             platform::push_foreground();
             f.store(true, Ordering::SeqCst);
             let ((wx, wy, ww, wh), scale) = platform::logical_area_active();
@@ -154,26 +180,26 @@ pub fn toggle_radial_menu(flag: Option<Arc<AtomicBool>>) {
                 (wx as f32 + (ww as f32 - want.0) / 2.0).round() as i32,
                 (wy as f32 + (wh as f32 - want.1) / 2.0).round() as i32,
             );
+            platform::set_window_visible(WINDOW_TITLE, true);
             platform::place_window_logical(WINDOW_TITLE, scale, origin.0, origin.1, want.0 as i32, want.1 as i32);
             let _ = platform::enforce_overlay_style(WINDOW_TITLE, false);
             platform::bring_to_top(WINDOW_TITLE);
-            platform::set_window_visible(WINDOW_TITLE, true);
         }
         request_vkeyboard_repaint();
     }
 }
 
 static TRACE: AtomicBool = AtomicBool::new(false);
-static VKBD_SHOWN: AtomicBool = AtomicBool::new(false);
-
-#[allow(dead_code)]
-pub fn is_vk_actually_shown() -> bool {
-    VKBD_SHOWN.load(Ordering::SeqCst)
-}
 
 static LIVE_PREFS: Mutex<Option<crate::config::KeyboardPrefs>> = Mutex::new(None);
 
+/// Bumped by [`show_keyboard`] and [`toggle_radial_menu`]. The app cannot see
+/// that the window was made visible from another thread, so a show that is
+/// undone before the next frame would otherwise stay on screen.
+static SHOW_GENERATION: AtomicU32 = AtomicU32::new(0);
+
 pub fn update_prefs(prefs: crate::config::KeyboardPrefs) {
+    crate::platform::set_overlay_zoom(prefs.scale);
     if let Ok(mut lock) = CURRENT_PREFS.lock() {
         *lock = Some(prefs.clone());
     }
@@ -210,13 +236,41 @@ struct DragAnchor {
     origin: (f32, f32),
 }
 
+/// New top-left for a keyboard drag, in **physical** virtual-desktop pixels.
+///
+/// Every argument is physical: the window rectangle and the pointer are
+/// converted once, at the egui boundary. Keeping the drag in physical pixels
+/// means the window keeps following the pointer when it crosses onto a
+/// monitor with a different DPI, where the logical scale changes mid-drag.
+fn dragged_origin(
+    anchor: DragAnchor,
+    cursor: (f32, f32),
+    min: (f32, f32),
+    max: (f32, f32),
+) -> (i32, i32) {
+    let nx = (anchor.origin.0 + cursor.0 - anchor.cursor.0).clamp(min.0, max.0);
+    let ny = (anchor.origin.1 + cursor.1 - anchor.cursor.1).clamp(min.1, max.1);
+    (nx.round() as i32, ny.round() as i32)
+}
+
+/// How far to move the keyboard this frame while the user repositions it with
+/// the stick, in logical points.
+///
+/// The feel is the window mover's, so the keyboard responds to the same stick
+/// push: the dead zone is the configured one, sent with the axes. The speed is
+/// in points, not pixels, so the overlay covers about its own width per second
+/// at any display scale.
+fn reposition_delta(rx: f32, ry: f32, deadzone: f32, dt: f32) -> (f32, f32) {
+    const SPEED: f32 = 900.0;
+    crate::stick::delta((rx, ry), deadzone, SPEED, dt as f64)
+}
+
 pub struct VKbdApp {
     visible: Arc<AtomicBool>,
     nav: Arc<Mutex<VkNav>>,
     demo: bool,
     prefs: crate::config::KeyboardPrefs,
     lang: Lang,
-    last_sys_lang: Option<Lang>,
     last_sys_hkl: usize,
     layer: Layer,
     shift: ShiftState,
@@ -227,7 +281,6 @@ pub struct VKbdApp {
     dirty: bool,
     key: KeyPresser,
     shown: bool,
-    warm_frames: u8,
     sized: (f32, f32),
     screen: (f32, f32),
     ctrl: bool,
@@ -238,7 +291,9 @@ pub struct VKbdApp {
     repeat: Option<Repeat>,
     flash: Option<((usize, usize), Instant)>,
     drag_anchor: Option<DragAnchor>,
-    initial_hidden: bool,
+    parked: bool,
+    show_generation: u32,
+    dragged_in_session: bool,
     frame: u32,
     mode: OverlayMode,
     radial_selected_slice: Option<usize>,
@@ -257,6 +312,9 @@ pub struct VKbdApp {
     repositioning: bool,
     reposition_rx: f32,
     reposition_ry: f32,
+    /// The configured right-stick dead zone the engine sends with the axes.
+    /// Shared with window movement, so both start moving at the same push.
+    reposition_deadzone: f32,
     last_mouse_down_pos: Option<egui::Pos2>,
     grid_nav_active: bool,
     last_placed_pos: Option<(i32, i32)>,
@@ -288,7 +346,6 @@ impl VKbdApp {
             demo,
             prefs,
             lang,
-            last_sys_lang: None,
             last_sys_hkl: 0,
             layer: Layer::Abc,
             shift: ShiftState::Off,
@@ -299,7 +356,6 @@ impl VKbdApp {
             dirty: false,
             key: KeyPresser::new(),
             shown: false,
-            warm_frames: 0,
             sized: (0.0, 0.0),
             screen: (screen_w as f32, screen_h as f32),
             ctrl: false,
@@ -310,7 +366,13 @@ impl VKbdApp {
             repeat: None,
             flash: None,
             drag_anchor: None,
-            initial_hidden: false,
+            // The window is created hidden or parked off-screen, so the first
+            // hidden frame may skip the park. A show that happens before the
+            // first visible frame still has to be undone, and `show_generation`
+            // catches every later one too.
+            parked: false,
+            show_generation: 0,
+            dragged_in_session: false,
             frame: 0,
             mode: OverlayMode::Keyboard,
             radial_selected_slice: None,
@@ -329,6 +391,7 @@ impl VKbdApp {
             repositioning: false,
             reposition_rx: 0.0,
             reposition_ry: 0.0,
+            reposition_deadzone: 0.0,
             last_mouse_down_pos: None,
             grid_nav_active: false,
             last_placed_pos: None,
@@ -385,6 +448,7 @@ impl VKbdApp {
         self.repeat = None;
         self.flash = None;
         self.drag_anchor = None;
+        self.dragged_in_session = false;
         self.toolbar_focused = false;
         self.toolbar_col = 0;
         self.cursor = (2, 4);
@@ -584,15 +648,16 @@ impl VKbdApp {
                 self.dirty = true;
             }
             Act::Lang => {
-                self.lang = match self.lang {
-                    Lang::En => Lang::Ar,
-                    Lang::Ar => Lang::En,
-                };
-                self.last_sys_lang = Some(self.lang);
+                let to_arabic = self.lang != Lang::Ar;
+                // Name the layout the user wants instead of tapping Win+Space,
+                // which cycles through every installed language and can land
+                // on a third one. If none matches, the OS layout is left
+                // alone; `send_char` injects Unicode, so the overlay's own
+                // Arabic keys still type Arabic.
+                crate::platform::request_input_language(to_arabic, self.typing_target);
+                self.lang = if to_arabic { Lang::Ar } else { Lang::En };
+                self.typed_word.clear();
                 self.dirty = true;
-                self.key.down(NavKey::LWin);
-                self.key.tap(NavKey::Space);
-                self.key.up(NavKey::LWin);
             }
             Act::ToggleLayer => {
                 self.layer = match self.layer {
@@ -649,9 +714,15 @@ impl VKbdApp {
             }
             Act::ClearTyped => {
                 let count = self.typed_buffer.chars().count();
-                for _ in 0..count {
-                    self.tap_key(NavKey::Backspace);
+                if count == 0 {
+                    return;
                 }
+                // One batch, one click: the user is erasing a run of text, not
+                // typing. A per-character loop also flooded the input queue on
+                // long runs.
+                crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
+                crate::engine::trigger_haptic(7500, 9500, 0.022);
+                self.key.tap_repeated(NavKey::Backspace, count);
                 self.typed_buffer.clear();
                 self.typed_word.clear();
             }
@@ -666,8 +737,10 @@ impl VKbdApp {
                     crate::predict::learn(word);
                 }
                 let count = self.typed_word.chars().count();
-                for _ in 0..count {
-                    self.tap_key(NavKey::Backspace);
+                if count > 0 {
+                    crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
+                    crate::engine::trigger_haptic(7500, 9500, 0.022);
+                    self.key.tap_repeated(NavKey::Backspace, count);
                 }
                 self.key.send_str(word);
                 for _ in 0..count {
@@ -691,13 +764,20 @@ impl VKbdApp {
     /// The window is parked off-screen rather than destroyed, so the next
     /// showing does not have to build it again.
     fn dismiss_overlay(&mut self) {
+        // Both calls are async. Hiding *and* parking means the next frame
+        // cannot flash the keyboard back at its old spot between them.
+        platform::set_window_visible(WINDOW_TITLE, false);
         platform::move_window(WINDOW_TITLE, -4000, -4000);
+        self.parked = true;
         self.shown = false;
         self.sized = (0.0, 0.0);
-        VKBD_SHOWN.store(false, Ordering::SeqCst);
-        self.warm_frames = 0;
         self.visible.store(false, Ordering::SeqCst);
         self.reset_transient();
+        // A close/hide that arrived just as the keyboard went away must not
+        // fire again and dismiss the next showing in its first frame.
+        if let Ok(mut g) = self.nav.lock() {
+            g.clear_close_and_hide();
+        }
         crate::platform::trim_working_set();
     }
 
@@ -788,21 +868,15 @@ impl VKbdApp {
     }
 
     pub fn get_toolbar_actions(&self) -> Vec<Act> {
-        let mut acts = Vec::new();
-        let has_clear = !self.typed_buffer.is_empty();
+        // Same ordered list the toolbar paints, including the clear button's
+        // extra column, so the controller can never activate a different
+        // suggestion than the one the user sees highlighted.
+        let (has_clear, items) = action_items(&self.typed_buffer, &self.typed_word, self.lang);
+        let mut acts = Vec::with_capacity(items.len() + 1);
         if has_clear {
             acts.push(Act::ClearTyped);
         }
-        if !self.typed_word.is_empty() {
-            let is_ar = self.lang == Lang::Ar;
-            let preds = crate::predict::predict(&self.typed_word, is_ar, 3);
-            for p in preds {
-                acts.push(Act::AcceptPrediction(intern(p)));
-            }
-        }
-        acts.push(Act::Copy);
-        acts.push(Act::Paste);
-        acts.push(Act::ShiftEnter);
+        acts.extend(items.into_iter().map(|item| item.act));
         acts
     }
 
@@ -842,7 +916,7 @@ impl VKbdApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
         ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(ox as f32, oy as f32)));
         self.shown = true;
-        VKBD_SHOWN.store(true, Ordering::SeqCst);
+        self.parked = false;
         if let Ok(mut g) = self.nav.lock() {
             g.radial_active = false;
             g.grid_nav_active = false;
@@ -908,19 +982,10 @@ impl VKbdApp {
     }
 
     fn trigger_radial_action(&mut self, slice: usize) {
+        // Slice 0 ("keyboard") is handled by both callers with
+        // `switch_to_keyboard`, which also resizes the viewport; it must not
+        // fall through to this one-shot path.
         match slice {
-            0 => {
-                OVERLAY_MODE.store(0, Ordering::SeqCst);
-                self.mode = OverlayMode::Keyboard;
-                self.dirty = true;
-                let (w, h) = self.prefs.window_size();
-                let remembered = self.window_pos.or(self.prefs.last_position);
-                let ((ox, oy), scale) = opening_origin(&self.prefs, remembered);
-                self.sized = (w, h);
-                platform::place_window_logical(WINDOW_TITLE, scale, ox, oy, w.round() as i32, h.round() as i32);
-                let _ = platform::enforce_overlay_style(WINDOW_TITLE, true);
-                platform::bring_to_top(WINDOW_TITLE);
-            }
             1 => {
                 crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
                 self.tap_key(NavKey::VolumeUp);
@@ -966,11 +1031,12 @@ impl VKbdApp {
             Ok(mut g) => g.drain(),
             Err(_) => return false,
         };
-        if n.dx != 0 || n.dy != 0 || (self.split_mode && (n.rx != 0 || n.ry != 0)) {
-            self.grid_nav_active = true;
-        } else if !n.grid_nav_active {
-            self.grid_nav_active = false;
-        }
+        // The engine owns this flag: it knows whether the user is on the D-pad
+        // or the stick, has gone back to the mouse, or is in split/radial
+        // mode. Guessing from the steps in this one drain missed button-only
+        // frames (a press with no movement) and disagreed with the engine
+        // after a pointer click.
+        self.grid_nav_active = n.grid_nav_active;
 
         if self.demo {
             return false;
@@ -995,6 +1061,7 @@ impl VKbdApp {
             // The window itself is moved once per frame in `update`.
             self.reposition_rx = n.right_stick_x;
             self.reposition_ry = n.right_stick_y;
+            self.reposition_deadzone = n.right_stick_dead_zone;
             if n.select > 0 || n.close > 0 || n.hide > 0 {
                 self.repositioning = false;
                 if let Ok(mut g) = self.nav.lock() {
@@ -1007,25 +1074,43 @@ impl VKbdApp {
 
         if self.toolbar_focused {
             let max_cols = self.get_toolbar_actions().len();
-            if n.dx != 0 {
-                let next = (self.toolbar_col as i32 + n.dx).clamp(0, (max_cols as i32) - 1);
-                self.toolbar_col = next as usize;
-            }
-            if n.dy > 0 {
+            if max_cols == 0 {
                 self.toolbar_focused = false;
-                self.cursor = (0, nearest_col(&self.rows[0], self.goal_x));
-            }
-            if n.select > 0 && self.grid_nav_active {
-                self.activate_toolbar_focused();
+            } else {
+                self.toolbar_col = self.toolbar_col.min(max_cols - 1);
+                if n.dx != 0 {
+                    self.toolbar_col =
+                        wrap(self.toolbar_col as i32 + n.dx, max_cols as i32) as usize;
+                }
+                if n.dy > 0 {
+                    // Leave the toolbar and land on the row below it. These
+                    // are locals: the old code wrote `self.cursor` here and the
+                    // unconditional assignment at the end of the function then
+                    // overwrote it with the cursor from *before* the move.
+                    self.toolbar_focused = false;
+                    r = 0;
+                    c = nearest_col(&self.rows[0], self.goal_x);
+                }
+                if n.select > 0 && self.grid_nav_active {
+                    self.activate_toolbar_focused();
+                }
             }
         } else if r == 0 && n.dy < 0 {
             self.toolbar_focused = true;
-            let acts = self.get_toolbar_actions();
-            self.toolbar_col = if !self.typed_word.is_empty() && !self.typed_buffer.is_empty() && acts.len() > 1 {
-                1
+            let max_cols = self.get_toolbar_actions().len();
+            if max_cols == 0 {
+                self.toolbar_focused = false;
             } else {
-                0
-            };
+                let wanted = if !self.typed_word.is_empty()
+                    && !self.typed_buffer.is_empty()
+                    && max_cols > 1
+                {
+                    1
+                } else {
+                    0
+                };
+                self.toolbar_col = wanted.min(max_cols - 1);
+            }
         } else {
             if n.toggle_split > 0 {
                 self.execute_action(Act::ToggleSplitMode);
@@ -1108,8 +1193,11 @@ impl VKbdApp {
                         // The engine counts the presses, because it runs
                         // faster than the overlay does and two taps can land
                         // in one frame. Each of them is a press, so each of
-                        // them types a character.
-                        for _ in 0..n.select {
+                        // them types a character. Holding down a modifier
+                        // must not latch it on and off once per queued press,
+                        // though: only keys that repeat on the grid do.
+                        let presses = if repeatable(a) { n.select } else { n.select.min(1) };
+                        for _ in 0..presses {
                             self.flash = Some(((fr, fc), Instant::now()));
                             self.perform_in_context(a);
                         }
@@ -1138,6 +1226,12 @@ impl VKbdApp {
             self.perform_in_context(Act::Lang);
             crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
             crate::engine::trigger_haptic(10000, 14000, 0.04);
+        }
+        if n.caret_left > 0 || n.caret_right > 0 {
+            // The caret is moving through text the overlay may not have typed,
+            // so the next "clear typed" must not delete unrelated characters.
+            self.typed_buffer.clear();
+            self.typed_word.clear();
         }
         for _ in 0..n.caret_left.min(4) {
             crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
@@ -1213,11 +1307,10 @@ impl eframe::App for VKbdApp {
             } else {
                 Lang::En
             };
-            self.last_sys_lang = Some(sys_lang);
             if self.lang != sys_lang {
                 self.lang = sys_lang;
+                self.dirty = true;
             }
-            self.dirty = true;
         }
 
         if let Ok(mut lock) = LIVE_PREFS.lock() {
@@ -1225,6 +1318,22 @@ impl eframe::App for VKbdApp {
                 self.prefs = new_prefs;
                 self.dirty = true;
                 self.sized = (0.0, 0.0);
+                // The new prefs may carry a different UI zoom. Egui lays the
+                // frame out with the current point-to-pixel factor but applies
+                // a zoom change to the window commands at the end of it, so
+                // resizing now would disagree with what is drawn. Park the
+                // change until the next frame instead; `sized` was cleared so
+                // that frame places and resizes with the new zoom.
+                let zoom = self
+                    .prefs
+                    .scale
+                    .clamp(crate::config::KB_SCALE_MIN, crate::config::KB_SCALE_MAX);
+                if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+                    ctx.set_zoom_factor(zoom);
+                    crate::platform::set_overlay_zoom(zoom);
+                    ctx.request_repaint();
+                    return;
+                }
             }
         }
 
@@ -1241,6 +1350,15 @@ impl eframe::App for VKbdApp {
             self.sized = (0.0, 0.0);
         }
 
+        // `show_keyboard` runs on another thread and cannot clear `parked`, so a
+        // show that is undone before this frame has to be noticed here: the
+        // latch would otherwise leave the window it just made visible alone.
+        let generation = SHOW_GENERATION.load(Ordering::SeqCst);
+        if generation != self.show_generation {
+            self.show_generation = generation;
+            self.parked = false;
+        }
+
         let vis = self.visible.load(Ordering::SeqCst);
         let _ = platform::enforce_overlay_style(WINDOW_TITLE, self.mode == OverlayMode::Keyboard);
         if let Ok(mut g) = self.nav.lock() {
@@ -1249,14 +1367,15 @@ impl eframe::App for VKbdApp {
         }
 
         if !vis {
-            if self.shown || !self.initial_hidden {
-                if platform::move_window(WINDOW_TITLE, -4000, -4000) {
-                    self.initial_hidden = true;
-                }
+            // `parked` also covers a `show_keyboard` that has not had a visible
+            // frame yet: otherwise the keyboard could be shown and hidden
+            // between two frames and stay on screen.
+            if !self.parked {
+                platform::set_window_visible(WINDOW_TITLE, false);
+                platform::move_window(WINDOW_TITLE, -4000, -4000);
+                self.parked = true;
                 self.shown = false;
                 self.sized = (0.0, 0.0);
-                VKBD_SHOWN.store(false, Ordering::SeqCst);
-                self.warm_frames = 0;
                 self.reset_transient();
                 crate::platform::trim_working_set();
                 if let Ok(mut g) = self.nav.lock() {
@@ -1266,24 +1385,39 @@ impl eframe::App for VKbdApp {
             ctx.request_repaint_after(IDLE_REPAINT);
             return;
         }
+        self.parked = false;
 
         // A placed keyboard stays on its own monitor; otherwise it follows the
         // monitor of the window being typed into.
         //
-        // Everything from here on is in logical points, the unit the overlay
-        // is laid out in. The scale factor of that monitor converts to the
-        // physical pixels the window is actually placed at.
-        let ((wx, wy, ww, wh), scale) = match self.window_pos {
-            Some((x, y)) => {
-                let (w, h) = self.prefs.window_size();
-                platform::logical_area_at(x + w as i32 / 2, y + h as i32 / 2)
-            }
+        // `window_pos` is in physical pixels (that is what survives a DPI
+        // change); `wx/wy/ww/wh` are the same monitor's work area in logical
+        // points, the unit the overlay is laid out in. `scale` converts
+        // between them and includes the UI zoom, matching egui's
+        // `pixels_per_point`.
+        //
+        // A drag only holds for the session unless the user asked to remember
+        // it, so a keyboard opened after a drag on a non-remembering setup
+        // starts at its configured edge again.
+        let keeps_position =
+            self.prefs.remember_position || self.repositioning || self.dragged_in_session;
+        let stored_pos = self.window_pos.filter(|_| keeps_position);
+        let ((wx, wy, ww, wh), scale) = match stored_pos {
+            Some((x, y)) => platform::logical_area_at_physical(x, y),
             None => platform::logical_area_active(),
         };
         let (sw, sh) = (ww as f32, wh as f32);
         if (sw, sh) != self.screen {
             self.screen = (sw, sh);
             self.sized = (0.0, 0.0);
+            // A Windows scaling or monitor change is otherwise invisible in the
+            // log, and it moves every number the overlay places itself with.
+            let zoom = self.prefs.scale.max(0.01);
+            platform::log_debug(&format!(
+                "[vkeyboard] display: dpi={} area=({wx},{wy}) {ww}x{wh} scale={scale:.3} zoom={zoom:.2} ppp={:.3}",
+                (scale / zoom * 96.0).round() as u32,
+                ctx.pixels_per_point()
+            ));
         }
 
         if self.mode == OverlayMode::RadialMenu {
@@ -1318,7 +1452,6 @@ impl eframe::App for VKbdApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(origin.0 as f32, origin.1 as f32)));
             }
             self.shown = true;
-            VKBD_SHOWN.store(true, Ordering::SeqCst);
             platform::bring_to_top(WINDOW_TITLE);
 
             let mut radial_choice = None;
@@ -1359,27 +1492,31 @@ impl eframe::App for VKbdApp {
         let (content_w, content_h) = layout_px(&self.rows);
         let win_w = content_w + PAD * 2.0;
         let win_h = content_h + PAD * 2.0;
-        let want = (win_w * self.prefs.scale, win_h * self.prefs.scale);
+        // The window is sized in points. `scale` is applied as a UI zoom by
+        // egui, so the layout must stay at its natural size here; multiplying
+        // it again would make a larger window that still draws small keys.
+        let want = (win_w, win_h);
 
         let max_x = (wx as f32 + sw - want.0).max(wx as f32);
         let max_y = (wy as f32 + sh - want.1).max(wy as f32);
 
-        let origin = match (self.window_pos, self.drag_anchor.is_some()) {
-            (Some(p), _) if self.prefs.remember_position || self.repositioning => {
-                let min_x = wx as f32;
-                let min_y = wy as f32;
-                (
-                    (p.0 as f32).clamp(min_x, max_x).round() as i32,
-                    (p.1 as f32).clamp(min_y, max_y).round() as i32,
-                )
-            }
-            _ => {
+        let origin = match stored_pos {
+            Some((px, py)) => (
+                // The stored origin is physical; the clamp is in the monitor's
+                // logical points.
+                (px as f32 / scale).clamp(wx as f32, max_x).round() as i32,
+                (py as f32 / scale).clamp(wy as f32, max_y).round() as i32,
+            ),
+            None => {
                 // Smart Caret Collision Avoidance:
                 // Automatically place keyboard opposite the active text cursor so it never covers it!
                 let auto_pos = if self.prefs.smart_caret_avoidance {
                     if let Some((_cx, cy)) = platform::caret_screen_pos() {
-                        let mid_y = wy + wh / 2;
-                        if cy > mid_y - 30 {
+                        // The caret comes from `ClientToScreen`, which is in
+                        // physical pixels; the work area is in logical points.
+                        // Compare both in physical pixels, threshold included.
+                        let mid_y = (wy + wh / 2) as f32 * scale;
+                        if cy as f32 > mid_y - 30.0 * scale {
                             crate::config::KeyboardPosition::Top
                         } else {
                             self.prefs.position
@@ -1397,23 +1534,42 @@ impl eframe::App for VKbdApp {
         };
 
         if self.repositioning {
-            let rx = self.reposition_rx;
-            let ry = self.reposition_ry;
-            let deadzone = 4000.0;
-            if rx.abs() > deadzone || ry.abs() > deadzone {
-                let speed = 18.0;
-                let dx = (rx / 32768.0) * speed;
-                let dy = (-ry / 32768.0) * speed;
-                let cur = self.window_pos.unwrap_or(origin);
-                let min_x = wx as f32;
-                let min_y = wy as f32;
-                let nx = ((cur.0 as f32 + dx).clamp(min_x, max_x)).round() as i32;
-                let ny = ((cur.1 as f32 + dy).clamp(min_y, max_y)).round() as i32;
-                if self.window_pos != Some((nx, ny)) {
-                    self.window_pos = Some((nx, ny));
-                    self.prefs.remember_position = true;
-                    note_last_position((nx, ny));
-                    platform::place_window_logical(WINDOW_TITLE, scale, nx, ny, want.0.round() as i32, want.1.round() as i32);
+            // Frame-time scaled, so the move speed does not depend on whether
+            // the overlay is running at 60 or 144 Hz. A stalled frame is capped
+            // by the shared stick step.
+            let dt = ctx.input(|i| i.stable_dt);
+            let (dx, dy) = reposition_delta(
+                self.reposition_rx,
+                self.reposition_ry,
+                self.reposition_deadzone,
+                dt,
+            );
+            if dx != 0.0 || dy != 0.0 {
+                // `last_placed_pos` is logical and on this monitor; mixing the
+                // physical `window_pos` in here would fight the DPI conversion.
+                let cur = self.last_placed_pos.unwrap_or(origin);
+                let nx = ((cur.0 as f32 + dx).clamp(wx as f32, max_x)).round() as i32;
+                let ny = ((cur.1 as f32 + dy).clamp(wy as f32, max_y)).round() as i32;
+                if (nx, ny) != cur {
+                    let physical = (
+                        (nx as f32 * scale).round() as i32,
+                        (ny as f32 * scale).round() as i32,
+                    );
+                    self.window_pos = Some(physical);
+                    // A manual move keeps the new spot for the session even
+                    // when the user did not ask to remember it across
+                    // restarts; forcing `remember_position` on also changed
+                    // a preference the user had set.
+                    self.dragged_in_session = true;
+                    note_last_position(physical);
+                    platform::place_window_logical(
+                        WINDOW_TITLE,
+                        scale,
+                        nx,
+                        ny,
+                        want.0.round() as i32,
+                        want.1.round() as i32,
+                    );
                     self.last_placed_pos = Some((nx, ny));
                     ctx.request_repaint();
                 }
@@ -1442,7 +1598,6 @@ impl eframe::App for VKbdApp {
 
         if !self.shown && want.0 > 0.0 && platform::set_window_visible(WINDOW_TITLE, true) {
             self.shown = true;
-            VKBD_SHOWN.store(true, Ordering::SeqCst);
             // Each time the keyboard appears, optionally start on the cheat sheet.
             self.hints = self.prefs.show_hints_on_open;
         }
@@ -1491,7 +1646,10 @@ impl eframe::App for VKbdApp {
                 );
 
                 if chrome.close {
-                    self.hide();
+                    // Hide and park right away. Only flipping the flag here
+                    // left the window on screen until the next idle frame,
+                    // which is 1.5 s away.
+                    self.dismiss_overlay();
                     return;
                 }
                 if chrome.help || chrome.radial || chrome.drag.dragged() || chrome.drag.clicked() {
@@ -1659,11 +1817,16 @@ impl eframe::App for VKbdApp {
             return;
         }
 
+        // egui reports the window rectangle and the pointer in logical points;
+        // convert both to physical once. Keeping the drag in physical pixels
+        // means the window keeps following the pointer when the drag crosses
+        // onto a monitor with another DPI, where `ppp` (and therefore the
+        // logical coordinates) change mid-drag.
         let ppp = ctx.pixels_per_point();
         let win_origin = ctx
             .input(|i| i.viewport().outer_rect)
-            .map(|r| ((r.min.x * ppp).round(), (r.min.y * ppp).round()))
-            .unwrap_or((origin.0 as f32, origin.1 as f32));
+            .map(|r| (r.min.x * ppp, r.min.y * ppp))
+            .unwrap_or((origin.0 as f32 * scale, origin.1 as f32 * scale));
         let ptr = ctx.input(|i| i.pointer.interact_pos());
         if let Some(drag) = drag_state {
             if drag.drag_started() {
@@ -1676,13 +1839,29 @@ impl eframe::App for VKbdApp {
             }
             if drag.dragged() {
                 if let (Some(a), Some(p)) = (self.drag_anchor, ptr) {
-                    let cur = (win_origin.0 + p.x * ppp, win_origin.1 + p.y * ppp);
-                    let nx = (a.origin.0 + cur.0 - a.cursor.0).clamp(wx as f32, max_x).round() as i32;
-                    let ny = (a.origin.1 + cur.1 - a.cursor.1).clamp(wy as f32, max_y).round() as i32;
+                    let cur = (
+                        win_origin.0 + p.x * ppp,
+                        win_origin.1 + p.y * ppp,
+                    );
+                    // Clamp against the monitor under the pointer, in physical
+                    // pixels: that is the screen the window is being taken to.
+                    let (ax, ay, aw, ah) =
+                        platform::work_area_at(cur.0 as i32, cur.1 as i32);
+                    let max_px = (ax as f32 + aw as f32 - want.0 * ppp).max(ax as f32);
+                    let max_py = (ay as f32 + ah as f32 - want.1 * ppp).max(ay as f32);
+                    let (nx, ny) = dragged_origin(
+                        a,
+                        cur,
+                        (ax as f32, ay as f32),
+                        (max_px, max_py),
+                    );
                     if self.window_pos != Some((nx, ny)) {
                         self.window_pos = Some((nx, ny));
+                        // A click on the title bar without movement is not a
+                        // drag: the keyboard should still open at its edge.
+                        self.dragged_in_session = true;
                         note_last_position((nx, ny));
-                        platform::move_window_logical(WINDOW_TITLE, scale, nx, ny);
+                        platform::move_window(WINDOW_TITLE, nx, ny);
                     }
                 }
             } else {
@@ -1706,6 +1885,7 @@ pub fn spawn(
 ) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>) {
     let flag = Arc::new(AtomicBool::new(start_visible));
     let arabic = prefs.start_arabic;
+    crate::platform::set_overlay_zoom(prefs.scale);
     if let Ok(mut g) = CURRENT_PREFS.lock() {
         *g = Some(prefs.clone());
     }
@@ -1722,7 +1902,7 @@ pub fn spawn(
                 renderer: eframe::Renderer::Wgpu,
                 viewport: egui::ViewportBuilder::default()
                     .with_title(WINDOW_TITLE)
-                    .with_inner_size([BASE_W * prefs.scale, BASE_H * prefs.scale])
+                    .with_inner_size([BASE_W, BASE_H])
                     .with_position([-4000.0, -4000.0])
                     .with_always_on_top()
                     .with_visible(start_visible)
@@ -1746,6 +1926,13 @@ pub fn spawn(
                         *g = Some(cc.egui_ctx.clone());
                     }
                     install_fonts(&cc.egui_ctx);
+                    // Apply the configured size as a zoom before the first
+                    // frame so the opening geometry is already the scaled one.
+                    cc.egui_ctx.set_zoom_factor(
+                        prefs
+                            .scale
+                            .clamp(crate::config::KB_SCALE_MIN, crate::config::KB_SCALE_MAX),
+                    );
                     let _ = crate::platform::enforce_overlay_style(WINDOW_TITLE, false);
                     Box::new(VKbdApp::new(
                         flag.clone(),
@@ -1807,6 +1994,95 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
+    fn a_drag_moves_the_keyboard_by_the_pointer_delta() {
+        // Everything is in physical pixels. A 10-pixel pointer move may only
+        // move the window 10 pixels. The earlier code mixed in the display
+        // scale, so on a scaled display the window jumped by its own origin on
+        // the first frame and then ran away from the pointer.
+        let anchor = DragAnchor { cursor: (140.0, 300.0), origin: (100.0, 600.0) };
+        assert_eq!(
+            dragged_origin(anchor, (150.0, 290.0), (0.0, 0.0), (1530.0, 1000.0)),
+            (110, 590)
+        );
+        // It cannot leave the monitor's work area.
+        assert_eq!(
+            dragged_origin(anchor, (-500.0, -800.0), (0.0, 0.0), (1530.0, 1000.0)),
+            (0, 0)
+        );
+        assert_eq!(
+            dragged_origin(anchor, (9000.0, 9000.0), (0.0, 0.0), (1530.0, 1000.0)),
+            (1530, 1000)
+        );
+    }
+
+    #[test]
+    fn repositioning_is_time_based_and_ignores_a_resting_stick() {
+        let zone = 4000.0;
+        // Inside the dead zone the window must not creep.
+        assert_eq!(reposition_delta(2000.0, -2500.0, zone, 0.016), (0.0, 0.0));
+        assert_eq!(reposition_delta(0.0, 0.0, zone, 0.016), (0.0, 0.0));
+
+        // The distance covered in a second must not depend on the frame rate:
+        // one second of 100 Hz frames and one second of 50 Hz frames end at
+        // the same place.
+        let fast: f32 = (0..100).map(|_| reposition_delta(32767.0, 0.0, zone, 0.01).0).sum();
+        let slow: f32 = (0..50).map(|_| reposition_delta(32767.0, 0.0, zone, 0.02).0).sum();
+        assert!((fast - slow).abs() < 1.0, "frame rate changed the speed: {fast} vs {slow}");
+        assert!((fast - 900.0).abs() < 5.0, "full push should be ~900 points/s, got {fast}");
+
+        // A long stall must not teleport the keyboard across the screen.
+        assert_eq!(
+            reposition_delta(32767.0, 0.0, zone, 2.0),
+            reposition_delta(32767.0, 0.0, zone, 0.05)
+        );
+        assert_eq!(reposition_delta(32767.0, 0.0, zone, 0.0), (0.0, 0.0));
+
+        // XInput Y grows upwards, screen Y grows downwards: pushing up moves
+        // the window towards the top (negative logical Y).
+        assert!(reposition_delta(0.0, 20000.0, zone, 0.016).1 < 0.0);
+
+        // The push that starts the keyboard moving is the configured one, so
+        // it matches moving a window rather than starting at half of it.
+        assert_eq!(reposition_delta(5000.0, 0.0, 8689.0, 0.016), (0.0, 0.0));
+        assert!(reposition_delta(9000.0, 0.0, 8689.0, 0.016).0 > 0.0);
+    }
+
+    #[test]
+    fn toolbar_columns_match_the_actions_the_controller_runs() {
+        // The painter and the controller build the same list; a mismatch here
+        // means the highlighted button and the executed button differ.
+        for (buffer, word) in [("", ""), ("hel", "hel"), ("hello ", ""), ("مرحبا", "مرحبا")] {
+            for lang in [Lang::En, Lang::Ar] {
+                let (has_clear, items) = action_items(buffer, word, lang);
+                let mut app = VKbdApp::new(
+                    Arc::new(AtomicBool::new(false)),
+                    Arc::new(Mutex::new(VkNav::default())),
+                    lang,
+                    false,
+                    crate::config::KeyboardPrefs::default(),
+                    Arc::new(AtomicBool::new(true)),
+                );
+                // These tests never paint, so setting the fields directly is
+                // enough to reproduce the toolbar state.
+                app.typed_buffer = buffer.to_string();
+                app.typed_word = word.to_string();
+                let offset = usize::from(has_clear);
+                if has_clear {
+                    assert_eq!(app.get_toolbar_actions().first(), Some(&Act::ClearTyped));
+                }
+                for (i, item) in items.iter().enumerate() {
+                    assert_eq!(
+                        app.get_toolbar_actions().get(offset + i),
+                        Some(&item.act),
+                        "column {} does not match the painted action {item:?}",
+                        offset + i
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn arabic_prediction_context_handles_ligatures_marks_and_punctuation() {
         assert_eq!(trailing_word("مرحبا لا"), "لا");
         assert_eq!(trailing_word("كَتَبَ"), "كَتَبَ");
@@ -1817,6 +2093,28 @@ mod tests {
         let mut text = "hello ".to_string();
         text.pop();
         assert_eq!(trailing_word(&text), "hello");
+    }
+
+    #[test]
+    fn the_window_is_the_layout_plus_its_padding() {
+        // The window is created and clamped against `BASE` before the first
+        // frame draws, and the Abc layer is what opens first, so the default
+        // layout must match it exactly or the window visibly resizes on open.
+        // Key widths are fractions of a pixel, so allow the rounding the
+        // drawing code also sees. The Arabic layout is wider than `BASE` and
+        // is sized from the layout on the first frame.
+        for layer in [Layer::Abc, Layer::Num, Layer::Edit] {
+            let (w, h) = layout_px(&build_layout(Lang::En, layer));
+            let (w, h) = (w + PAD * 2.0, h + PAD * 2.0);
+            assert!(
+                w <= BASE_W + 0.1 && h <= BASE_H + 0.1,
+                "English {layer:?} is {w}x{h}, larger than {BASE_W}x{BASE_H}"
+            );
+            if layer == Layer::Abc {
+                assert!((w - BASE_W).abs() < 0.1, "width {w} does not match {BASE_W}");
+                assert!((h - BASE_H).abs() < 0.1, "height {h} does not match {BASE_H}");
+            }
+        }
     }
 
     #[test]

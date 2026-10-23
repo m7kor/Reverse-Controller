@@ -209,6 +209,33 @@ static OSD_HWND: AtomicUsize = AtomicUsize::new(0);
 static PENDING_PAYLOAD: Mutex<Option<OsdPayload>> = Mutex::new(None);
 static LIVE_STATE: Mutex<Option<OsdState>> = Mutex::new(None);
 static OSD_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static OSD_ARABIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keep the on-screen messages in the language chosen in the settings window.
+///
+/// The engine calls this whenever it takes a new configuration, so a headless
+/// run follows the saved setting without the settings window ever opening.
+pub fn set_language(setting: &str) {
+    OSD_ARABIC.store(
+        crate::config::gui_language_is_arabic(setting),
+        Ordering::Relaxed,
+    );
+}
+
+/// Whether on-screen text is currently written in Arabic.
+pub fn is_arabic() -> bool {
+    OSD_ARABIC.load(Ordering::Relaxed)
+}
+
+/// Pick the text for the active language (the HUD shapes Arabic itself, so no
+/// extra text shaping is needed here).
+pub fn tr(english: &str, arabic: &str) -> String {
+    if is_arabic() {
+        arabic.to_string()
+    } else {
+        english.to_string()
+    }
+}
 
 /// Enable or disable minimalist floating OSD / HUD notifications.
 pub fn set_osd_enabled(enabled: bool) {
@@ -418,7 +445,11 @@ pub fn trigger_volume_feedback() {
         if let Some((vol, mute)) = query_master_volume() {
             show_volume(vol, mute);
         } else {
-            show_info("🔊", "Volume Changed", "Master Audio");
+            show_info(
+                "🔊",
+                &tr("Volume Changed", "تم تغيير مستوى الصوت"),
+                &tr("Master Audio", "الصوت الرئيسي"),
+            );
         }
     });
 }
@@ -426,20 +457,50 @@ pub fn trigger_volume_feedback() {
 /// Display controller battery status.
 pub fn show_battery(level_desc: &str, is_wired: bool) {
     let (icon, title, progress, color) = if is_wired {
-        ("🔌", "Controller Connected", Some(1.0), rgb(46, 204, 113))
+        (
+            "🔌",
+            tr("Controller Connected", "تم توصيل يد التحكم"),
+            Some(1.0),
+            rgb(46, 204, 113),
+        )
     } else {
         match level_desc {
-            "Full" => ("🔋", "Battery Full (~100%)", Some(1.0), rgb(46, 204, 113)),
-            "Medium" => ("🔋", "Battery Medium (~60%)", Some(0.60), rgb(52, 152, 219)),
-            "Low" => ("🪫", "Battery Low (~20%)", Some(0.20), rgb(243, 156, 18)),
-            _ => ("🪫", "Battery Empty (<10%)", Some(0.05), rgb(231, 76, 60)),
+            "Full" => (
+                "🔋",
+                tr("Battery Full (~100%)", "البطارية ممتلئة (~100%)"),
+                Some(1.0),
+                rgb(46, 204, 113),
+            ),
+            "Medium" => (
+                "🔋",
+                tr("Battery Medium (~60%)", "البطارية متوسطة (~60%)"),
+                Some(0.60),
+                rgb(52, 152, 219),
+            ),
+            "Low" => (
+                "🪫",
+                tr("Battery Low (~20%)", "البطارية منخفضة (~20%)"),
+                Some(0.20),
+                rgb(243, 156, 18),
+            ),
+            _ => (
+                "🪫",
+                tr("Battery Empty (<10%)", "البطارية فارغة (<10%)"),
+                Some(0.05),
+                rgb(231, 76, 60),
+            ),
         }
+    };
+    let subtitle = if is_wired {
+        tr("USB Cable Active", "كابل USB موصول")
+    } else {
+        tr("Wireless Gamepad", "يد تحكم لاسلكية")
     };
 
     show_osd(OsdPayload {
         icon: icon.to_string(),
-        title: title.to_string(),
-        subtitle: if is_wired { "USB Cable Active".into() } else { "Wireless Gamepad".into() },
+        title,
+        subtitle,
         progress,
         progress_color: color,
     });
@@ -447,10 +508,15 @@ pub fn show_battery(level_desc: &str, is_wired: bool) {
 
 /// Display active profile activation.
 pub fn show_profile(profile_name: &str) {
+    let title = if is_arabic() {
+        format!("الملف: {profile_name}")
+    } else {
+        format!("Profile: {profile_name}")
+    };
     show_osd(OsdPayload {
         icon: "🎮".to_string(),
-        title: format!("Profile: {profile_name}"),
-        subtitle: "Active Gamepad Profile Loaded".to_string(),
+        title,
+        subtitle: tr("Active Gamepad Profile Loaded", "تم تحميل ملف يد التحكم"),
         progress: None,
         progress_color: rgb(0, 180, 240),
     });
@@ -458,10 +524,25 @@ pub fn show_profile(profile_name: &str) {
 
 /// Display window snap assist feedback.
 pub fn show_snap(direction: &str) {
+    let (title, subtitle) = if is_arabic() {
+        let direction = match direction {
+            "Left Half" => "نصف يسار الشاشة",
+            "Right Half" => "نصف يمين الشاشة",
+            "Maximized" => "مكبّرة",
+            "Minimized" => "مصغّرة",
+            other => other,
+        };
+        (format!("النافذة: {direction}"), "محاذاة تلقائية".to_string())
+    } else {
+        (
+            format!("Window Snapped {direction}"),
+            "Grid Layout Assist".to_string(),
+        )
+    };
     show_osd(OsdPayload {
         icon: "🪟".to_string(),
-        title: format!("Window Snapped {direction}"),
-        subtitle: "Grid Layout Assist".to_string(),
+        title,
+        subtitle,
         progress: None,
         progress_color: rgb(155, 89, 182),
     });
@@ -470,14 +551,24 @@ pub fn show_snap(direction: &str) {
 /// Display drag-lock toggle feedback.
 pub fn show_drag_lock(enabled: bool) {
     let (icon, title, subtitle, color) = if enabled {
-        ("🔒", "Drag-Lock ON", "Left Click Held Down", rgb(241, 196, 15))
+        (
+            "🔒",
+            tr("Drag-Lock ON", "قفل السحب: مفعّل"),
+            tr("Left Click Held Down", "زر الفأرة الأيسر مضغوط"),
+            rgb(241, 196, 15),
+        )
     } else {
-        ("🔓", "Drag-Lock OFF", "Normal Mouse Release", rgb(189, 195, 199))
+        (
+            "🔓",
+            tr("Drag-Lock OFF", "قفل السحب: متوقف"),
+            tr("Normal Mouse Release", "يعود زر الفأرة للوضع الطبيعي"),
+            rgb(189, 195, 199),
+        )
     };
     show_osd(OsdPayload {
         icon: icon.to_string(),
-        title: title.to_string(),
-        subtitle: subtitle.to_string(),
+        title,
+        subtitle,
         progress: None,
         progress_color: color,
     });
@@ -486,14 +577,30 @@ pub fn show_drag_lock(enabled: bool) {
 /// Display engine enable/disable state.
 pub fn show_engine_status(enabled: bool) {
     let (icon, title, subtitle, color) = if enabled {
-        ("⚡", "Controller Companion: ON", "Input Mapping Enabled", rgb(46, 204, 113))
+        (
+            "⚡",
+            tr("Desktop control: ON", "التحكم المكتبي: مفعّل"),
+            tr(
+                "Pointer, scrolling and shortcuts enabled",
+                "المؤشر والتمرير والاختصارات مفعّلة",
+            ),
+            rgb(46, 204, 113),
+        )
     } else {
-        ("⏸", "Controller Companion: OFF", "Input Mapping Paused", rgb(231, 76, 60))
+        (
+            "⏸",
+            tr("Desktop control: OFF", "التحكم المكتبي: متوقف"),
+            tr(
+                "Pointer, scrolling and shortcuts paused",
+                "المؤشر والتمرير والاختصارات متوقفة",
+            ),
+            rgb(231, 76, 60),
+        )
     };
     show_osd(OsdPayload {
         icon: icon.to_string(),
-        title: title.to_string(),
-        subtitle: subtitle.to_string(),
+        title,
+        subtitle,
         progress: None,
         progress_color: color,
     });

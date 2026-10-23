@@ -155,6 +155,66 @@ fn format_input(input: Input, lang: GuiLang) -> String {
     }
 }
 
+/// Short button name for "X + Y" labels ("Back", "LB", "L3").
+///
+/// The labels in the second-layer card and in the conflict warnings are built
+/// from these instead of the long `format_input` names, so they stay readable
+/// inside a row.
+fn input_short(input: Input) -> &'static str {
+    match input {
+        Input::A => "A",
+        Input::B => "B",
+        Input::X => "X",
+        Input::Y => "Y",
+        Input::DPadUp => "D-Pad Up",
+        Input::DPadDown => "D-Pad Down",
+        Input::DPadLeft => "D-Pad Left",
+        Input::DPadRight => "D-Pad Right",
+        Input::LeftShoulder => "LB",
+        Input::RightShoulder => "RB",
+        Input::LeftTrigger => "LT",
+        Input::RightTrigger => "RT",
+        Input::LeftThumb => "L3",
+        Input::RightThumb => "R3",
+        Input::LeftStick => "Left Stick",
+        Input::RightStick => "Right Stick",
+        Input::Start => "Start",
+        Input::Back => "Back",
+        Input::Guide => "Guide",
+    }
+}
+
+/// The button that holds the second layer.
+///
+/// `Modifier::Back` names the layer, not its key: whichever button is bound to
+/// `Action::Modifier` produces it. The labels follow the bindings so moving the
+/// modifier to another button does not leave the window saying "Back + …" for
+/// a chord that is now on L3.
+fn modifier_input(bindings: &[PadBindingDef]) -> Input {
+    bindings
+        .iter()
+        .find(|b| b.modifier.is_none() && matches!(b.action, Action::Modifier(_)))
+        .map(|b| b.input)
+        .unwrap_or(Input::Back)
+}
+
+fn modifier_prefix(bindings: &[PadBindingDef]) -> String {
+    format!("{} + ", input_short(modifier_input(bindings)))
+}
+
+/// Raw stick units (0..32767) as a percentage of full deflection.
+///
+/// Dead zones and shaping thresholds are stored in XInput units, which mean
+/// nothing in a settings window; a percentage of the stick's travel does.
+fn stick_pct(value: f64) -> String {
+    format!("{:.0}%", value / 327.67)
+}
+
+/// Raw trigger units (0..255) as a percentage of the trigger's travel.
+fn trigger_pct(value: f64) -> String {
+    format!("{:.0}%", value / 2.55)
+}
+
 /// Groups shown as headings in the action picker.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ActionGroup {
@@ -1064,14 +1124,13 @@ impl SettingsApp {
     // ------------------------------------------------------------------ chrome
 
     fn sidebar(&mut self, ui: &mut egui::Ui, live: &Live) {
-        // A right-hand side panel draws its content up to the window edge, so
-        // the Arabic (mirrored) sidebar adds its own padding on that side.
-        let pad = if self.lang == GuiLang::Ar {
-            egui::Margin { left: 0.0, right: 16.0, top: 0.0, bottom: 0.0 }
-        } else {
-            egui::Margin::ZERO
-        };
-        egui::Frame::none().inner_margin(pad).show(ui, |ui| self.sidebar_contents(ui, live));
+        // egui 0.27 applies `exact_width` to the panel's content, so a frame
+        // margin on the panel would push the content past the window edge
+        // instead of insetting it. Pad the content here so the mirror-image
+        // (Arabic) sidebar keeps the same inset on both sides.
+        egui::Frame::none()
+            .inner_margin(egui::Margin::symmetric(14.0, 0.0))
+            .show(ui, |ui| self.sidebar_contents(ui, live));
     }
 
     fn sidebar_contents(&mut self, ui: &mut egui::Ui, live: &Live) {
@@ -1088,7 +1147,7 @@ impl SettingsApp {
                 } else {
                     format!("{}  {}", page.icon(), page.title(self.lang))
                 };
-                let label = egui::RichText::new(text).size(15.5).color(if selected { C_ON_ACCENT } else { C_TEXT });
+                let label = egui::RichText::new(&text).size(15.5).color(if selected { C_ON_ACCENT } else { C_TEXT });
                 let button = egui::Button::new(label)
                     .fill(if selected { C_ACCENT } else { egui::Color32::TRANSPARENT })
                     .stroke(egui::Stroke::NONE)
@@ -1114,14 +1173,32 @@ impl SettingsApp {
             ui.add_space(14.0);
             ui.label(egui::RichText::new(self.tr("Language", "اللغة")).small().color(C_DIM));
             let mut chosen = None;
-            ui.horizontal(|ui| {
-                for (setting, label) in [("en", "English"), ("ar", "العربية")] {
-                    let label = if setting == "ar" { ar(label) } else { label.to_string() };
-                    let on = self.working.gui_language.eq_ignore_ascii_case(setting);
-                    if ui.selectable_label(on, label).clicked() {
-                        chosen = Some(setting);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
+                let layout = if self.lang == GuiLang::Ar {
+                    egui::Layout::right_to_left(egui::Align::Center)
+                } else {
+                    egui::Layout::left_to_right(egui::Align::Center)
+                };
+                ui.with_layout(layout, |ui| {
+                    for (setting, label) in [
+                        ("auto", self.tr("Auto", "تلقائي")),
+                        ("en", "English".to_string()),
+                        ("ar", ar("العربية")),
+                    ] {
+                        let on = self.working.gui_language.eq_ignore_ascii_case(setting);
+                        let button = ui.selectable_label(on, egui::RichText::new(label).size(12.0));
+                        let button = if setting == "auto" {
+                            button.on_hover_text(self.tr("Same as Windows", "مثل ويندوز"))
+                        } else {
+                            button
+                        };
+                        if button.clicked() {
+                            chosen = Some(setting);
+                        }
                     }
-                }
+                });
             });
             if let Some(setting) = chosen {
                 self.set_language(setting);
@@ -1298,9 +1375,10 @@ impl SettingsApp {
 
         let conflicts = crate::config::binding_conflicts(&self.working.bindings);
         if !conflicts.is_empty() {
+            let second = modifier_prefix(&self.working.bindings);
             card(ui, lang, &t("⚠ Button conflicts", "⚠ تعارض في الأزرار", lang), &t("Only the first of these bindings works. Fix them on the Buttons page.", "يعمل أول تعيين فقط من هذه. أصلحها من صفحة الأزرار.", lang), |ui| {
                 for (input, modifier) in &conflicts {
-                    let prefix = if modifier.is_some() { "Back + " } else { "" };
+                    let prefix = if modifier.is_some() { second.as_str() } else { "" };
                     ui.label(egui::RichText::new(format!("{prefix}{}", format_input(*input, lang))).color(C_WARN));
                 }
             });
@@ -1389,7 +1467,7 @@ impl SettingsApp {
 
     fn page_pointer(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
-        card(ui, lang, &t("Presets", "إعدادات جاهزة", lang), &t("A starting point; fine-tune below", "نقطة بداية، ثم اضبط بالأسفل", lang), |ui| {
+        card(ui, lang, &t("Presets", "إعدادات جاهزة", lang), &t("Speed and acceleration only; the rest of the page is left as it is", "السرعة والتسارع فقط؛ بقية الصفحة تبقى كما هي", lang), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (en, ar_str, speed, accel) in [
                     ("🎯 Precision", "🎯 دقيق", 450.0, 200.0),
@@ -1401,10 +1479,6 @@ impl SettingsApp {
                         let m = &mut self.working.mouse;
                         m.speed = speed;
                         m.acceleration = accel;
-                        m.speed_x = 0.0;
-                        m.speed_y = 0.0;
-                        m.altsnap_enabled = false;
-                        m.diagonal_range = 0.0;
                     }
                 }
             });
@@ -1414,17 +1488,17 @@ impl SettingsApp {
             row(ui, lang, &t("Pointer speed", "سرعة المؤشر", lang), &t("Pixels per second at full tilt", "بكسل في الثانية عند أقصى ميل", lang), |ui| {
                 ui.add(egui::Slider::new(&mut m.speed, 50.0..=3000.0).suffix(" px/s"));
             });
-            row(ui, lang, &t("Acceleration", "التسارع", lang), &t("Extra speed when the stick is held at the edge", "سرعة إضافية عند تثبيت العصا على الحافة", lang), |ui| {
-                ui.add(egui::Slider::new(&mut m.acceleration, 0.0..=8000.0));
+            row(ui, lang, &t("Acceleration", "التسارع", lang), &t("Extra speed pushed onto the pointer while the stick stays near the edge", "سرعة إضافية تُضاف للمؤشر ما دامت العصا قرب الحافة", lang), |ui| {
+                ui.add(egui::Slider::new(&mut m.acceleration, 0.0..=8000.0).suffix(" px/s"));
             });
-            row(ui, lang, &t("Acceleration starts at", "يبدأ التسارع عند", lang), "", |ui| {
+            row(ui, lang, &t("Acceleration starts at", "يبدأ التسارع عند", lang), &t("Of full deflection; below it the pointer keeps its base speed", "من أقصى ميل؛ وتحته يحافظ المؤشر على سرعته الأساسية", lang), |ui| {
                 ui.add(egui::Slider::new(&mut m.acceleration_threshold, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
             });
             row(ui, lang, &t("Horizontal speed", "السرعة الأفقية", lang), &t("0 = same as pointer speed", "0 = مثل سرعة المؤشر", lang), |ui| {
-                ui.add(egui::DragValue::new(&mut m.speed_x).speed(10.0).clamp_range(0.0..=4000.0));
+                ui.add(egui::DragValue::new(&mut m.speed_x).speed(10.0).clamp_range(0.0..=4000.0).suffix(" px/s"));
             });
             row(ui, lang, &t("Vertical speed", "السرعة العمودية", lang), &t("0 = same as pointer speed", "0 = مثل سرعة المؤشر", lang), |ui| {
-                ui.add(egui::DragValue::new(&mut m.speed_y).speed(10.0).clamp_range(0.0..=4000.0));
+                ui.add(egui::DragValue::new(&mut m.speed_y).speed(10.0).clamp_range(0.0..=4000.0).suffix(" px/s"));
             });
         });
         card(ui, lang, &t("Precision", "الدقة", lang), "", |ui| {
@@ -1432,7 +1506,7 @@ impl SettingsApp {
                 toggle(ui, &mut m.sniper_enabled);
             });
             if m.sniper_enabled {
-                row(ui, lang, &t("Sniper speed at full squeeze", "سرعة القناص عند الضغط الكامل", lang), "", |ui| {
+                row(ui, lang, &t("Sniper speed at full squeeze", "سرعة القناص عند الضغط الكامل", lang), &t("Of the pointer speed", "من سرعة المؤشر", lang), |ui| {
                     ui.add(egui::Slider::new(&mut m.sniper_scale, 0.05..=0.8).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
                 });
             }
@@ -1440,7 +1514,7 @@ impl SettingsApp {
                 toggle(ui, &mut m.smart_pointer);
             });
             if m.smart_pointer {
-                row(ui, lang, &t("Speed over a link or button", "السرعة فوق رابط أو زر", lang), "", |ui| {
+                row(ui, lang, &t("Speed over a link or button", "السرعة فوق رابط أو زر", lang), &t("Of the pointer speed", "من سرعة المؤشر", lang), |ui| {
                     ui.add(egui::Slider::new(&mut m.smart_pointer_speed, 0.15..=0.9).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
                 });
             }
@@ -1448,11 +1522,11 @@ impl SettingsApp {
                 toggle(ui, &mut m.altsnap_enabled);
             });
             if m.altsnap_enabled {
-                row(ui, lang, &t("Starts at", "يبدأ عند", lang), "", |ui| {
-                    ui.add(egui::Slider::new(&mut m.altsnap_zone, 1000.0..=32000.0));
+                row(ui, lang, &t("Starts at", "يبدأ عند", lang), &t("Of full deflection", "من أقصى ميل", lang), |ui| {
+                    ui.add(egui::Slider::new(&mut m.altsnap_zone, 1000.0..=32000.0).custom_formatter(|v, _| stick_pct(v)));
                 });
-                row(ui, lang, &t("Fine movement speed", "سرعة الحركة الدقيقة", lang), "", |ui| {
-                    ui.add(egui::Slider::new(&mut m.altsnap_speed, 0.05..=1.0));
+                row(ui, lang, &t("Fine movement speed", "سرعة الحركة الدقيقة", lang), &t("Of the pointer speed", "من سرعة المؤشر", lang), |ui| {
+                    ui.add(egui::Slider::new(&mut m.altsnap_speed, 0.05..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
                 });
             }
         });
@@ -1460,22 +1534,22 @@ impl SettingsApp {
             row(ui, lang, &t("8-way gate near centre", "قفل 8 اتجاهات قرب المركز", lang), &t("Stops slow diagonal drift; 0 = free analog", "يمنع الانحراف القطري البطيء؛ 0 = حركة حرة", lang), |ui| {
                 ui.add(egui::Slider::new(&mut m.diagonal_range, 0.0..=100.0).suffix("%"));
             });
-            row(ui, lang, &t("Cruise zone", "منطقة الاندفاع", lang), &t("Holding past this speeds up over time", "التثبيت بعدها يزيد السرعة تدريجياً", lang), |ui| {
-                ui.add(egui::Slider::new(&mut m.modifier_zone, 0.0..=32767.0));
+            row(ui, lang, &t("Cruise zone", "منطقة الاندفاع", lang), &t("Holding past this speeds up over time; 0 = the whole stick", "التثبيت بعدها يزيد السرعة تدريجياً؛ 0 = العصا كلها", lang), |ui| {
+                ui.add(egui::Slider::new(&mut m.modifier_zone, 0.0..=32767.0).custom_formatter(|v, _| stick_pct(v)));
             });
             row(ui, lang, &t("Max zone", "منطقة التشبع", lang), &t("Deflection that counts as full speed", "الميل الذي يُعتبر سرعة كاملة", lang), |ui| {
-                ui.add(egui::Slider::new(&mut m.max_zone, 8000.0..=32767.0));
+                ui.add(egui::Slider::new(&mut m.max_zone, 8000.0..=32767.0).custom_formatter(|v, _| stick_pct(v)));
             });
         });
         card(ui, lang, &t("Scrolling", "التمرير", lang), "", |ui| {
             row(ui, lang, &t("Scroll speed", "سرعة التمرير", lang), &t("Wheel ticks per second at full tilt", "نبضات العجلة في الثانية عند أقصى ميل", lang), |ui| {
-                ui.add(egui::Slider::new(&mut m.wheel_speed, 0.0..=20000.0));
+                ui.add(egui::Slider::new(&mut m.wheel_speed, 0.0..=20000.0).suffix(" ticks/s"));
             });
-            row(ui, lang, &t("Horizontal scroll speed", "سرعة التمرير الأفقي", lang), &t("0 = automatic", "0 = تلقائي", lang), |ui| {
-                ui.add(egui::DragValue::new(&mut m.wheel_speed_x).speed(10.0).clamp_range(0.0..=20000.0));
+            row(ui, lang, &t("Horizontal scroll speed", "سرعة التمرير الأفقي", lang), &t("0 = 80% of scroll speed", "0 = 80% من سرعة التمرير", lang), |ui| {
+                ui.add(egui::DragValue::new(&mut m.wheel_speed_x).speed(10.0).clamp_range(0.0..=20000.0).suffix(" ticks/s"));
             });
             row(ui, lang, &t("Vertical scroll speed", "سرعة التمرير العمودي", lang), &t("0 = same as scroll speed", "0 = مثل سرعة التمرير", lang), |ui| {
-                ui.add(egui::DragValue::new(&mut m.wheel_speed_y).speed(10.0).clamp_range(0.0..=20000.0));
+                ui.add(egui::DragValue::new(&mut m.wheel_speed_y).speed(10.0).clamp_range(0.0..=20000.0).suffix(" ticks/s"));
             });
             row(ui, lang, &t("Lock to 4 directions", "تثبيت على 4 اتجاهات", lang), &t("Scroll straight up/down or left/right", "تمرير مستقيم للأعلى/الأسفل أو اليمين/اليسار", lang), |ui| {
                 toggle(ui, &mut m.scroll_four_way);
@@ -1494,8 +1568,8 @@ impl SettingsApp {
             &t("Move, resize, snap and arrange windows with the controller",
                "تحريك وتغيير حجم ومحاذاة وترتيب النوافذ بيد التحكم", lang), |ui| {
             row(ui, lang, &t("Window control", "التحكم بالنوافذ", lang),
-                &t("Back + right stick moves, Back + left stick resizes, Back + D-pad snaps",
-                   "زر Back + العصا اليمنى للتحريك، وBack + العصا اليسرى لتغيير الحجم، وBack + الأسهم للمحاذاة", lang), |ui| {
+                &t("Hold LB + RB: right stick moves, left stick resizes, D-pad snaps. The same move and resize can also be bound to the second layer",
+                   "اضغط LB + RB معاً: العصا اليمنى للتحريك، واليسرى لتغيير الحجم، والأسهم للمحاذاة. ويمكن أيضاً تعيين التحريك وتغيير الحجم على الوظائف الإضافية", lang), |ui| {
                 toggle(ui, &mut s.enabled);
             });
             if s.enabled {
@@ -1520,28 +1594,30 @@ impl SettingsApp {
             }
         });
 
-        card(ui, lang, &t("Magnetic Edge Snapping", "المحاذاة المغناطيسية للحواف", lang),
-            &t("Snap windows cleanly to monitor boundaries during move or resize", "محاذاة النوافذ بسلاسة مع حواف الشاشة أثناء السحب أو تغيير الحجم", lang), |ui| {
-            row(ui, lang, &t("Snap to Screen Edges", "محاذاة لحواف الشاشة", lang),
-                &t("Windows snap to monitor borders (Aero Snap)", "تلتصق النوافذ بحواف الشاشة بدقة", lang), |ui| {
-                toggle(ui, &mut s.snap_to_edges);
+        ui.add_enabled_ui(s.enabled, |ui| {
+            card(ui, lang, &t("Magnetic Edge Snapping", "المحاذاة المغناطيسية للحواف", lang),
+                &t("Snap windows cleanly to monitor boundaries during move or resize", "محاذاة النوافذ بسلاسة مع حواف الشاشة أثناء السحب أو تغيير الحجم", lang), |ui| {
+                row(ui, lang, &t("Snap to Screen Edges", "محاذاة لحواف الشاشة", lang),
+                    &t("Windows snap to monitor borders (Aero Snap)", "تلتصق النوافذ بحواف الشاشة بدقة", lang), |ui| {
+                    toggle(ui, &mut s.snap_to_edges);
+                });
+                if s.snap_to_edges {
+                    row(ui, lang, &t("Snapping Distance", "مسافة المحاذاة", lang),
+                        &t("Distance in pixels before edge snaps (0 = off)", "المسافة بالبكسل للالتصاق بالحافة (0 = معطل)", lang), |ui| {
+                        ui.add(egui::Slider::new(&mut s.snap_distance, 0..=50).suffix(" px"));
+                    });
+                    row(ui, lang, &t("Maximize on Top Drag", "تكبير عند السحب للأعلى", lang),
+                        &t("Physical mouse only: dragging a window to the top of the monitor maximizes it", "للماوس فقط: سحب النافذة لأعلى الشاشة يكبرها لملء الشاشة", lang), |ui| {
+                        toggle(ui, &mut s.auto_maximize);
+                    });
+                }
             });
-            if s.snap_to_edges {
-                row(ui, lang, &t("Snapping Distance", "مسافة المحاذاة", lang),
-                    &t("Distance in pixels before edge snaps (0 = off)", "المسافة بالبكسل للالتصاق بالحافة (0 = معطل)", lang), |ui| {
-                    ui.add(egui::Slider::new(&mut s.snap_distance, 0..=50).suffix(" px"));
-                });
-                row(ui, lang, &t("Maximize on Top Drag", "تكبير عند السحب للأعلى", lang),
-                    &t("Dragging window to the top of the monitor maximizes it", "سحب النافذة لأعلى الشاشة يكبرها لملء الشاشة", lang), |ui| {
-                    toggle(ui, &mut s.auto_maximize);
-                });
-            }
-        });
 
-        card(ui, lang, &t("Transparency", "الشفافية", lang), "", |ui| {
-            row(ui, lang, &t("Transparency Step", "خطوة الشفافية", lang),
-                &t("Percentage delta when cycling window opacity (e.g. 20%)", "نسبة تغيير شفافية النافذة في كل تبديل", lang), |ui| {
-                ui.add(egui::Slider::new(&mut s.transparency_step, 5..=50).suffix("%"));
+            card(ui, lang, &t("Transparency", "الشفافية", lang), "", |ui| {
+                row(ui, lang, &t("Transparency Step", "خطوة الشفافية", lang),
+                    &t("Percentage delta when cycling window opacity (e.g. 20%)", "نسبة تغيير شفافية النافذة في كل تبديل", lang), |ui| {
+                    ui.add(egui::Slider::new(&mut s.transparency_step, 5..=50).suffix("%"));
+                });
             });
         });
 
@@ -1550,13 +1626,13 @@ impl SettingsApp {
                 "• Hold LB + RB: window mode — right stick moves, left stick resizes\n\
                  • Window mode: A pin · B close · X roll up · Y cycle transparency · Start maximize/restore\n\
                  • Window mode: D-pad ←/→ snap left/right · ↑/↓ maximize/minimize\n\
-                 • Back + right stick / left stick: move / resize without leaving the desktop layer\n\
+                 • Second layer: right stick / left stick move / resize without leaving the desktop layer\n\
                  • Bind any button to pin, roll up, transparency, quadrant snap, close or minimize\n\
                  • Physical mouse (when enabled): modifier + drag moves, right-drag resizes, wheel changes transparency",
                 "• اضغط LB + RB معاً: وضع النوافذ — العصا اليمنى للتحريك والعصا اليسرى لتغيير الحجم\n\
                  • في وضع النوافذ: A تثبيت · B إغلاق · X طي · Y تبديل الشفافية · Start تكبير/استعادة\n\
                  • في وضع النوافذ: الأسهم ←/→ محاذاة يسار/يمين · ↑/↓ تكبير/تصغير\n\
-                 • زر Back + العصا اليمنى/اليسرى: تحريك/تغيير الحجم دون مغادرة طبقة سطح المكتب\n\
+                 • الوظائف الإضافية: العصا اليمنى/اليسرى للتحريك/تغيير الحجم دون مغادرة طبقة سطح المكتب\n\
                  • يمكن تعيين أي زر للتثبيت أو الطي أو الشفافية أو محاذاة الزوايا أو الإغلاق أو التصغير\n\
                  • الماوس (عند تفعيله): زر التعديل + السحب للتحريك، والسحب الأيمن لتغيير الحجم، والعجلة للشفافية",
                 lang
@@ -1641,13 +1717,13 @@ impl SettingsApp {
         let c = &mut self.working.controller;
         card(ui, lang, &t("Sensitivity", "الحساسية", lang), "", |ui| {
             row(ui, lang, &t("Left stick dead zone", "منطقة خمول العصا اليسرى", lang), &t("Higher ignores more drift", "القيمة الأعلى تتجاهل انجرافاً أكثر", lang), |ui| {
-                ui.add(egui::Slider::new(&mut c.left_stick_dead_zone, 0..=20000));
+                ui.add(egui::Slider::new(&mut c.left_stick_dead_zone, 0..=20000).custom_formatter(|v, _| stick_pct(v)));
             });
-            row(ui, lang, &t("Right stick dead zone", "منطقة خمول العصا اليمنى", lang), "", |ui| {
-                ui.add(egui::Slider::new(&mut c.right_stick_dead_zone, 0..=20000));
+            row(ui, lang, &t("Right stick dead zone", "منطقة خمول العصا اليمنى", lang), &t("Higher ignores more drift", "القيمة الأعلى تتجاهل انجرافاً أكثر", lang), |ui| {
+                ui.add(egui::Slider::new(&mut c.right_stick_dead_zone, 0..=20000).custom_formatter(|v, _| stick_pct(v)));
             });
             row(ui, lang, &t("Trigger press point", "نقطة ضغط الزناد", lang), &t("How far LT/RT must travel to count as pressed", "المسافة اللازمة لاعتبار LT/RT مضغوطاً", lang), |ui| {
-                ui.add(egui::Slider::new(&mut c.trigger_threshold, 5..=250));
+                ui.add(egui::Slider::new(&mut c.trigger_threshold, 5..=250).custom_formatter(|v, _| trigger_pct(v)));
             });
             row(ui, lang, &t("Controller slot", "منفذ يد التحكم", lang), &t("Another connected pad is picked automatically", "يتم اختيار يد أخرى متصلة تلقائياً", lang), |ui| {
                 ui.add(egui::Slider::new(&mut c.controller_index, 0..=3));
@@ -1787,7 +1863,7 @@ impl SettingsApp {
                 });
             });
             row(ui, lang, &t("Size", "الحجم", lang), "", |ui| {
-                ui.add(egui::Slider::new(&mut k.scale, 0.75..=1.5).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                ui.add(egui::Slider::new(&mut k.scale, crate::config::KB_SCALE_MIN..=crate::config::KB_SCALE_MAX).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
             });
             row(ui, lang, &t("Remember where I move it", "تذكر المكان الذي أنقله إليه", lang), &t("R3 or drag to move; kept after restart", "R3 أو السحب للنقل؛ يبقى بعد إعادة التشغيل", lang), |ui| {
                 toggle(ui, &mut k.remember_position);
@@ -1849,9 +1925,10 @@ impl SettingsApp {
                "اضغط LB + RB معاً: العصا اليمنى للتحريك، واليسرى لتغيير الحجم، وA للتثبيت، وB للإغلاق، وX للطي، وY للشفافية، وStart للتكبير/الاستعادة، والأسهم للمحاذاة أو التكبير/التصغير", lang), |_| {});
         let conflicts = crate::config::binding_conflicts(&self.working.bindings);
         if !conflicts.is_empty() {
+            let second = modifier_prefix(&self.working.bindings);
             card(ui, lang, &t("⚠ Conflicts", "⚠ تعارضات", lang), &t("These buttons are bound twice; the second binding never runs", "هذه الأزرار معيّنة مرتين؛ التعيين الثاني لا يعمل", lang), |ui| {
                 for (input, modifier) in &conflicts {
-                    let prefix = if modifier.is_some() { "Back + " } else { "" };
+                    let prefix = if modifier.is_some() { second.as_str() } else { "" };
                     ui.label(egui::RichText::new(format!("{prefix}{}", format_input(*input, lang))).color(C_WARN));
                 }
             });
@@ -1891,13 +1968,18 @@ impl SettingsApp {
         });
 
         let mut remove: Option<usize> = None;
-        card(ui, lang, &t("Second layer (hold Back)", "الوظائف الإضافية (مع زر Back)", lang), &t("Hold Back, then press a button", "اضغط Back مطولاً ثم زراً آخر", lang), |ui| {
+        let modifier = modifier_input(&self.working.bindings);
+        let second = modifier_prefix(&self.working.bindings);
+        let modifier_name = input_short(modifier);
+        card(ui, lang,
+            &t(&format!("Second layer (hold {modifier_name})"), &format!("الوظائف الإضافية (مع {modifier_name})"), lang),
+            &t(&format!("Hold {modifier_name}, then press a button"), &format!("اضغط {modifier_name} مطولاً ثم زراً آخر"), lang), |ui| {
             // Back + Start is handled by the engine itself, so its binding never runs.
             for input in INPUT_ORDER.iter().filter(|i| **i != Input::Start).chain([Input::LeftStick, Input::RightStick].iter()) {
                 let Some(index) = self.working.bindings.iter().position(|b| b.input == *input && b.modifier.is_some()) else {
                     continue;
                 };
-                row(ui, lang, &format!("Back + {}", format_input(*input, lang)), "", |ui| {
+                row(ui, lang, &format!("{second}{}", format_input(*input, lang)), "", |ui| {
                     if ui.small_button("🗑").on_hover_text(t("Remove", "إزالة", lang)).clicked() {
                         remove = Some(index);
                     }
@@ -1914,15 +1996,15 @@ impl SettingsApp {
             let free: Vec<Input> = INPUT_ORDER
                 .iter()
                 .copied()
-                .filter(|i| !matches!(i, Input::Back | Input::Start))
+                .filter(|i| !matches!(i, Input::Start) && *i != modifier)
                 .filter(|i| !self.working.bindings.iter().any(|b| b.input == *i && b.modifier.is_some()))
                 .collect();
             if !free.is_empty() {
                 ui.horizontal(|ui| {
                     let selected = self.add_back_input.filter(|i| free.contains(i)).unwrap_or(free[0]);
-                    egui::ComboBox::from_id_source("add_back").selected_text(format!("Back + {}", format_input(selected, lang))).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_source("add_back").selected_text(format!("{second}{}", format_input(selected, lang))).show_ui(ui, |ui| {
                         for i in &free {
-                            if ui.selectable_label(*i == selected, format!("Back + {}", format_input(*i, lang))).clicked() {
+                            if ui.selectable_label(*i == selected, format!("{second}{}", format_input(*i, lang))).clicked() {
                                 self.add_back_input = Some(*i);
                             }
                         }
@@ -2091,14 +2173,23 @@ impl SettingsApp {
         let lang = self.lang;
         let mut language = None;
         card(ui, lang, &t("Language", "اللغة", lang), &t("Applies to this window right away", "تُطبق على هذه النافذة فوراً", lang), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (setting, en, ar_str) in [("auto", "Same as Windows", "مثل ويندوز"), ("en", "English", "English"), ("ar", "العربية", "العربية")] {
-                    let on = self.working.gui_language.eq_ignore_ascii_case(setting);
-                    if ui.radio(on, t(en, ar_str, lang)).clicked() {
-                        language = Some(setting);
+            let row = if lang == GuiLang::Ar {
+                egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true)
+            } else {
+                egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)
+            };
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                row,
+                |ui| {
+                    for (setting, en, ar_str) in [("auto", "Auto (same as Windows)", "تلقائي (مثل ويندوز)"), ("en", "English", "English"), ("ar", "العربية", "العربية")] {
+                        let on = self.working.gui_language.eq_ignore_ascii_case(setting);
+                        if ui.radio(on, t(en, ar_str, lang)).clicked() {
+                            language = Some(setting);
+                        }
                     }
-                }
-            });
+                },
+            );
         });
         if let Some(setting) = language {
             self.set_language(setting);
@@ -2106,7 +2197,7 @@ impl SettingsApp {
 
         let mut autostart = self.working.autostart;
         card(ui, lang, &t("Startup", "بدء التشغيل", lang), "", |ui| {
-            row(ui, lang, &t("Start with Windows", "التشغيل مع ويندوز", lang), &t("Starts elevated at sign-in, then stays in the tray", "يبدأ بصلاحيات المسؤول عند تسجيل الدخول ثم يبقى في شريط المهام", lang), |ui| {
+            row(ui, lang, &t("Start with Windows", "التشغيل مع ويندوز", lang), &t("Applies at once. Starts elevated at sign-in, then stays in the tray", "يُطبّق فوراً. يبدأ بصلاحيات المسؤول عند تسجيل الدخول ثم يبقى في شريط المهام", lang), |ui| {
                 toggle(ui, &mut autostart);
             });
         });
@@ -2337,7 +2428,7 @@ impl eframe::App for SettingsApp {
             }
         }
 
-        let sidebar_frame = egui::Frame::none().fill(C_SIDEBAR).inner_margin(egui::Margin::symmetric(14.0, 6.0));
+        let sidebar_frame = egui::Frame::none().fill(C_SIDEBAR).inner_margin(egui::Margin::symmetric(0.0, 6.0));
         let sidebar = if self.lang == GuiLang::Ar {
             egui::SidePanel::right("nav")
         } else {

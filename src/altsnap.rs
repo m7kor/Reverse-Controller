@@ -709,8 +709,8 @@ pub fn move_window_relative(
 /// that is being moved or resized is put down again.
 ///
 /// Without this, a stick that hovers at the edge of the dead zone makes the
-/// window jump: it is put down, which snaps it, and picked up again on the
-/// next frame, over and over.
+/// window jump: it is put down and picked up again on the next frame, over
+/// and over.
 const RELEASE_FRACTION: f32 = 0.5;
 
 /// Is the stick still asking for the window to be moved or resized?
@@ -719,6 +719,10 @@ const RELEASE_FRACTION: f32 = 0.5;
 /// come back well inside the dead zone. A stick that is barely past the
 /// dead zone would otherwise put the window down and pick it straight back
 /// up, and the window would jump with it.
+///
+/// This is only the threshold; it has to be held for a moment before the
+/// gesture ends, so a stick swept across the centre does not let go
+/// (`crate::stick::ReleaseTimer`).
 pub fn still_held(magnitude: f32, deadzone: f32) -> bool {
     magnitude > deadzone * RELEASE_FRACTION
 }
@@ -1082,10 +1086,21 @@ pub fn toggle_topmost(root: HWND) -> bool {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
         );
         if is_topmost {
-            crate::osd::show_info("📌", "Always on Top: OFF", "Window is no longer pinned");
+            crate::osd::show_info(
+                "📌",
+                &crate::osd::tr("Always on Top: OFF", "دائماً في المقدمة: متوقف"),
+                &crate::osd::tr("Window is no longer pinned", "النافذة لم تبقَ مثبّتة"),
+            );
             false
         } else {
-            crate::osd::show_info("📌", "Always on Top: ON", "Window pinned on top of other windows");
+            crate::osd::show_info(
+                "📌",
+                &crate::osd::tr("Always on Top: ON", "دائماً في المقدمة: مفعّل"),
+                &crate::osd::tr(
+                    "Window pinned on top of other windows",
+                    "النافذة مثبّتة فوق النوافذ الأخرى",
+                ),
+            );
             true
         }
     }
@@ -1120,7 +1135,11 @@ pub fn toggle_roll_up(root: HWND) {
                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                 );
             }
-            crate::osd::show_info("🗔", "Unrolled Window", "Restored original window height");
+            crate::osd::show_info(
+                "🗔",
+                &crate::osd::tr("Unrolled Window", "نافذة مفرودة"),
+                &crate::osd::tr("Restored original window height", "تمت استعادة ارتفاع النافذة الأصلي"),
+            );
         } else {
             let mut rect: RECT = std::mem::zeroed();
             if GetWindowRect(root, &mut rect) != 0 {
@@ -1137,7 +1156,11 @@ pub fn toggle_roll_up(root: HWND) {
                     titlebar_h,
                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                 );
-                crate::osd::show_info("🗔", "Rolled Up Window", "Shaded to title bar");
+                crate::osd::show_info(
+                    "🗔",
+                    &crate::osd::tr("Rolled Up Window", "نافذة مطويّة"),
+                    &crate::osd::tr("Shaded to title bar", "طُويت إلى شريط العنوان"),
+                );
             }
         }
     }
@@ -1177,7 +1200,14 @@ pub fn cycle_transparency(root: HWND, step_percent: u8) {
     map.insert(id, next_alpha);
     set_window_opacity(root, next_alpha);
     let pct = ((next_alpha as f32 / 255.0) * 100.0).round() as u32;
-    notify_later("👻", format!("Transparency: {pct}%"), "Window opacity adjusted");
+    notify_later(
+        "👻",
+        crate::osd::tr(
+            &format!("Transparency: {pct}%"),
+            &format!("الشفافية: {pct}%"),
+        ),
+        crate::osd::tr("Window opacity adjusted", "تم تعديل شفافية النافذة"),
+    );
 }
 
 /// Show a notification from a worker thread.
@@ -1186,10 +1216,10 @@ pub fn cycle_transparency(root: HWND, step_percent: u8) {
 /// strings and posting a message there delays every mouse event, and
 /// Windows silently removes a hook that overruns its timeout. The HUD has
 /// its own thread, so the message is handed over from a short-lived worker.
-fn notify_later(icon: &'static str, title: String, subtitle: &'static str) {
+fn notify_later(icon: &'static str, title: String, subtitle: String) {
     std::thread::Builder::new()
         .name("cc-altsnap-notify".into())
-        .spawn(move || crate::osd::show_info(icon, &title, subtitle))
+        .spawn(move || crate::osd::show_info(icon, &title, &subtitle))
         .ok();
 }
 
@@ -1234,7 +1264,14 @@ pub fn lower_window(root: HWND) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
         );
-        crate::osd::show_info("⬇", "Send to Back", "Window sent to bottom of desktop stack");
+        crate::osd::show_info(
+            "⬇",
+            &crate::osd::tr("Send to Back", "أُرسلت إلى الخلف"),
+            &crate::osd::tr(
+                "Window sent to bottom of desktop stack",
+                "أُرسلت النافذة إلى أسفل النوافذ",
+            ),
+        );
     }
 }
 

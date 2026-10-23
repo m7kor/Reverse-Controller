@@ -1162,13 +1162,6 @@ pub fn place_window_logical(title: &str, scale: f32, x: i32, y: i32, w: i32, h: 
     )
 }
 
-/// Move a window to a logical position, without resizing it.
-///
-/// See [`place_window_logical`] for why the conversion happens here.
-pub fn move_window_logical(title: &str, scale: f32, x: i32, y: i32) -> bool {
-    move_window(title, to_physical(x, scale), to_physical(y, scale))
-}
-
 /// Move the overlay without touching its size.
 ///
 /// `SetWindowPos` is *not* a no-op for size unless `SWP_NOSIZE` is passed: a
@@ -1625,14 +1618,46 @@ pub fn work_area_active() -> (i32, i32, i32, i32) {
     work_area()
 }
 
+/// UI zoom the overlay draws at (1.0 = 100%). Stored as `f32` bits so the
+/// placement code that runs on the UI thread and the helpers that run before
+/// the window exists agree without locking.
+static OVERLAY_ZOOM: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0f32
+
+/// Set the overlay UI zoom. The keyboard keeps its layout in points and egui
+/// magnifies everything by this factor, so a point covers `dpi/96 * zoom`
+/// physical pixels. Clamped to the range a config may carry so a hand-edited
+/// file cannot produce a degenerate factor.
+pub fn set_overlay_zoom(zoom: f32) {
+    OVERLAY_ZOOM.store(clamp_zoom(zoom).to_bits(), std::sync::atomic::Ordering::SeqCst);
+}
+
+fn clamp_zoom(zoom: f32) -> f32 {
+    if zoom.is_finite() {
+        zoom.clamp(
+            crate::config::KB_SCALE_MIN,
+            crate::config::KB_SCALE_MAX,
+        )
+    } else {
+        1.0
+    }
+}
+
+fn overlay_zoom() -> f32 {
+    f32::from_bits(OVERLAY_ZOOM.load(std::sync::atomic::Ordering::SeqCst))
+}
+
 /// A monitor's work area in logical points, with the factor that converts
 /// logical points to physical pixels on that monitor.
 ///
 /// The overlay is laid out in logical points — the unit egui works in — and
 /// Windows places windows in physical pixels. Carrying the factor along
 /// keeps the two apart: at 96 DPI it is 1.0 and the two units are the same.
+/// The factor includes the overlay UI zoom, because egui applies that zoom
+/// on top of the monitor DPI (`pixels_per_point = zoom * dpi_scale`).
 pub fn logical_area_of(mon: *mut c_void) -> ((i32, i32, i32, i32), f32) {
-    let scale = (monitor_dpi(mon) as f32 / 96.0).clamp(0.25, 8.0);
+    let dpi = (monitor_dpi(mon) as f32 / 96.0).clamp(0.25, 8.0);
+    let scale = (dpi * overlay_zoom()).clamp(0.125, 24.0);
     let Some(area) = monitor_work_area(mon) else {
         return ((0, 0, 0, 0), scale);
     };
@@ -1645,24 +1670,26 @@ pub fn logical_area_of(mon: *mut c_void) -> ((i32, i32, i32, i32), f32) {
     (logical, scale)
 }
 
-/// The active monitor's work area in logical points, and its scale factor.
+/// The active monitor's work area in logical points, and its scale factor
+/// (monitor DPI times the overlay UI zoom).
 pub fn logical_area_active() -> ((i32, i32, i32, i32), f32) {
     logical_area_of(active_monitor())
 }
 
-/// The work area of the monitor holding a logical point, in logical points.
-pub fn logical_area_at(x: i32, y: i32) -> ((i32, i32, i32, i32), f32) {
-    // The point is in logical units, but the monitor lookup works in pixels.
-    let scale = active_monitor_scale();
-    let physical_x = (x as f32 * scale).round() as i32;
-    let physical_y = (y as f32 * scale).round() as i32;
-    logical_area_of(unsafe { MonitorFromPoint(POINT { x: physical_x, y: physical_y }, MONITOR_DEFAULTTONEAREST) })
-}
-
-/// The factor between logical points and physical pixels on the monitor the
-/// user is working on: 1.0 at 96 DPI.
-pub fn active_monitor_scale() -> f32 {
-    (active_monitor_dpi() as f32 / 96.0).clamp(0.25, 8.0)
+/// The work area of the monitor holding a **physical** point, in logical
+/// points, with the factor that converts logical points to physical pixels on
+/// that monitor (monitor DPI times the overlay UI zoom).
+///
+/// Remembered window positions are kept in physical pixels, so they can be
+/// looked up here directly — without guessing a scale for the whole desktop,
+/// which is wrong as soon as two monitors have different DPI.
+pub fn logical_area_at_physical(x: i32, y: i32) -> ((i32, i32, i32, i32), f32) {
+    logical_area_of(unsafe {
+        MonitorFromPoint(
+            POINT { x, y },
+            MONITOR_DEFAULTTONEAREST,
+        )
+    })
 }
 
 /// Every monitor's work area, ordered left to right, then top to bottom.
@@ -1902,6 +1929,75 @@ pub fn active_input_hkl() -> usize {
     }
 }
 
+/// The primary language id of an installed keyboard layout handle.
+///
+/// An HKL's low word is the LANGID and the low 10 bits of that are the
+/// primary language: `0x01` Arabic, `0x09` English.
+fn hkl_primary_language(hkl: usize) -> u16 {
+    (hkl as u16) & 0x03FF
+}
+
+/// Pick the best installed layout for `arabic`, or `None` when there is no
+/// matching layout.
+///
+/// Preferring English over "any non-Arabic layout" keeps a user who has both
+/// English and, say, French installed from being switched to French when they
+/// ask for English.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+fn pick_input_language(list: &[usize], arabic: bool) -> Option<usize> {
+    if arabic {
+        list.iter().copied().find(|&h| hkl_primary_language(h) == 0x01)
+    } else {
+        list.iter()
+            .copied()
+            .find(|&h| hkl_primary_language(h) == 0x09)
+            .or_else(|| list.iter().copied().find(|&h| hkl_primary_language(h) != 0x01))
+    }
+}
+
+/// Ask `target` to switch to an installed layout for Arabic or for a
+/// non-Arabic language.
+///
+/// This is the message the taskbar's own language indicator posts; unlike
+/// tapping Win+Space it names the exact layout, so a machine with three or
+/// more languages installed never cycles through the wrong one. `target` is
+/// the control that has focus, or `0` for the foreground window.
+///
+/// Returns false when nothing installed matches. The caller must then leave
+/// the OS layout alone: the overlay types with Unicode injection, so its own
+/// Arabic layout still produces Arabic characters.
+#[cfg(feature = "gui")]
+pub fn request_input_language(arabic: bool, target: usize) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetKeyboardLayoutList(count: i32, list: *mut usize) -> i32;
+        fn PostMessageW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> BOOL;
+    }
+    const WM_INPUTLANGCHANGEREQUEST: u32 = 0x0050;
+
+    let count = unsafe { GetKeyboardLayoutList(0, std::ptr::null_mut()) };
+    if count <= 0 {
+        return false;
+    }
+    let mut list = vec![0usize; count as usize];
+    let got = unsafe { GetKeyboardLayoutList(count, list.as_mut_ptr()) };
+    if got <= 0 {
+        return false;
+    }
+    list.truncate(got as usize);
+    let Some(hkl) = pick_input_language(&list, arabic) else {
+        return false;
+    };
+    let hwnd = if target != 0 {
+        target as HWND
+    } else {
+        unsafe { GetForegroundWindow() }
+    };
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe { PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, hkl as LPARAM) != 0 }
+}
 
 /// The child control that had keyboard focus, so it can be restored exactly.
 static FOREGROUND_FOCUS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -3113,6 +3209,41 @@ mod hotkey_tests {
         // On a denser display the same layout covers more pixels.
         assert_eq!(to_physical(100, 1.5), 150);
         assert_eq!(to_physical(100, 2.0), 200);
+    }
+
+    #[test]
+    fn the_language_switch_picks_an_installed_layout() {
+        // HKL low word holds the LANGID: 0x0401 = Arabic (Saudi Arabia),
+        // 0x0409 = English (United States), 0x040C = French (France).
+        let installed = [0x0409usize, 0x040C, 0x0401];
+        assert_eq!(pick_input_language(&installed, true), Some(0x0401));
+        assert_eq!(
+            pick_input_language(&installed, false),
+            Some(0x0409),
+            "English wins over another non-Arabic layout"
+        );
+        // Without English, any non-Arabic layout is better than staying in
+        // Arabic when the user asked for the other direction.
+        assert_eq!(pick_input_language(&[0x0401, 0x040C], false), Some(0x040C));
+        // Nothing to switch to: the caller must not send Win+Space blindly.
+        assert_eq!(pick_input_language(&[0x0401], false), None);
+        assert_eq!(pick_input_language(&[0x0409], true), None);
+        assert_eq!(pick_input_language(&[], true), None);
+    }
+
+    #[test]
+    fn the_overlay_zoom_stays_in_a_drawable_range() {
+        // The settings slider offers 50-300%, and the config validator accepts
+        // exactly that; a hand-edited config may still carry anything, because
+        // scaling a window by 0 or by infinity is not a window.
+        assert_eq!(clamp_zoom(1.0), 1.0);
+        assert_eq!(clamp_zoom(crate::config::KB_SCALE_MIN), crate::config::KB_SCALE_MIN);
+        assert_eq!(clamp_zoom(crate::config::KB_SCALE_MAX), crate::config::KB_SCALE_MAX);
+        assert_eq!(clamp_zoom(0.0), 0.5);
+        assert_eq!(clamp_zoom(-2.0), 0.5);
+        assert_eq!(clamp_zoom(9.0), 3.0);
+        assert_eq!(clamp_zoom(f32::NAN), 1.0);
+        assert_eq!(clamp_zoom(f32::INFINITY), 1.0);
     }
 
     #[test]

@@ -282,31 +282,22 @@ fn scroll_ticks(
 }
 
 /// The movement of a window, or of one of its sides, in one frame of stick
-/// input.
-///
-/// The stick is measured from the edge of its dead zone, not from the centre.
-/// Raw input starts at the dead-zone radius, which on a typical pad is a
-/// quarter of the axis, so mapping it raw would have the window set off at a
-/// quarter of its top speed the instant the stick left the middle. Measuring
-/// from the dead zone lets fine positioning start from a standstill, while
-/// full deflection still gives the whole speed. The direction is normalised
-/// first, so a diagonal push is no faster than a straight one.
+/// input. The feel (dead zone, curve, frame-time cap) is shared with the
+/// on-screen keyboard; see [`crate::stick::delta`].
 fn window_stick_delta(axes: (f32, f32), deadzone: f32, speed: f32, dt: f64) -> (f32, f32) {
-    let (x, y) = axes;
-    let mag = (x * x + y * y).sqrt();
-    if mag <= deadzone || mag == 0.0 {
-        return (0.0, 0.0);
-    }
-    let push = ((mag - deadzone) / (32767.0 - deadzone).max(1.0)).clamp(0.0, 1.0);
-    // A slight curve gives the first part of the travel finer control without
-    // leaving a full push feeling slow.
-    let push = push.powf(1.35);
-    let (ux, uy) = (x / mag, y / mag);
-    (
-        ux * speed * push * dt as f32,
-        // XInput Y grows upwards, screen Y grows downwards.
-        -uy * speed * push * dt as f32,
-    )
+    crate::stick::delta(axes, deadzone, speed, dt)
+}
+
+/// The window the layer worked on last, while it is still "the one being
+/// handled". After a while the user has had time to aim at something else.
+fn recently_used(
+    recent: Option<(usize, std::time::Instant)>,
+    now: std::time::Instant,
+) -> Option<usize> {
+    const STICKY_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
+    recent
+        .filter(|(_, at)| now.saturating_duration_since(*at) < STICKY_FOR)
+        .map(|(hwnd, _)| hwnd)
 }
 
 /// AltSnap speed multiplier for a given raw stick magnitude.
@@ -573,6 +564,13 @@ pub struct Engine {
     /// deflected. Refuse new grabs briefly so it cannot instantly latch onto
     /// whatever window is now under the parked pointer.
     window_grab_blocked_until: std::time::Instant,
+    /// The window the layer worked on last, and when it was let go.
+    ///
+    /// Letting go leaves the pointer on that window, so the next stick push
+    /// almost always means "carry on with this one". Looking under the pointer
+    /// again would pick whatever window is on top at that point, which can be
+    /// a different one, and the drag would appear to jump to it.
+    recent_window: Option<(usize, std::time::Instant)>,
     missed_polls: u32,
 }
 
@@ -656,6 +654,13 @@ pub struct Engine {
       /// Warping it on every frame churns the whole desktop's mouse input;
       /// it only has to stay near the window.
       last_warp: Option<(i32, i32)>,
+      /// How long the stick has been inside the release threshold, so a
+      /// sweep through the centre does not put the window down.
+      release: crate::stick::ReleaseTimer,
+      /// Whether each axis was lined up with a screen edge on the last frame.
+      /// A held edge has to be pulled out a little further than a fresh one,
+      /// so a nudge does not tear the window off the edge.
+      magnet_hold: (bool, bool),
       /// How the requests to the window are kept in step with it.
       sync: WindowSync,
   }
@@ -734,6 +739,9 @@ pub struct Engine {
       /// overlay repaints a whole window, so it is not fed at 125 Hz.
       outline: Option<(i32, i32, i32, i32)>,
       next_outline: std::time::Instant,
+      /// How long the stick has been inside the release threshold, so a
+      /// sweep through the centre does not put the window down.
+      release: crate::stick::ReleaseTimer,
       /// How the requests to the window are kept in step with it.
       sync: WindowSync,
   }
@@ -813,6 +821,7 @@ impl Engine {
             window_drag_armed: false,
             window_resize_armed: false,
             window_grab_blocked_until: std::time::Instant::now(),
+            recent_window: None,
             toggle_chord_down: false,
             nav_grid_active: false,
             nav_mouse_down: false,
@@ -898,6 +907,7 @@ impl Engine {
         self.config = config;
         self.rebuild_bindings();
         crate::altsnap::update_config(&self.config.altsnap);
+        crate::osd::set_language(&self.config.gui_language);
         #[cfg(feature = "gui")]
         crate::vkeyboard::update_prefs(self.config.keyboard.clone());
     }
@@ -1093,11 +1103,6 @@ impl Engine {
         Ok(())
     }
 
-    /// A short human-readable status line (used for the tray tooltip/menu).
-    pub fn status_label(&self) -> String {
-        format!("Controller Companion: {}", self.runtime_status().mode.label())
-    }
-
     /// Trigger a brief haptic rumble pulse if haptic feedback is enabled.
     pub fn rumble_pulse(&mut self, left: u16, right: u16, duration: f64) {
         if !self.config.controller.haptic_feedback {
@@ -1129,7 +1134,11 @@ impl Engine {
                         self.rumble_pulse(15000, 15000, 0.06);
                     }
                     Err(error) => {
-                        crate::osd::show_info("⚠", "Profile not found", &name);
+                        crate::osd::show_info(
+                            "⚠",
+                            &crate::osd::tr("Profile not found", "الملف غير موجود"),
+                            &name,
+                        );
                         crate::platform::log_debug(&format!("[engine] activate '{name}' failed: {error}"));
                     }
                 }
@@ -1556,7 +1565,7 @@ impl Engine {
             if window_control && buttons & bumpers == bumpers {
                 self.feed_window_layer(buttons, lx, ly, rx, ry, now, dt);
             } else {
-                self.exit_window_layer(buttons, dt);
+                self.exit_window_layer(buttons);
             }
             return;
         }
@@ -1676,14 +1685,25 @@ impl Engine {
         self.window_drag_armed = false;
         self.window_resize_armed = false;
         self.rumble_pulse(12000, 14000, 0.05);
-        crate::osd::show_info("▣", "Window mode", "R move · L resize · D-pad snaps");
+        crate::osd::show_info(
+            "▣",
+            &crate::osd::tr("Window mode", "وضع النوافذ"),
+            &crate::osd::tr(
+                "R stick moves · L stick resizes · D-pad snaps",
+                "اليمنى تحريك · اليسرى تحجيم · الأسهم محاذاة",
+            ),
+        );
     }
 
-    /// Leave the window layer, finishing an in-progress move/resize so it can
-    /// still snap, and ignoring whatever is held until it is released.
-    fn exit_window_layer(&mut self, buttons: u16, dt: f64) {
-        self.window_drag((0.0, 0.0), dt, self.stick_dead_zone(Input::RightStick));
-        self.window_resize((0.0, 0.0), dt, self.stick_dead_zone(Input::LeftStick));
+    /// Leave the window layer, putting down any window being moved or resized
+    /// before the stick is let go, and ignoring whatever is held until it is
+    /// released.
+    fn exit_window_layer(&mut self, buttons: u16) {
+        // Dropping the gesture here rather than feeding it a centred stick:
+        // the release is deliberately delayed (see `ReleaseTimer`), and a
+        // gesture that outlived the layer would be picked up again, still
+        // holding the old window, on the next entry.
+        self.end_window_gesture();
         crate::snap_overlay::hide();
         self.release_layer_entry();
         self.window_layer = false;
@@ -1746,6 +1766,7 @@ impl Engine {
             }
         }
 
+        self.recent_window = None;
         if let Some(state) = self.stick_drag_state.take() {
             put_back(state.hwnd, state.was_zoomed, state.start);
             // Require the stick to be centred again, or the still-deflected
@@ -1753,7 +1774,11 @@ impl Engine {
             self.window_drag_armed = false;
             self.window_resize_armed = false;
             crate::snap_overlay::hide();
-            crate::osd::show_info("↺", "Move cancelled", "Window put back");
+            crate::osd::show_info(
+                "↺",
+                &crate::osd::tr("Move cancelled", "أُلغي التحريك"),
+                &crate::osd::tr("Window put back", "أُعيدت النافذة"),
+            );
             return true;
         }
         if let Some(state) = self.stick_resize_state.take() {
@@ -1761,7 +1786,11 @@ impl Engine {
             self.window_drag_armed = false;
             self.window_resize_armed = false;
             crate::snap_overlay::hide();
-            crate::osd::show_info("↺", "Resize cancelled", "Window put back");
+            crate::osd::show_info(
+                "↺",
+                &crate::osd::tr("Resize cancelled", "أُلغي تغيير الحجم"),
+                &crate::osd::tr("Window put back", "أُعيدت النافذة"),
+            );
             return true;
         }
         false
@@ -1789,6 +1818,7 @@ impl Engine {
         let active = self.stick_drag_state.is_some() || self.stick_resize_state.is_some();
         self.stick_drag_state = None;
         self.stick_resize_state = None;
+        self.recent_window = None;
         self.window_drag_armed = false;
         self.window_resize_armed = false;
         if active {
@@ -1915,6 +1945,50 @@ impl Engine {
         Self::explicit_window(target).or_else(crate::altsnap::get_window_under_cursor)
     }
 
+    /// Is the pointer inside a window's outer rectangle?
+    fn pointer_is_over(hwnd: usize) -> bool {
+        let Some((px, py)) = crate::win32::get_cursor_pos() else {
+            return false;
+        };
+        Self::window_rect_of(hwnd)
+            .is_some_and(|(x, y, w, h)| px >= x && px < x + w && py >= y && py < y + h)
+    }
+
+    /// The window a stick should pick up now.
+    ///
+    /// The window worked on last wins while it is still alive and the pointer
+    /// is still on it: letting go leaves the pointer there, so the next push
+    /// means "carry on with this one". Only then is the window under the
+    /// pointer consulted, which is what a fresh look at the screen should do.
+    fn window_to_grab(&self) -> Option<usize> {
+        if let Some(hwnd) = recently_used(self.recent_window, std::time::Instant::now()) {
+            if Self::window_is_live(hwnd) && Self::pointer_is_over(hwnd) {
+                return Some(hwnd);
+            }
+        }
+        crate::altsnap::get_window_under_cursor().map(|hwnd| hwnd as usize)
+    }
+
+    /// Put the pointer back on the window it was working on, if it drifted off.
+    fn keep_pointer_on(hwnd: usize) {
+        if Self::pointer_is_over(hwnd) {
+            return;
+        }
+        if let Some((x, y, w, h)) = Self::window_rect_of(hwnd) {
+            crate::win32::set_cursor_pos(x + w / 2, y + h / 2);
+        }
+    }
+
+    /// How far the window may travel before the pointer is put back on it.
+    ///
+    /// At most 32 px, but never more than a third of either side, so the
+    /// pointer parked on the centre stays well inside the window even on a
+    /// small one: the window cannot slide out from under it and leave the
+    /// pointer over whatever happens to be there.
+    fn warp_step(width: i32, height: i32) -> i32 {
+        32.min((width / 3).max(8)).min((height / 3).max(8))
+    }
+
     /// Is the window exactly where the gesture wants it, and was that already
     /// the last thing it was asked for?
     ///
@@ -1966,22 +2040,34 @@ impl Engine {
     /// left/top edge rather than the right/bottom one. The magnet holds while
     /// the edge is inside the band and the stick is not pulling away from the
     /// edge. It is only ever applied to the frame that is drawn: the free
-    /// position keeps moving underneath, so pulling away lets go at once and
-    /// pushing on takes the window past the edge to the next monitor.
+    /// position keeps moving underneath, so pushing on takes the window past
+    /// the edge to the next monitor.
+    ///
+    /// `held` says that the edge was already lined up on the last frame. A
+    /// held edge uses `hold_band` instead of `band` and keeps its grip even
+    /// while the stick pulls away, so the window has to be pulled out a
+    /// little before it comes off; a fresh edge still only grips when the
+    /// window is pushed into it.
+    #[allow(clippy::too_many_arguments)]
     fn magnet_edge(
         pos: f32,
         size: f32,
         work_start: f32,
         work_end: f32,
         delta: f32,
-        snap: f32,
+        band: f32,
+        hold_band: f32,
         leading: bool,
+        held: bool,
     ) -> Option<f32> {
+        let reach = if held { hold_band } else { band };
         if leading {
-            (delta <= 0.0 && pos >= work_start && pos - work_start <= snap).then_some(work_start)
+            let near = pos >= work_start && pos - work_start <= reach;
+            (near && (delta <= 0.0 || held)).then_some(work_start)
         } else {
             let end = pos + size;
-            (delta >= 0.0 && end <= work_end && work_end - end <= snap).then_some(work_end - size)
+            let near = end <= work_end && work_end - end <= reach;
+            (near && (delta >= 0.0 || held)).then_some(work_end - size)
         }
     }
 
@@ -1993,11 +2079,17 @@ impl Engine {
     /// and it would be jumped over at speed. Once one axis is gripped the
     /// other is caught from a wider corner band, so a window aimed at a
     /// corner sticks there instead of sliding past it.
+    ///
+    /// `held` says which axes were already lined up with an edge; those are
+    /// only released once the free position is pulled a little further out
+    /// (see `magnet_edge`), which is what makes the grip feel like a plug
+    /// that needs a real pull rather than a nudge.
     fn magnet_frame(
         vis: (f32, f32, f32, f32),
         work: (f32, f32, f32, f32),
         delta: (f32, f32),
         snap: f32,
+        held: (bool, bool),
     ) -> (f32, f32) {
         let (vx, vy, vw, vh) = vis;
         let (wx, wy, ww, wh) = work;
@@ -2007,18 +2099,23 @@ impl Engine {
         let band_y = snap.max(dy.abs() * 1.5).max(1.0);
         let corner_x = (snap * 2.5).max(band_x * 1.5);
         let corner_y = (snap * 2.5).max(band_y * 1.5);
-        let axis = |pos: f32, size: f32, start: f32, end: f32, delta: f32, band: f32| {
-            Self::magnet_edge(pos, size, start, end, delta, band, true)
-                .or_else(|| Self::magnet_edge(pos, size, start, end, delta, band, false))
+        // How far a lined-up edge lets the free position be pulled away
+        // before it lets go. Relative to the snap distance, so a wide band is
+        // not held by a narrow one, but never so small that a single nudge
+        // frame tears the window off.
+        let hold_band = snap + (snap * 0.8).max(6.0);
+        let axis = |pos: f32, size: f32, start: f32, end: f32, delta: f32, band: f32, held: bool| {
+            Self::magnet_edge(pos, size, start, end, delta, band, hold_band, true, held)
+                .or_else(|| Self::magnet_edge(pos, size, start, end, delta, band, hold_band, false, held))
         };
-        let x = axis(vx, vw, wx, wr, dx, band_x);
-        let y = axis(vy, vh, wy, wb, dy, band_y);
+        let x = axis(vx, vw, wx, wr, dx, band_x, held.0);
+        let y = axis(vy, vh, wy, wb, dy, band_y, held.1);
         let x = match (x, y) {
-            (None, Some(_)) => axis(vx, vw, wx, wr, dx, corner_x),
+            (None, Some(_)) => axis(vx, vw, wx, wr, dx, corner_x, held.0),
             _ => x,
         };
         let y = match (x, y) {
-            (Some(_), None) => axis(vy, vh, wy, wb, dy, corner_y),
+            (Some(_), None) => axis(vy, vh, wy, wb, dy, corner_y, held.1),
             _ => y,
         };
         (x.unwrap_or(vx), y.unwrap_or(vy))
@@ -2037,26 +2134,40 @@ impl Engine {
             .is_some_and(|state| !Self::window_is_live(state.hwnd))
         {
             self.stick_drag_state = None;
+            self.recent_window = None;
             self.window_grab_blocked_until =
                 std::time::Instant::now() + std::time::Duration::from_millis(400);
         }
         // A window that has been picked up is only put down once the stick
-        // has come back well inside the dead zone. A stick hovering at the
-        // edge of the dead zone would otherwise put the window down and
-        // pick it straight back up, and the window would jump with it.
+        // has come back well inside the dead zone, and stayed there for a
+        // moment. A stick hovering at the edge of the dead zone would
+        // otherwise put the window down and pick it straight back up, and a
+        // stick swept across the centre on the way to the other direction
+        // dips there for only a few frames: letting go then dropped the
+        // window mid-move, and the next frame picked up whatever was under
+        // the lagging pointer instead of the window being moved.
         let picked_up = self.stick_drag_state.is_some();
+        let mut grab_target = None;
         if !picked_up {
-            if mag <= deadzone || mag == 0.0 {
+            if mag <= deadzone {
                 return;
             }
             if std::time::Instant::now() < self.window_grab_blocked_until {
                 return;
             }
-        } else if !crate::altsnap::still_held(mag, deadzone) {
-            // Let go. Snapping and maximizing are the D-pad's job; the stick
-            // just puts the window where it was left.
-            self.stick_drag_state = None;
-            return;
+            grab_target = self.window_to_grab();
+        } else if let Some(state) = self.stick_drag_state.as_mut() {
+            let held = crate::altsnap::still_held(mag, deadzone);
+            if state.release.update(held, dt.max(0.0) as f32) {
+                let hwnd = state.hwnd;
+                self.stick_drag_state = None;
+                Self::keep_pointer_on(hwnd);
+                self.recent_window = Some((hwnd, std::time::Instant::now()));
+                crate::platform::log_debug(&format!(
+                    "[window] released 0x{hwnd:X} (stick centred)"
+                ));
+                return;
+            }
         }
 
         let speed = 1200.0f32; // pixels/s at full deflection
@@ -2065,7 +2176,9 @@ impl Engine {
         let state = match self.stick_drag_state.as_mut() {
             Some(s) => s,
             None => {
-                let Some(hwnd) = crate::altsnap::get_window_under_cursor() else { return; };
+                let Some(hwnd) = grab_target else { return; };
+                let hwnd = hwnd as *mut std::ffi::c_void;
+                crate::platform::log_debug(&format!("[window] grabbed 0x{:X}", hwnd as usize));
                 unsafe {
                     #[link(name = "user32")]
                     extern "system" {
@@ -2135,9 +2248,15 @@ impl Engine {
                         width: win_w,
                         height: win_h,
                         borders: crate::altsnap::window_borders(hwnd),
-                        last_warp: None,
+                        last_warp: Some((win_x, win_y)),
+                        release: crate::stick::ReleaseTimer::default(),
+                        magnet_hold: (false, false),
                         sync: WindowSync::new((win_x, win_y, win_w, win_h)),
                     });
+                    // Put the pointer on the window straight away, so that
+                    // letting go at once still leaves it inside and the next
+                    // push picks this window up again.
+                    crate::win32::set_cursor_pos(win_x + win_w / 2, win_y + win_h / 2);
                 }
                 match self.stick_drag_state.as_mut() {
                     Some(state) => state,
@@ -2185,10 +2304,11 @@ impl Engine {
 
         // Grip the screen's edges: a window that comes up to an edge is
         // lined up with it, and stays lined up while the stick is still.
-        // Pulling the stick away lets go at once, and pushing on carries the
-        // window past the edge to the next monitor, because the magnet is
-        // only ever applied to what is drawn, never written back as the
-        // window's position.
+        // Pushing on carries the window past the edge to the next monitor,
+        // because the magnet is only ever applied to what is drawn, never
+        // written back as the window's position. A window that is already
+        // lined up needs a real pull before it comes off, so a nudge does not
+        // undo the line-up.
         let snap_edges = self.config.altsnap.snap_to_edges;
         let snap_dist = self.config.altsnap.snap_distance;
         if snap_edges && snap_dist > 0 {
@@ -2206,6 +2326,16 @@ impl Engine {
                 (wa_x as f32, wa_y as f32, wa_w as f32, wa_h as f32),
                 (dx, dy),
                 snap_dist as f32,
+                state.magnet_hold,
+            );
+            // Remember what is lined up now, so the next frame holds it
+            // against a nudge instead of letting go at once.
+            let flush = |pos: f32, size: f32, start: f32, end: f32| {
+                (pos - start).abs() < 0.5 || (pos + size - end).abs() < 0.5
+            };
+            state.magnet_hold = (
+                flush(mx, vis_w as f32, wa_x as f32, (wa_x + wa_w) as f32),
+                flush(my, vis_h as f32, wa_y as f32, (wa_y + wa_h) as f32),
             );
             // A window that is already wider or taller than the screen has
             // no inside to line up from; leave that axis alone.
@@ -2215,6 +2345,8 @@ impl Engine {
             if vis_h < wa_h - snap_dist * 3 {
                 display_y = my.round() as i32 - border_top;
             }
+        } else {
+            state.magnet_hold = (false, false);
         }
 
         // The window is only asked to move once it has got there. A program
@@ -2275,18 +2407,24 @@ impl Engine {
             );
             state.sync.asked = (display_x, display_y, state.width, state.height);
             state.sync.asked_once = true;
-            // Keep the pointer near the window being moved, but not on every
+            // Keep the pointer on the window being moved, but not on every
             // frame: each warp is a system-wide mouse move, and at the loop's
-            // 125 Hz that churn costs more than it buys. A few dozen pixels
-            // of lag still leaves the pointer well inside the window.
+            // 125 Hz that churn costs more than it buys. The step is kept well
+            // inside the window, and the pointer is parked on the centre, so
+            // the lag can never leave it outside the window — not even on a
+            // small one.
+            let step = Self::warp_step(state.width, state.height);
             if state.last_warp.is_none_or(|(wx, wy)| {
-                (display_x - wx).abs() >= 32 || (display_y - wy).abs() >= 32
+                (display_x - wx).abs() >= step || (display_y - wy).abs() >= step
             }) {
                 state.last_warp = Some((display_x, display_y));
                 // Y is deliberately not clamped to zero: a monitor above the
                 // primary one lives at negative coordinates, and clamping put
                 // the pointer on the primary screen instead of on the window.
-                crate::win32::set_cursor_pos(display_x + state.width / 2, display_y + 15);
+                crate::win32::set_cursor_pos(
+                    display_x + state.width / 2,
+                    display_y + state.height / 2,
+                );
             }
         }
     }
@@ -2297,17 +2435,34 @@ impl Engine {
     /// tell a first-time user which way the window will move. A short toast
     /// names the side and the two directions.
     fn announce_resize(edges: ResizeEdges) {
-        let side = match (edges.left, edges.top, edges.right, edges.bottom) {
-            (true, true, _, _) => "Top-left corner",
-            (true, _, _, true) => "Bottom-left corner",
-            (_, true, true, _) => "Top-right corner",
-            (_, _, true, true) => "Bottom-right corner",
-            (true, _, _, _) => "Left edge",
-            (_, true, _, _) => "Top edge",
-            (_, _, true, _) => "Right edge",
-            _ => "Bottom edge",
+        let side = if crate::osd::is_arabic() {
+            match (edges.left, edges.top, edges.right, edges.bottom) {
+                (true, true, _, _) => "الزاوية العلوية اليسرى",
+                (true, _, _, true) => "الزاوية السفلية اليسرى",
+                (_, true, true, _) => "الزاوية العلوية اليمنى",
+                (_, _, true, true) => "الزاوية السفلية اليمنى",
+                (true, _, _, _) => "الحافة اليسرى",
+                (_, true, _, _) => "الحافة العليا",
+                (_, _, true, _) => "الحافة اليمنى",
+                _ => "الحافة السفلى",
+            }
+        } else {
+            match (edges.left, edges.top, edges.right, edges.bottom) {
+                (true, true, _, _) => "Top-left corner",
+                (true, _, _, true) => "Bottom-left corner",
+                (_, true, true, _) => "Top-right corner",
+                (_, _, true, true) => "Bottom-right corner",
+                (true, _, _, _) => "Left edge",
+                (_, true, _, _) => "Top edge",
+                (_, _, true, _) => "Right edge",
+                _ => "Bottom edge",
+            }
         };
-        crate::osd::show_info("⤢", side, "Away grows · back shrinks");
+        crate::osd::show_info(
+            "⤢",
+            side,
+            &crate::osd::tr("Away grows · back shrinks", "بعيداً يكبّر · للخلف يصغّر"),
+        );
     }
 
     /// Continuous window resize from the left stick, worked the way a mouse
@@ -2335,10 +2490,12 @@ impl Engine {
                 crate::snap_overlay::hide();
             }
             self.stick_resize_state = None;
+            self.recent_window = None;
             self.window_grab_blocked_until =
                 std::time::Instant::now() + std::time::Duration::from_millis(400);
         }
         let picked_up = self.stick_resize_state.is_some();
+        let mut grab_target = None;
         if !picked_up {
             if mag <= deadzone || mag == 0.0 {
                 return;
@@ -2346,13 +2503,26 @@ impl Engine {
             if std::time::Instant::now() < self.window_grab_blocked_until {
                 return;
             }
-        } else if x.abs() < release && y.abs() < release {
+            grab_target = self.window_to_grab();
+        } else if let Some(state) = self.stick_resize_state.as_mut() {
             // Both axes came back to the middle: the stick has been let go.
-            if self.stick_resize_state.as_ref().is_some_and(|s| s.outline.is_some()) {
-                crate::snap_overlay::hide();
+            // Like a move, a sweep through the centre must not let go: the
+            // stick has to stay there for a moment (see `ReleaseTimer`).
+            let held = !(x.abs() < release && y.abs() < release);
+            let had_outline = state.outline.is_some();
+            if state.release.update(held, dt.max(0.0) as f32) {
+                let hwnd = state.hwnd;
+                if had_outline {
+                    crate::snap_overlay::hide();
+                }
+                self.stick_resize_state = None;
+                Self::keep_pointer_on(hwnd);
+                self.recent_window = Some((hwnd, std::time::Instant::now()));
+                crate::platform::log_debug(&format!(
+                    "[window] resize released 0x{hwnd:X} (stick centred)"
+                ));
+                return;
             }
-            self.stick_resize_state = None;
-            return;
         }
 
         // Resizing is a one-to-one drag with a mouse: at full stick the edge
@@ -2362,7 +2532,8 @@ impl Engine {
         let (dx, dy) = window_stick_delta((x, y), deadzone, speed, dt);
 
         if !picked_up {
-            let Some(hwnd) = crate::altsnap::get_window_under_cursor() else { return; };
+            let Some(hwnd) = grab_target else { return; };
+            let hwnd = hwnd as *mut std::ffi::c_void;
             unsafe {
                 #[link(name = "user32")]
                 extern "system" {
@@ -2425,6 +2596,7 @@ impl Engine {
                     borders,
                     outline: None,
                     next_outline: std::time::Instant::now(),
+                    release: crate::stick::ReleaseTimer::default(),
                     sync: WindowSync::new(rect_now),
                 });
                 Self::announce_resize(edges);
@@ -2810,6 +2982,7 @@ impl Engine {
                 nav.stick_y = gp.sThumbLY as f32;
                 nav.right_stick_x = gp.sThumbRX as f32;
                 nav.right_stick_y = gp.sThumbRY as f32;
+                nav.right_stick_dead_zone = self.stick_dead_zone(Input::RightStick);
                 if step {
                     nav.dx += dx;
                     nav.dy += dy;
@@ -2992,6 +3165,7 @@ impl Engine {
                 }
                 nav.right_stick_x = gp.sThumbRX as f32;
                 nav.right_stick_y = gp.sThumbRY as f32;
+                nav.right_stick_dead_zone = self.stick_dead_zone(Input::RightStick);
             }
         }
         self.nav_prev_left_trigger = gp.bLeftTrigger;
@@ -3224,6 +3398,7 @@ impl Engine {
         // the user let go.
         self.stick_drag_state = None;
         self.stick_resize_state = None;
+        self.recent_window = None;
         crate::snap_overlay::hide();
         crate::platform::note_controller_left_release();
     }
@@ -3832,32 +4007,81 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_was_just_let_go_is_picked_up_again_before_the_one_under_the_pointer() {
+        let now = std::time::Instant::now();
+        assert_eq!(recently_used(Some((42, now)), now), Some(42));
+        assert_eq!(
+            recently_used(Some((42, now - std::time::Duration::from_millis(1400))), now),
+            Some(42)
+        );
+        assert_eq!(
+            recently_used(Some((42, now - std::time::Duration::from_millis(1600))), now),
+            None
+        );
+        assert_eq!(recently_used(None, now), None);
+    }
+
+    #[test]
+    fn the_pointer_step_never_lets_the_window_slide_off_the_pointer() {
+        for (w, h) in [(100, 100), (60, 800), (800, 60), (1920, 1080), (16, 16)] {
+            let step = Engine::warp_step(w, h);
+            assert!((8..=32).contains(&step), "{w}x{h}: {step}");
+            // The pointer is parked on the centre; after `step` pixels of
+            // travel it is still inside the window.
+            assert!(w / 2 - step >= 0 && h / 2 - step >= 0, "{w}x{h}: {step}");
+        }
+    }
+
+    #[test]
     fn the_magnet_grips_edges_corners_and_keeps_up_with_the_stick() {
         let work = (0.0, 0.0, 1920.0, 1080.0);
+        let free = (false, false);
         let mid = (100.0, 100.0, 800.0, 600.0);
         // Nothing near an edge: the frame is left alone.
-        assert_eq!(Engine::magnet_frame(mid, work, (-7.0, 7.0), 15.0), (100.0, 100.0));
+        assert_eq!(Engine::magnet_frame(mid, work, (-7.0, 7.0), 15.0, free), (100.0, 100.0));
         // Coming up to the left edge.
         let near = (9.0, 100.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(near, work, (-7.0, 0.0), 15.0).0, 0.0);
+        assert_eq!(Engine::magnet_frame(near, work, (-7.0, 0.0), 15.0, free).0, 0.0);
         // Standing still just inside the band: still lined up.
-        assert_eq!(Engine::magnet_frame(near, work, (0.0, 0.0), 15.0).0, 0.0);
-        // Pulling away lets go at once.
-        assert_eq!(Engine::magnet_frame(near, work, (7.0, 0.0), 15.0).0, 9.0);
+        assert_eq!(Engine::magnet_frame(near, work, (0.0, 0.0), 15.0, free).0, 0.0);
+        // A window that was not lined up is not caught while pulling away.
+        assert_eq!(Engine::magnet_frame(near, work, (7.0, 0.0), 15.0, free).0, 9.0);
         // One frame can be wider than a fixed band. 30 px inside at 20 px a
         // frame is still caught, because the band grows with the movement.
         let fast = (30.0, 100.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(fast, work, (-20.0, 0.0), 15.0).0, 0.0);
+        assert_eq!(Engine::magnet_frame(fast, work, (-20.0, 0.0), 15.0, free).0, 0.0);
         // Far enough that even a fast frame is not a snap.
         let far = (80.0, 100.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(far, work, (-20.0, 0.0), 15.0).0, 80.0);
+        assert_eq!(Engine::magnet_frame(far, work, (-20.0, 0.0), 15.0, free).0, 80.0);
         // Near the corner: the top is gripped, so the left catches from the
         // wider corner band instead of sliding past.
         let corner = (35.0, 3.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(corner, work, (-7.0, -7.0), 15.0), (0.0, 0.0));
+        assert_eq!(Engine::magnet_frame(corner, work, (-7.0, -7.0), 15.0, free), (0.0, 0.0));
         // The same 35 px without the other axis near an edge is not a corner.
         let edge = (35.0, 300.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(edge, work, (-7.0, 0.0), 15.0), (35.0, 300.0));
+        assert_eq!(Engine::magnet_frame(edge, work, (-7.0, 0.0), 15.0, free), (35.0, 300.0));
+    }
+
+    #[test]
+    fn a_lined_up_window_has_to_be_pulled_out_of_the_grip() {
+        let work = (0.0, 0.0, 1920.0, 1080.0);
+        // Lined up on the left edge, with the free position 9 px inside.
+        let near = (9.0, 100.0, 800.0, 600.0);
+        // A 7 px pull used to let go on the first frame; once the edge is
+        // held it stays lined up.
+        assert_eq!(Engine::magnet_frame(near, work, (7.0, 0.0), 15.0, (true, false)).0, 0.0);
+        // A gentle pull keeps holding for a few frames...
+        let nudged = (20.0, 100.0, 800.0, 600.0);
+        assert_eq!(Engine::magnet_frame(nudged, work, (3.0, 0.0), 15.0, (true, false)).0, 0.0);
+        // ...and further out than the band plus the plug it lets go.
+        let pulled = (30.0, 100.0, 800.0, 600.0);
+        assert_eq!(Engine::magnet_frame(pulled, work, (7.0, 0.0), 15.0, (true, false)).0, 30.0);
+        // Pushing on still carries the window past the edge at once.
+        let over = (-3.0, 100.0, 800.0, 600.0);
+        assert_eq!(Engine::magnet_frame(over, work, (-7.0, 0.0), 15.0, (true, false)).0, -3.0);
+        // The right edge resists a pull in the same way.
+        let right = (1105.0, 100.0, 800.0, 600.0);
+        assert_eq!(Engine::magnet_frame(right, work, (-7.0, 0.0), 15.0, (true, false)).0, 1120.0);
     }
 
     #[test]
