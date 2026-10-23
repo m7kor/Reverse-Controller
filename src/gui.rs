@@ -2184,7 +2184,10 @@ impl SettingsApp {
                 |ui| {
                     for (setting, en, ar_str) in [("auto", "Auto (same as Windows)", "تلقائي (مثل ويندوز)"), ("en", "English", "English"), ("ar", "العربية", "العربية")] {
                         let on = self.working.gui_language.eq_ignore_ascii_case(setting);
-                        if ui.radio(on, t(en, ar_str, lang)).clicked() {
+                        // Each language is named in its own script, so the Arabic
+                        // entry has to be reshaped even while the window is English.
+                        let label = if setting == "ar" { ar(ar_str) } else { t(en, ar_str, lang) };
+                        if ui.radio(on, label).clicked() {
                             language = Some(setting);
                         }
                     }
