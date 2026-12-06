@@ -182,7 +182,7 @@ Left-click the tray icon (or run `controller-companion.exe --settings`). The win
 | **Getting started** | A guided tutorial: move, click, scroll, aim, type, quick menu — each step ticks off when you do it |
 | **Controller** | Supported controllers, live button/trigger/stick monitor, **button-mapping wizard** for any non-Xbox pad, 4-second drift calibration, dead zones, trigger press point, vibration, low-battery warning |
 | **Keyboard** | Position, size, remembered spot, caret avoidance, auto-open, split by default, sound effects, word learning |
-| **Buttons** | Shortcut library for every button, stick roles with a one-click left-handed swap, add/remove second-layer shortcuts |
+| **Buttons** | Exploded controller blueprint with live presses and stick positions, per-control **Action Studio** (press-to-bind recorder, searchable shortcut library, stick roles), one-click left-handed swap, add/remove second-layer shortcuts, conflict warnings |
 | **Profiles** | Activate, duplicate, delete (with confirmation), create from current buttons with program rules, import `.amgp` |
 | **General** | Language, start with Windows, install/uninstall, fullscreen pause and its exception list, notifications, keyboard toggle shortcut, tutorial, diagnostics |
 

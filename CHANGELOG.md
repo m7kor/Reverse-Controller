@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### A live Buttons page
+- **The Buttons page is now an exploded blueprint.** Every physical control sits in a callout around a drawn controller: leader lines tie each card to its button, a press glows on the pad, and both sticks show their live position. The three layers have their own tabs and a badge that names the layer the pad is physically in right now.
+- **Click any control to open Action Studio.** Buttons and triggers get a press-to-bind keyboard recorder that accepts single keys and chords, a **Repeat while held** switch, and a searchable two-column shortcut library with category filters. Sticks get role cards with invert and flip toggles. The studio stays open while the role is adjusted, and every change lands in the page immediately.
+- **The second layer is edited in place.** Existing shortcuts carry their modifier prefix and a remove button, missing ones are offered as a dashed **Add shortcut** row, and the reserved `Back + Start` chord is called out. Swap sticks and restore defaults sit next to the view switch; a conflict card names any button that is bound twice.
+- **The page is live.** Home, Buttons and Pointer now refresh while a controller is connected, not only the Controller and Getting started pages, so presses, stick positions and the response curve move as you play.
+- **The Pointer page draws the response curve.** A 260×130 graph shades the dead zone, cruise, fine-movement and saturation ranges and puts a live dot on the curve for the left stick.
+- **Blueprint or list.** The view switch keeps the spatial blueprint for wide windows and a compact list for narrow ones; below 620 px the list takes over on its own, with the header renamed to match.
+- **Arabic mirrors all of it.** The blueprint columns, callout text and remove buttons, the Action Studio header, stick cards, recorder, search, filter pills, catalog columns and checkboxes all follow the right-to-left reading order.
+- The sidebar now scrolls at the minimum window height, so the language switcher at the bottom of the rail stays reachable instead of being clipped.
+
 ### Controller-first window control
 - **New window mode: hold `LB + RB`.** The pad becomes a window layer with no mouse involved: right stick moves, left stick resizes, `A` pins, `B` closes, `X` rolls up, `Y` cycles transparency, `Start` maximizes/restores, and the D-pad snaps or maximizes/minimizes. Entering and leaving the layer releases everything the normal bindings held, so no key or click can stick. Both sticks must return to centre once after entering, so a stick already pushed cannot grab a window by accident.
 - **Window mode shows what it is about to do.** A resize outlines the window and picks out the edges that are moving, and a short toast names the side that was grabbed and how to grow or shrink it. `Back` cancels an in-progress move or resize and puts the window back where it was picked up (a maximized window goes back to being maximized).
