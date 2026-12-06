@@ -6,7 +6,8 @@
 
 use crate::win32 as w32;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -274,21 +275,99 @@ impl Key {
     }
 }
 
-/// Tracks which virtual keys this process currently holds down, so a release
-/// only fires for keys we actually pressed (mirrors `isPressed` in
-/// `ButtonKeyBinding`).
+/// How many times each VK was injected down and not yet released.
+///
+/// This is process-global and lock-free on purpose: the panic hook and the
+/// input watchdog must be able to release exactly the keys we injected even
+/// while the engine lock is held or poisoned. A release build aborts right
+/// after the panic hook, so the engine's own bookkeeping is not reachable.
+/// Counts (not a bitmask) keep a one-shot tap from clearing a key another
+/// binding is still holding.
+static HELD_VKS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
+
+fn mark_held(vk: u16) {
+    if let Some(slot) = HELD_VKS.get(vk as usize) {
+        slot.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn mark_released(vk: u16) {
+    if let Some(slot) = HELD_VKS.get(vk as usize) {
+        let _ = slot.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+    }
+}
+
+/// Send a key-up for every key this process injected and never released.
+///
+/// Never blocks, so it is safe from a panic hook or another thread. Each count
+/// is drained with a swap; a key-up for an already-up key is harmless.
+pub fn release_held_keys() {
+    for (vk, slot) in HELD_VKS.iter().enumerate() {
+        if slot.swap(0, Ordering::SeqCst) != 0 {
+            if let Some(key) = key_from_vk(vk as u16) {
+                send_key_up(key);
+            }
+        }
+    }
+}
+
+fn send_key_up(key: Key) {
+    let vk = key.vk();
+    let mut flags = w32::KEYEVENTF_KEYUP;
+    if key.is_extended() {
+        flags |= w32::KEYEVENTF_EXTENDEDKEY;
+    }
+    w32::send_inputs(&[w32::key_input(vk, w32::map_vk_to_scancode(vk), flags)]);
+}
+
+/// Tracks how many bindings currently hold each virtual key down, so a release
+/// only fires when the last holder lets go (mirrors `isPressed` in
+/// `ButtonKeyBinding`, but reference-counted). Without the count, two bindings
+/// on the same key — e.g. `LT` and a `Ctrl+…` combo — would release it while
+/// the other is still held.
 pub struct KeyPresser {
-    down: HashSet<u16>,
+    down: HashMap<u16, u32>,
+}
+
+/// Record one more holder of `vk`. Returns `true` when this is the first, i.e.
+/// the key must actually be sent down.
+fn count_press(down: &mut HashMap<u16, u32>, vk: u16) -> bool {
+    let count = down.entry(vk).or_insert(0);
+    *count += 1;
+    *count == 1
+}
+
+/// Drop one holder of `vk`. Returns `true` when the last holder left, i.e. the
+/// key must actually be sent up. An unknown or already-released key returns
+/// `false`, so defensive releases are harmless.
+fn count_release(down: &mut HashMap<u16, u32>, vk: u16) -> bool {
+    let Some(count) = down.get_mut(&vk) else {
+        return false;
+    };
+    *count = count.saturating_sub(1);
+    if *count > 0 {
+        return false;
+    }
+    down.remove(&vk);
+    true
 }
 
 impl KeyPresser {
     pub fn new() -> Self {
-        KeyPresser { down: HashSet::new() }
+        KeyPresser { down: HashMap::new() }
     }
 
     fn send_key(&self, key: Key, up: bool) {
+        if up {
+            send_key_up(key);
+            mark_released(key.vk());
+            return;
+        }
+        // Record first: if the process aborts during the send, the hook still
+        // knows to release the key.
+        mark_held(key.vk());
         let vk = key.vk();
-        let mut flags = if up { w32::KEYEVENTF_KEYUP } else { 0 };
+        let mut flags = 0;
         let scan = w32::map_vk_to_scancode(vk);
         if key.is_extended() {
             flags |= w32::KEYEVENTF_EXTENDEDKEY;
@@ -297,13 +376,13 @@ impl KeyPresser {
     }
 
     pub fn down(&mut self, key: Key) {
-        if self.down.insert(key.vk()) {
+        if count_press(&mut self.down, key.vk()) {
             self.send_key(key, false);
         }
     }
 
     pub fn up(&mut self, key: Key) {
-        if self.down.remove(&key.vk()) {
+        if count_release(&mut self.down, key.vk()) {
             self.send_key(key, true);
         }
     }
@@ -314,6 +393,31 @@ impl KeyPresser {
     pub fn tap(&mut self, key: Key) {
         self.send_key(key, false);
         self.send_key(key, true);
+    }
+
+    /// Tap `key` `count` times in one `SendInput` batch.
+    ///
+    /// Erasing a whole word one `SendInput` per character floods the input
+    /// queue and makes the target application process a burst of separate
+    /// presses. A single down/up pair per character in one batch is
+    /// indistinguishable to the target and much cheaper.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))] // the overlay is the only caller
+    pub fn tap_repeated(&mut self, key: Key, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let vk = key.vk();
+        let scan = w32::map_vk_to_scancode(vk);
+        let mut flags = 0;
+        if key.is_extended() {
+            flags |= w32::KEYEVENTF_EXTENDEDKEY;
+        }
+        let mut inputs = Vec::with_capacity(count * 2);
+        for _ in 0..count {
+            inputs.push(w32::key_input(vk, scan, flags));
+            inputs.push(w32::key_input(vk, scan, flags | w32::KEYEVENTF_KEYUP));
+        }
+        w32::send_inputs(&inputs);
     }
 
     /// A repeat tick: up+down cycle so applications observe auto-repeat
@@ -336,7 +440,10 @@ impl KeyPresser {
             inputs.push(w32::key_input(0, u, w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP));
         }
         let sent = w32::send_inputs(&inputs);
-        crate::platform::log_debug(&format!("[keys] send_char '{c}' -> sent={sent}/{}", inputs.len()));
+        if sent == 0 {
+            // Never log the character itself: this path types passwords.
+            crate::platform::log_debug("[keys] send_char failed");
+        }
     }
 
     /// Inject a string atomically in a single SendInput batch (layout-independent Unicode).
@@ -356,10 +463,12 @@ impl KeyPresser {
 
     /// Release everything we are holding (used on disconnect / disable).
     pub fn release_all(&mut self) {
-        let held: Vec<u16> = self.down.iter().copied().collect();
+        let held: Vec<u16> = self.down.keys().copied().collect();
         for vk in held {
             if let Some(key) = key_from_vk(vk) {
                 self.send_key(key, true);
+            } else {
+                mark_released(vk);
             }
         }
         self.down.clear();
@@ -387,4 +496,64 @@ fn key_from_vk(vk: u16) -> Option<Key> {
         Sleep, Zoom,
     ];
     ALL.iter().copied().find(|k| k.vk() == vk)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_key_is_released_only_when_the_last_holder_lets_go() {
+        let mut down = HashMap::new();
+        let ctrl = Key::LControl.vk();
+
+        // Two bindings hold Ctrl (e.g. LT and a Ctrl+… combo).
+        assert!(count_press(&mut down, ctrl), "first press sends key down");
+        assert!(!count_press(&mut down, ctrl), "second press is silent");
+
+        // The first holder releases: Ctrl must stay down for the second.
+        assert!(!count_release(&mut down, ctrl), "not the last holder yet");
+        assert_eq!(down.get(&ctrl), Some(&1));
+
+        // The last holder releases: the key finally goes up.
+        assert!(count_release(&mut down, ctrl), "last holder sends key up");
+        assert!(down.is_empty());
+    }
+
+    #[test]
+    fn releasing_a_key_we_never_pressed_is_a_no_op() {
+        let mut down = HashMap::new();
+        assert!(!count_release(&mut down, Key::LControl.vk()));
+        assert!(down.is_empty());
+    }
+
+    #[test]
+    fn repeated_release_after_the_key_is_up_is_harmless() {
+        let mut down = HashMap::new();
+        let vk = Key::A.vk();
+        assert!(count_press(&mut down, vk));
+        assert!(count_release(&mut down, vk));
+        assert!(!count_release(&mut down, vk));
+    }
+
+    #[test]
+    fn the_held_key_registry_survives_without_the_engine() {
+        // An unassigned VK, so no other test can touch this counter.
+        let vk = 0xE8u16;
+        let slot = &HELD_VKS[vk as usize];
+        let before = slot.load(Ordering::SeqCst);
+
+        mark_held(vk);
+        mark_held(vk);
+        assert_eq!(slot.load(Ordering::SeqCst), before + 2);
+
+        mark_released(vk);
+        assert_eq!(slot.load(Ordering::SeqCst), before + 1, "a tap must not clear a held key");
+
+        mark_released(vk);
+        assert_eq!(slot.load(Ordering::SeqCst), before);
+
+        mark_released(vk);
+        assert_eq!(slot.load(Ordering::SeqCst), before, "release saturates at zero");
+    }
 }

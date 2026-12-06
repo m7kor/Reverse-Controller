@@ -31,7 +31,7 @@ pub const C_CLOSE_HOVER: egui::Color32 = egui::Color32::from_rgb(215, 38, 38);
 pub const HINTS: &[(&str, &str)] = &[
     ("D-Pad", "Move between keys"),
     ("Left stick + A", "Point and click any key"),
-    ("Up from top row", "Quick actions & word predictions"),
+    ("Up from top row", "Word suggestions & clipboard"),
     ("L1 / R1 (LB / RB)", "Move text cursor ◄ / ►"),
     ("R2 (RT)", "Capitalize letters (Shift)"),
     ("L2 (LT)", "Numbers & symbols (#+=)"),
@@ -78,6 +78,15 @@ pub struct Chrome {
     pub drag: egui::Response,
 }
 
+/// Vertical centre of the chrome strip.
+///
+/// The strip is `CHROME_H + PAD` tall and starts at `top - PAD`, so its
+/// midpoint simplifies to this. Spelling it once keeps the painted buttons
+/// and the hit-test in the tests from drifting apart.
+fn chrome_center_y(area: egui::Rect) -> f32 {
+    area.top() + (CHROME_H - PAD) * 0.5
+}
+
 /// Top Fluent chrome strip
 pub fn paint_chrome(ui: &mut egui::Ui, area: egui::Rect, st: &ChromeStatus) -> Chrome {
     let painter = ui.painter_at(area.expand(PAD));
@@ -91,7 +100,7 @@ pub fn paint_chrome(ui: &mut egui::Ui, area: egui::Rect, st: &ChromeStatus) -> C
         C_CHROME,
     );
 
-    let cy = area.top() + (CHROME_H - PAD) * 0.5 + 2.0;
+    let cy = chrome_center_y(area);
 
     let icon = || egui::FontId::proportional(13.0);
     let button = |ui: &mut egui::Ui,
@@ -104,7 +113,6 @@ pub fn paint_chrome(ui: &mut egui::Ui, area: egui::Rect, st: &ChromeStatus) -> C
         let resp = ui.interact(r, egui::Id::new(id), egui::Sense::click());
         let bp = ui.painter_at(r);
         let hovered = resp.hovered();
-        let pressed = hovered && ui.input(|i| i.pointer.primary_pressed());
         if hovered {
             bp.rect_filled(r, 6.0, hover_fill);
         } else if lit {
@@ -118,7 +126,11 @@ pub fn paint_chrome(ui: &mut egui::Ui, area: egui::Rect, st: &ChromeStatus) -> C
             C_TEXT_DIM
         };
         bp.text(r.center(), egui::Align2::CENTER_CENTER, glyph, icon(), col);
-        resp.clicked() || pressed
+        // `Response::clicked()` is the only click signal to use here. Asking
+        // for the press as well made every button fire twice — once on the
+        // press and once on the release — and a button that toggles
+        // something (the cheat sheet) then toggled it straight back off.
+        resp.clicked()
     };
 
     let help = button(ui, area.left() + 14.0, "vk_help", "?", st.hints_on, C_KEY_HOVER);
@@ -203,8 +215,6 @@ pub struct KeyView<'a> {
 pub struct KeyEvent {
     pub hovered: bool,
     pub down_now: bool,
-    #[allow(dead_code)]
-    pub clicked: bool,
     pub held: bool,
 }
 
@@ -216,7 +226,6 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
 
     let hovered = v.enabled && resp.hovered();
     let down_now = hovered && ui.input(|i| i.pointer.primary_pressed());
-    let clicked = v.enabled && resp.clicked();
     let held = v.enabled && resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
     let is_down = held || v.flash;
     let is_focused = v.focused || v.split_left || v.split_right;
@@ -309,7 +318,7 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
                 egui::pos2(draw_rect.left() + ROUNDING, draw_rect.top() + 0.8),
                 egui::pos2(draw_rect.right() - ROUNDING, draw_rect.top() + 0.8),
             ],
-            egui::Stroke::new(1.0, C_KEY_TOP_BEVEL),
+            egui::Stroke::new(1.0_f32, C_KEY_TOP_BEVEL),
         );
     }
 
@@ -317,7 +326,7 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
         painter.rect_stroke(
             draw_rect,
             ROUNDING,
-            egui::Stroke::new(2.0, egui::Color32::from_rgb(0, 220, 255)),
+            egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(0, 220, 255)),
         );
         painter.text(
             egui::pos2(draw_rect.left() + 5.0, draw_rect.top() + 3.0),
@@ -330,7 +339,7 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
         painter.rect_stroke(
             draw_rect,
             ROUNDING,
-            egui::Stroke::new(2.0, egui::Color32::from_rgb(240, 100, 255)),
+            egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(240, 100, 255)),
         );
         painter.text(
             egui::pos2(draw_rect.left() + 5.0, draw_rect.top() + 3.0),
@@ -343,14 +352,13 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
         painter.rect_stroke(
             draw_rect,
             ROUNDING,
-            egui::Stroke::new(1.5, C_ACCENT_HOVER),
+            egui::Stroke::new(1.5_f32, C_ACCENT_HOVER),
         );
     }
 
     match v.glyph {
         Glyph::Win => draw_win(&painter, draw_rect, fg),
         Glyph::Enter => draw_enter(&painter, draw_rect, fg),
-        Glyph::ShiftEnter => draw_shift_enter(&painter, draw_rect, fg),
         Glyph::Backspace => draw_backspace(&painter, draw_rect, fg),
         Glyph::Text => {
             if v.act == Act::Space {
@@ -437,7 +445,6 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
     KeyEvent {
         hovered,
         down_now,
-        clicked,
         held,
     }
 }
@@ -480,7 +487,7 @@ pub fn draw_enter(p: &egui::Painter, rect: egui::Rect, col: egui::Color32) {
     let c = rect.center();
     let w = rect.height() * 0.36;
     let h = rect.height() * 0.36;
-    let stroke = egui::Stroke::new(2.0, col);
+    let stroke = egui::Stroke::new(2.0_f32, col);
     let pt = |x: f32, y: f32| egui::pos2(c.x + x, c.y + y);
     p.line_segment([pt(w * 0.45, -h * 0.40), pt(w * 0.45, h * 0.30)], stroke);
     p.line_segment([pt(w * 0.45, h * 0.30), pt(-w * 0.45, h * 0.30)], stroke);
@@ -488,31 +495,11 @@ pub fn draw_enter(p: &egui::Painter, rect: egui::Rect, col: egui::Color32) {
     p.line_segment([pt(-w * 0.45, h * 0.30), pt(-w * 0.12, h * 0.60)], stroke);
 }
 
-pub fn draw_shift_enter(p: &egui::Painter, rect: egui::Rect, col: egui::Color32) {
-    let c = rect.center();
-    let h = rect.height() * 0.36;
-    let stroke = egui::Stroke::new(2.0, col);
-
-    let sx = c.x - 12.0;
-    let sy = c.y;
-    p.line_segment([egui::pos2(sx, sy + h * 0.45), egui::pos2(sx, sy - h * 0.45)], stroke);
-    p.line_segment([egui::pos2(sx, sy - h * 0.45), egui::pos2(sx - 4.5, sy - h * 0.05)], stroke);
-    p.line_segment([egui::pos2(sx, sy - h * 0.45), egui::pos2(sx + 4.5, sy - h * 0.05)], stroke);
-
-    let ex = c.x + 9.0;
-    let w = rect.height() * 0.28;
-    let pt = |x: f32, y: f32| egui::pos2(ex + x, c.y + y);
-    p.line_segment([pt(w * 0.45, -h * 0.40), pt(w * 0.45, h * 0.30)], stroke);
-    p.line_segment([pt(w * 0.45, h * 0.30), pt(-w * 0.45, h * 0.30)], stroke);
-    p.line_segment([pt(-w * 0.45, h * 0.30), pt(-w * 0.12, 0.0)], stroke);
-    p.line_segment([pt(-w * 0.45, h * 0.30), pt(-w * 0.12, h * 0.60)], stroke);
-}
-
 pub fn draw_backspace(p: &egui::Painter, rect: egui::Rect, col: egui::Color32) {
     let c = rect.center();
     let w = (rect.height() * 0.48).min(rect.width() * 0.35);
     let h = rect.height() * 0.32;
-    let stroke = egui::Stroke::new(1.8, col);
+    let stroke = egui::Stroke::new(1.8_f32, col);
     let p_tip = egui::pos2(c.x - w * 0.55, c.y);
     let p_tl = egui::pos2(c.x - w * 0.18, c.y - h * 0.5);
     let p_tr = egui::pos2(c.x + w * 0.50, c.y - h * 0.5);
@@ -539,7 +526,7 @@ pub fn paint_hints(ui: &mut egui::Ui, area: egui::Rect, lang: Lang) -> bool {
     let resp = ui.interact(panel, egui::Id::new("vk_hints"), egui::Sense::click());
     let p = ui.painter();
     p.rect_filled(panel, 10.0, C_SCRIM);
-    p.rect_stroke(panel, 10.0, egui::Stroke::new(1.5, C_ACCENT));
+    p.rect_stroke(panel, 10.0, egui::Stroke::new(1.5_f32, C_ACCENT));
 
     let is_ar = lang == Lang::Ar;
     let title = if is_ar {
@@ -566,7 +553,7 @@ pub fn paint_hints(ui: &mut egui::Ui, area: egui::Rect, lang: Lang) -> bool {
 
         let badge_rect = egui::Rect::from_min_size(egui::pos2(x, y - 1.0), egui::vec2(126.0, 19.0));
         p.rect_filled(badge_rect, 4.0, C_KEY_SPECIAL);
-        p.rect_stroke(badge_rect, 4.0, egui::Stroke::new(1.0, C_PANEL_BORDER));
+        p.rect_stroke(badge_rect, 4.0, egui::Stroke::new(1.0_f32, C_PANEL_BORDER));
         let button_text = if is_ar { crate::arabic::reshape_ar(button) } else { button.to_string() };
         p.text(
             badge_rect.center(),
@@ -597,4 +584,68 @@ pub fn paint_hints(ui: &mut egui::Ui, area: egui::Rect, lang: Lang) -> bool {
         C_TEXT_DIM,
     );
     resp.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status() -> ChromeStatus {
+        ChromeStatus {
+            lang: Lang::En,
+            layer: Layer::Abc,
+            shift: ShiftState::Off,
+            caps: false,
+            ctrl: false,
+            alt: false,
+            altgr: false,
+            hints_on: false,
+        }
+    }
+
+    /// Click the chrome's help button and count how many frames report it.
+    ///
+    /// The button used to report a click on the press *and* on the release.
+    /// The cheat sheet it opens is a toggle, so the two clicks cancelled
+    /// each other out and the sheet could never be shown.
+    #[test]
+    fn a_chrome_button_reports_one_click_per_press() {
+        let ctx = egui::Context::default();
+        let area = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(300.0, 40.0));
+        // The help button sits at the left of the chrome strip.
+        let cy = chrome_center_y(area);
+        let pos = egui::pos2(area.left() + 14.0, cy);
+
+        let mut reported = 0;
+        // Move onto the button, press, then release — the sequence a real
+        // pointer produces.
+        for pressed in [None, Some(true), Some(false)] {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let chrome = paint_chrome(ui, area, &status());
+                    if chrome.help {
+                        reported += 1;
+                    }
+                });
+            });
+        }
+        assert_eq!(reported, 1, "one press and release must be one click");
+    }
 }

@@ -60,6 +60,11 @@ impl Profile {
 pub struct ProfileEntry {
     pub path: PathBuf,
     pub name: String,
+    /// The program names that switch this profile on, as they are written in
+    /// the file. The file is read to fill this in, so it is here to save
+    /// reading it again.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub processes: Vec<String>,
     /// True when the file came from the original `.amgp` format and has not
     /// been rewritten yet.
     #[allow(dead_code)]
@@ -118,18 +123,19 @@ pub fn list(dir: &Path) -> Vec<ProfileEntry> {
         if stem.starts_with('.') {
             continue; // dotfiles are not profiles
         }
-        let name = load_name(&path).unwrap_or(stem);
-        out.push(ProfileEntry { path, name, legacy });
+        // The file is read here anyway, for the name, so its program rules
+        // are kept rather than read again by whoever shows the list.
+        let (name, processes) = match load(&path) {
+            Ok(profile) => (profile.name.unwrap_or_else(|| stem.clone()), profile.processes),
+            Err(_) => (stem.clone(), Vec::new()),
+        };
+        out.push(ProfileEntry { path, name, processes, legacy });
     }
     out.sort_by_key(|a| a.name.to_ascii_lowercase());
     out
 }
 
 /// The display name stored inside a profile file, if it parses.
-fn load_name(path: &Path) -> Option<String> {
-    load(path).ok().and_then(|p| p.name)
-}
-
 /// Make `stem` unique inside `dir` by appending " 2", " 3", ... if needed.
 /// Protects against clobbering an existing profile when importing.
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
@@ -183,6 +189,24 @@ mod tests {
         let path = dir.join("bom.json");
         std::fs::write(&path, "\u{feff}{}").unwrap();
         assert!(load(&path).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_list_carries_the_program_rules_of_each_profile() {
+        // The list already reads every file, for the name, so the rules come
+        // with it. The settings window shows them on every frame of the
+        // profiles page, and reading the files again for that is waste.
+        let dir = tmp("rules");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut profile = sample();
+        profile.name = Some("Games".to_string());
+        profile.processes = vec!["steam.exe".to_string(), "gog.exe".to_string()];
+        save(&dir, "games", &profile).unwrap();
+
+        let list = list(&dir);
+        let entry = list.iter().find(|e| e.name == "Games").expect("the profile is listed");
+        assert_eq!(entry.processes, vec!["steam.exe".to_string(), "gog.exe".to_string()]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

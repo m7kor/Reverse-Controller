@@ -7,14 +7,11 @@
 //! controller (the port of the original `GetKeyboardModeBindings` idea).
 
 #[derive(Default, Clone, Copy)]
-#[allow(dead_code)]
 pub struct VkNav {
     /// Accumulated horizontal grid steps (-1 left, +1 right). Drained by the UI.
     pub dx: i32,
     /// Accumulated vertical grid steps (-1 up, +1 down).
     pub dy: i32,
-    /// Whole-row jumps from the shoulder triggers (-1 up, +1 down).
-    pub jump_y: i32,
     /// Number of "select key" presses (A).
     pub select: u32,
     /// Number of backspace presses (X).
@@ -33,8 +30,6 @@ pub struct VkNav {
     pub caret_right: u32,
     /// Number of Shift-latch toggles (RightShoulder / RightTrigger).
     pub shift: u32,
-    /// Number of AltGr-latch toggles (LeftTrigger).
-    pub altgr: u32,
     /// Number of layer toggles (?123 / ABC).
     pub layer: u32,
     /// Number of language toggles (EN / ع).
@@ -43,12 +38,8 @@ pub struct VkNav {
     pub enter: u32,
     /// Number of Shift+Enter presses (RT + Start).
     pub shift_enter: u32,
-    /// Number of period presses (B in the original keyboard profile).
-    pub period: u32,
     /// Number of hide requests (LeftThumb / L3 in the original).
     pub hide: u32,
-    /// Number of "help / hint" requests (RightThumb / R3).
-    pub help: u32,
     /// Raw left stick X (-32768..32767) for radial menu steering.
     pub stick_x: f32,
     /// Raw left stick Y (-32768..32767) for radial menu steering.
@@ -69,6 +60,9 @@ pub struct VkNav {
     pub right_stick_x: f32,
     /// Raw right stick Y (-32768..32767) for keyboard repositioning.
     pub right_stick_y: f32,
+    /// The configured right-stick dead zone, so repositioning starts moving at
+    /// the same push as moving a window.
+    pub right_stick_dead_zone: f32,
     /// Whether keyboard repositioning / move mode is currently active.
     pub is_repositioning: bool,
     /// Whether D-pad arrow navigation is actively focused on the keyboard grid.
@@ -92,6 +86,7 @@ impl VkNav {
         let radial = self.radial_active;
         let rx = self.right_stick_x;
         let ry = self.right_stick_y;
+        let rz = self.right_stick_dead_zone;
         let sx = self.stick_x;
         let sy = self.stick_y;
         let s = *self;
@@ -102,6 +97,7 @@ impl VkNav {
         self.radial_active = radial;
         self.right_stick_x = rx;
         self.right_stick_y = ry;
+        self.right_stick_dead_zone = rz;
         self.stick_x = sx;
         self.stick_y = sy;
         s

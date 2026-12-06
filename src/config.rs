@@ -8,7 +8,7 @@ use crate::bindings::{default_profile, PadBindingDef};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MouseSettings {
     #[serde(default = "d_speed")]
     pub speed: f32,
@@ -141,7 +141,7 @@ impl Default for MouseSettings {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ControllerSettings {
     #[serde(default = "d_lz")]
     pub left_stick_dead_zone: u16,
@@ -199,6 +199,13 @@ pub struct AltSnapSettings {
     /// Transparency step percentage for cycling (e.g. 20%).
     #[serde(default = "d_transparency_step")]
     pub transparency_step: u8,
+    /// Let the physical mouse and keyboard drive AltSnap too.
+    ///
+    /// Off (the default) means the app's AltSnap responds only to the
+    /// controller, so it never fights an installed AltSnap or PowerToys. Turn
+    /// it on only when this app is the sole window-management tool.
+    #[serde(default)]
+    pub allow_physical_input: bool,
 }
 
 fn d_altsnap_modifier() -> String {
@@ -220,6 +227,7 @@ impl Default for AltSnapSettings {
             snap_to_edges: true,
             auto_maximize: true,
             transparency_step: d_transparency_step(),
+            allow_physical_input: false,
         }
     }
 }
@@ -228,7 +236,7 @@ impl Default for AltSnapSettings {
 ///
 /// Lives here rather than in `vkeyboard` because the whole point is that the
 /// layout survives a restart, and the config is compiled even without the GUI.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KeyboardPrefs {
     /// Remember the on-screen position so the keyboard reopens where the user
     /// dragged it. When false it reopens bottom-centre.
@@ -240,7 +248,8 @@ pub struct KeyboardPrefs {
     /// Where the keyboard appears on screen.
     #[serde(default = "d_pos_bottom")]
     pub position: KeyboardPosition,
-    /// Scale multiplier applied on top of the base geometry (0.75 - 1.5).
+    /// UI zoom applied to the keyboard. Keys, text and padding scale
+    /// together; the layout size in points does not change.
     #[serde(default = "d_one")]
     pub scale: f32,
     /// Show the controller cheat-sheet when the keyboard opens.
@@ -255,8 +264,13 @@ pub struct KeyboardPrefs {
     /// Subtle tactile/mechanical audio feedback on keystrokes.
     #[serde(default = "d_true")]
     pub mechanical_sfx: bool,
-    /// Where the user last dragged or moved the keyboard (screen pixels). Used
-    /// on the next start when `remember_position` is on.
+    /// Where the user last dragged or moved the keyboard, in **physical**
+    /// virtual-desktop pixels.
+    ///
+    /// Physical pixels are the only unit that means the same thing on a
+    /// desktop with monitors at different DPI; the overlay converts to logical
+    /// points using the factor of the monitor the point falls on. Used on the
+    /// next start when `remember_position` is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_position: Option<(i32, i32)>,
     /// Learn words typed on the keyboard so suggestions improve. Stored only in
@@ -312,25 +326,42 @@ pub fn parse_hotkey(text: &str) -> Option<(u32, u32)> {
     key.map(|vk| (mods, vk))
 }
 
-/// Base keyboard geometry at scale 1.0, matching `vkeyboard::BASE_W/H`.
-/// Kept here so the settings window can preview the real size without the
-/// `gui` feature pulling in egui.
-pub const KB_BASE_W: f32 = 870.0;
-pub const KB_BASE_H: f32 = 354.0;
+/// The keyboard's natural window size in points: the English key layout plus
+/// the 10 px padding on each side (`PAD`), which is what `want` in the overlay
+/// computes. `vkeyboard::BASE_W/H` alias these, so the window the overlay is
+/// created with and the size the placement code clamps against agree with the
+/// layout it opens with. Other languages and layers are sized from their own
+/// layout on the first frame.
+pub const KB_BASE_W: f32 = 890.0;
+pub const KB_BASE_H: f32 = 355.0;
+
+/// The range the Size setting and the config validation agree on.
+///
+/// One definition keeps the slider, the validator and the overlay's zoom clamp
+/// from drifting apart: a value the slider cannot reach would otherwise be
+/// rejected on load, or a zoom the overlay cannot draw would be accepted.
+pub const KB_SCALE_MIN: f32 = 0.5;
+pub const KB_SCALE_MAX: f32 = 3.0;
 
 impl KeyboardPrefs {
-    /// Window size at the configured scale.
+    /// The keyboard's layout size in points.
+    ///
+    /// `scale` is applied by the overlay as a UI zoom, so the layout itself
+    /// stays at the base geometry and every key, glyph and margin grows
+    /// together when egui draws it. Placement therefore needs no arithmetic
+    /// on this size; the window's physical size follows from the zoom.
     pub fn window_size(&self) -> (f32, f32) {
-        let s = if self.scale > 0.1 { self.scale } else { 1.0 };
-        (KB_BASE_W * s, KB_BASE_H * s)
+        (KB_BASE_W, KB_BASE_H)
     }
 
     /// Where the keyboard should sit for a given work area, honouring the
     /// configured edge and a remembered custom origin.
     ///
-    /// `remembered` is the last origin the user dragged the window to; it is
-    /// only consulted for `Custom` (and as the fallback when the chosen edge
-    /// would place the window off-screen).
+    /// `area` and `remembered` are both in logical points, the unit the
+    /// overlay is laid out in; callers holding a physical position convert it
+    /// first (see `vkeyboard::opening_origin`). `remembered` is the last origin
+    /// the user dragged the window to; it is only consulted for `Custom` (and
+    /// as the fallback when the chosen edge would place the window off-screen).
     pub fn anchor(&self, area: (i32, i32, i32, i32), remembered: Option<(i32, i32)>) -> (i32, i32) {
         let (ax, ay, aw, ah) = area;
         let (w, h) = self.window_size();
@@ -428,7 +459,7 @@ pub enum KeyboardPosition {
     FloatBottom,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "d_true")]
     pub enabled: bool,
@@ -490,6 +521,19 @@ fn d_true() -> bool {
 }
 fn d_gui_language() -> String {
     "auto".to_string()
+}
+/// Whether the settings window, tray and on-screen messages should speak Arabic.
+///
+/// Mirrors the GUI's own resolution: `ar` always, `en` never, and anything else
+/// (including `auto`) follows the Windows display language.
+pub fn gui_language_is_arabic(setting: &str) -> bool {
+    if setting.eq_ignore_ascii_case("ar") {
+        true
+    } else if setting.eq_ignore_ascii_case("en") {
+        false
+    } else {
+        crate::win32::user_ui_primary_language() == 0x01
+    }
 }
 pub fn d_fullscreen_exceptions() -> Vec<String> {
     [
@@ -555,14 +599,25 @@ impl Config {
         }
     }
 
+    /// Load a configuration, never silently discarding a damaged file.
+    ///
+    /// A valid file is returned as-is. A damaged one is moved aside (so nothing
+    /// overwrites it) and the last known good backup — or failing that, the
+    /// defaults — is used, matching the resilience of the main startup path.
     pub fn load(path: &std::path::Path) -> Config {
-        if !path.exists() {
-            return Config::default();
+        let (config, outcome) = load_resilient(path);
+        match outcome {
+            LoadOutcome::RestoredBackup { broken } => eprintln!(
+                "[config] config.json was damaged; restored the last good settings; the damaged file was kept at {}",
+                broken.display()
+            ),
+            LoadOutcome::ResetToDefaults { broken } => eprintln!(
+                "[config] config.json was damaged and no backup was usable; using defaults; the damaged file was kept at {}",
+                broken.display()
+            ),
+            _ => {}
         }
-        Self::try_load(path).unwrap_or_else(|error| {
-            eprintln!("[config] {error}; using defaults");
-            Config::default()
-        })
+        config
     }
 
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
@@ -591,8 +646,12 @@ impl Config {
                 return Err(format!("mouse.{name} must be finite and between 0 and {max}"));
             }
         }
-        if !self.keyboard.scale.is_finite() || !(0.5..=3.0).contains(&self.keyboard.scale) {
-            return Err("keyboard.scale must be between 0.5 and 3".into());
+        if !self.keyboard.scale.is_finite()
+            || !(KB_SCALE_MIN..=KB_SCALE_MAX).contains(&self.keyboard.scale)
+        {
+            return Err(format!(
+                "keyboard.scale must be between {KB_SCALE_MIN} and {KB_SCALE_MAX}"
+            ));
         }
         if self.controller.controller_index > 3 {
             return Err("controller.controller_index must be between 0 and 3".into());
@@ -787,6 +846,17 @@ mod tests {
         cfg.controller.controller_index = 0;
         cfg.keyboard.scale = 0.0;
         assert!(cfg.validate().unwrap_err().contains("scale"));
+    }
+
+    #[test]
+    fn the_language_setting_chooses_arabic_only_when_asked_to() {
+        assert!(gui_language_is_arabic("ar"));
+        assert!(gui_language_is_arabic("AR"));
+        assert!(!gui_language_is_arabic("en"));
+        assert_eq!(
+            gui_language_is_arabic("auto"),
+            crate::win32::user_ui_primary_language() == 0x01
+        );
     }
 
     #[test]
@@ -1056,6 +1126,40 @@ mod tests {
     }
 
     #[test]
+    fn the_keyboard_stays_centred_on_a_scaled_display() {
+        // The overlay is laid out in logical points and the window is placed
+        // in physical pixels. Both the work area and the keyboard size have
+        // to be in the same unit, or the keyboard ends up off-centre and
+        // the wrong size on a display that is not at 100%.
+        let scale = 1.5f32;
+        // A 1920x1080 monitor at 150%: 2880x1620 physical pixels.
+        let physical = (0i32, 0i32, 2880i32, 1620i32);
+        let logical = (
+            (physical.0 as f32 / scale).round() as i32,
+            (physical.1 as f32 / scale).round() as i32,
+            (physical.2 as f32 / scale).round() as i32,
+            (physical.3 as f32 / scale).round() as i32,
+        );
+        let p = KeyboardPrefs::default();
+        let (ox, _) = p.anchor(logical, None);
+        let (lw, lh) = p.window_size();
+        // The window ends up at the scaled position, sized by the scaled
+        // layout.
+        let px = (ox as f32 * scale).round() as i32;
+        let pw = (lw * scale).round() as i32;
+        let ph = (lh * scale).round() as i32;
+        assert_eq!(
+            px + pw / 2,
+            physical.2 / 2,
+            "the keyboard must be centred horizontally on a scaled display"
+        );
+        assert!(
+            ph < physical.3,
+            "the keyboard must fit on the screen it is scaled for"
+        );
+    }
+
+    #[test]
     fn keyboard_honours_every_configured_edge() {
         let (w, h) = KeyboardPrefs::default().window_size();
         let w = w as i32;
@@ -1110,14 +1214,33 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_scale_multiplies_the_base_geometry() {
-        let p = KeyboardPrefs { scale: 1.25, ..KeyboardPrefs::default() };
-        let (w, h) = p.window_size();
-        assert!((w - KB_BASE_W * 1.25).abs() < 0.01);
-        assert!((h - KB_BASE_H * 1.25).abs() < 0.01);
-        // A degenerate scale must not collapse the window to nothing.
-        let bad = KeyboardPrefs { scale: 0.0, ..KeyboardPrefs::default() };
-        assert_eq!(bad.window_size(), (KB_BASE_W, KB_BASE_H));
+    fn keyboard_scale_is_a_zoom_not_a_larger_layout() {
+        // The overlay magnifies the whole composition with egui's zoom, so the
+        // layout keeps its base size in points; scaling it here as well would
+        // double-apply the factor (a bigger window drawing the same small
+        // keys) and the placement code would divide by the zoom twice.
+        for scale in [KB_SCALE_MIN, 0.75, 1.0, 1.5, KB_SCALE_MAX] {
+            let p = KeyboardPrefs { scale, ..KeyboardPrefs::default() };
+            assert_eq!(p.window_size(), (KB_BASE_W, KB_BASE_H));
+        }
+    }
+
+    #[test]
+    fn the_size_setting_accepts_exactly_the_range_the_slider_offers() {
+        // The slider, the validator and the overlay's zoom clamp all read
+        // `KB_SCALE_MIN/MAX`, so a value the user can pick is always a value
+        // that loads again, and a hand-edited value the validator accepts is
+        // one the overlay can draw.
+        for scale in [KB_SCALE_MIN, 0.75, 1.0, 1.5, KB_SCALE_MAX] {
+            let mut cfg = Config::default();
+            cfg.keyboard.scale = scale;
+            assert!(cfg.validate().is_ok(), "{scale} must be accepted");
+        }
+        for scale in [0.0f32, KB_SCALE_MIN - 0.01, KB_SCALE_MAX + 0.01, f32::NAN] {
+            let mut cfg = Config::default();
+            cfg.keyboard.scale = scale;
+            assert!(cfg.validate().is_err(), "{scale} must be rejected");
+        }
     }
 
     #[test]
@@ -1126,7 +1249,7 @@ mod tests {
         // horizontally, so it must start at the left edge instead of going
         // negative.
         let small = (0, 0, 800, 600);
-        let p = KeyboardPrefs { scale: 1.5, position: KeyboardPosition::Bottom, ..KeyboardPrefs::default() };
+        let p = KeyboardPrefs { position: KeyboardPosition::Bottom, ..KeyboardPrefs::default() };
         let (w, h) = p.window_size();
         assert!(w > 800.0, "precondition: keyboard must overflow the width");
         let (x, y) = p.anchor(small, None);

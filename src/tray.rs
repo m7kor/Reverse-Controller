@@ -26,6 +26,8 @@ type LRESULT = isize;
 static TRAY_HWND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 const WM_DESTROY: u32 = 0x0002;
+const WM_QUIT: u32 = 0x0012;
+const PM_REMOVE: u32 = 0x0001;
 const WM_COMMAND: u32 = 0x0111;
 const WM_NULL: u32 = 0x0000;
 const WM_CONTEXTMENU: u32 = 0x007B;
@@ -44,7 +46,6 @@ const IDC_ARROW: usize = 32512;
 const NIM_ADD: u32 = 0x0000_0000;
 const NIM_MODIFY: u32 = 0x0000_0001;
 const NIM_DELETE: u32 = 0x0000_0002;
-const NIM_SETVERSION: u32 = 0x0000_0004;
 const NIF_MESSAGE: u32 = 0x0000_0001;
 const NIF_ICON: u32 = 0x0000_0002;
 const NIF_TIP: u32 = 0x0000_0004;
@@ -148,6 +149,7 @@ extern "system" {
     pub(crate) fn DefWindowProcW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
     pub(crate) fn DestroyWindow(hwnd: HWND) -> i32;
     pub(crate) fn GetMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32) -> i32;
+    pub(crate) fn PeekMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32, remove: u32) -> i32;
     pub(crate) fn TranslateMessage(msg: *const MSG) -> i32;
     pub(crate) fn DispatchMessageW(msg: *const MSG) -> LRESULT;
     pub(crate) fn PostQuitMessage(code: i32) -> ();
@@ -328,24 +330,50 @@ fn status_icon(mode: Option<crate::runtime_status::RuntimeMode>) -> HICON {
     icon
 }
 
+/// Status text for the tooltip and the menu, in the chosen language.
+fn mode_text(mode: crate::runtime_status::RuntimeMode, arabic: bool) -> &'static str {
+    use crate::runtime_status::RuntimeMode as M;
+    match (mode, arabic) {
+        (M::Active, false) => "Desktop control active",
+        (M::Active, true) => "التحكم المكتبي نشط",
+        (M::Disabled, false) => "Desktop control off",
+        (M::Disabled, true) => "التحكم المكتبي متوقف",
+        (M::PausedFullscreen, false) => "Paused for a fullscreen app",
+        (M::PausedFullscreen, true) => "متوقف مؤقتاً لبرنامج بملء الشاشة",
+        (M::Disconnected, false) => "Waiting for controller",
+        (M::Disconnected, true) => "بانتظار توصيل اليد",
+    }
+}
+
 /// Tooltip text for the tray icon (Windows shows at most 127 characters).
-fn status_tip(status: &crate::runtime_status::RuntimeStatus) -> String {
-    let mut tip = format!("Reverse Controller — {}", status.mode.label());
+fn status_tip(status: &crate::runtime_status::RuntimeStatus, arabic: bool) -> String {
+    let mut tip = format!("Reverse Controller — {}", mode_text(status.mode, arabic));
     if status.connected && !status.controller_name.is_empty() {
         tip.push_str(&format!("\n{}", status.controller_name));
     }
     if status.connected {
-        tip.push_str(&format!("\nProfile: {}", status.active_profile));
+        tip.push_str(&format!(
+            "\n{}: {}",
+            if arabic { "الملف" } else { "Profile" },
+            status.active_profile
+        ));
         if status.battery_wired {
-            tip.push_str(" · Wired");
+            tip.push_str(if arabic { " · سلكي" } else { " · Wired" });
         } else if let Some(level) = status.battery_level {
-            let battery = match level {
-                0 => "Empty",
-                1 => "Low",
-                2 => "Medium",
-                _ => "Full",
+            let battery = match (level, arabic) {
+                (0, false) => "Empty",
+                (0, true) => "فارغة",
+                (1, false) => "Low",
+                (1, true) => "منخفضة",
+                (2, false) => "Medium",
+                (2, true) => "متوسطة",
+                (_, false) => "Full",
+                (_, true) => "ممتلئة",
             };
-            tip.push_str(&format!(" · Battery: {battery}"));
+            tip.push_str(&format!(
+                " · {}: {battery}",
+                if arabic { "البطارية" } else { "Battery" }
+            ));
         }
     }
     tip.chars().take(127).collect()
@@ -356,12 +384,12 @@ static LAST_TIP: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Show the engine's state on the tray icon. Cheap to call often: it only
 /// talks to the shell when the tooltip or icon would change.
-pub fn refresh_status(status: &crate::runtime_status::RuntimeStatus) {
+pub fn refresh_status(status: &crate::runtime_status::RuntimeStatus, arabic: bool) {
     let hwnd = TRAY_HWND.load(Ordering::Relaxed);
     if hwnd.is_null() {
         return;
     }
-    let tip = status_tip(status);
+    let tip = status_tip(status, arabic);
     let key = format!("{:?}|{tip}", status.mode);
     if let Ok(mut last) = LAST_TIP.lock() {
         if last.as_deref() == Some(key.as_str()) {
@@ -426,7 +454,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         nid.hIcon = status_icon(None);
         Shell_NotifyIconW(NIM_ADD, &mut nid);
         nid.uTimeoutOrVersion = NOTIFYICON_VERSION_4;
-        set_tip(hwnd, &mut nid, "Reverse Controller");
+        set_tip(&mut nid, "Reverse Controller");
         invalidate_status();
         return 0;
     }
@@ -466,7 +494,7 @@ fn with_ctx<R>(f: impl FnOnce(&TrayCtx) -> R) -> Option<R> {
     })
 }
 
-unsafe fn set_tip(hwnd: HWND, nid: *mut NOTIFYICONDATAW, text: &str) {
+unsafe fn set_tip(nid: *mut NOTIFYICONDATAW, text: &str) {
     let wide = to_wide(text);
     let n = wide.len().min(127);
     let tip = &mut (*nid).szTip;
@@ -474,53 +502,69 @@ unsafe fn set_tip(hwnd: HWND, nid: *mut NOTIFYICONDATAW, text: &str) {
     tip[n] = 0;
     (*nid).uFlags = NIF_TIP | NIF_SHOWTIP;
     Shell_NotifyIconW(NIM_MODIFY, nid);
-    let _ = hwnd;
 }
 
 /// Ask for the icon to be repainted on the next status refresh.
-pub fn update_tip_status(_enabled: bool) {
+pub fn update_tip_status() {
     invalidate_status();
 }
 
 fn show_menu(hwnd: HWND) {
-    let Some(enabled) = with_ctx(|ctx| ctx.engine.lock().map(|e| e.is_enabled()).unwrap_or(false)) else {
+    let Some((enabled, mode, lang)) = with_ctx(|ctx| {
+        ctx.engine.lock().ok().map(|e| {
+            let mode = e.runtime_status().mode;
+            (e.is_enabled(), mode, e.config().gui_language.clone())
+        })
+    })
+    .flatten()
+    else {
         return;
     };
-    let label = with_ctx(|ctx| ctx.engine.lock().map(|e| e.status_label()).unwrap_or_default())
-        .unwrap_or_default();
+    let arabic = crate::config::gui_language_is_arabic(&lang);
+    let pick = |en: &str, translated: &str| -> String {
+        if arabic {
+            translated.to_string()
+        } else {
+            en.to_string()
+        }
+    };
+    let status = mode_text(mode, arabic);
     unsafe {
         let menu = CreatePopupMenu();
         let toggle_flags = MF_STRING | if enabled { MF_CHECKED } else { MF_UNCHECKED };
-        let toggle_txt = to_wide(if enabled {
-            "✔ Enable Controller (تشغيل التحكم - مفعّل)"
-        } else {
-            "  Enable Controller (تشغيل التحكم - معطّل)"
-        });
+        let toggle_txt = to_wide(&pick("Desktop control", "التحكم المكتبي"));
         AppendMenuW(menu, toggle_flags, IDM_TOGGLE as usize, toggle_txt.as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        let settings_txt = to_wide("Settings (الإعدادات)");
+        let settings_txt = to_wide(&pick("Settings…", "الإعدادات…"));
         AppendMenuW(menu, MF_STRING, IDM_SETTINGS as usize, settings_txt.as_ptr());
-        let reload_txt = to_wide("Reload Config (إعادة تحميل)");
+        let reload_txt = to_wide(&pick("Reload settings", "إعادة تحميل الإعدادات"));
         AppendMenuW(menu, MF_STRING, IDM_RELOAD as usize, reload_txt.as_ptr());
         if with_ctx(|c| c.vk.is_some()).unwrap_or(false) {
             let vk_state = with_ctx(|c| {
                 c.vk.as_ref().map(|f| f.load(Ordering::SeqCst)).unwrap_or(false)
             })
             .unwrap_or(false);
-            let vk_txt = to_wide(if vk_state { "Hide Keyboard (إخفاء الكيبورد)" } else { "Show Keyboard (إظهار الكيبورد)" });
+            let vk_txt = to_wide(&if vk_state {
+                pick("Hide keyboard", "إخفاء الكيبورد")
+            } else {
+                pick("Show keyboard", "إظهار الكيبورد")
+            });
             AppendMenuW(menu, MF_STRING, IDM_VKEYBOARD as usize, vk_txt.as_ptr());
         }
-        let doctor_txt = to_wide("Diagnostics Report (تقرير التشخيص)");
+        let doctor_txt = to_wide(&pick("Diagnostics report", "تقرير التشخيص"));
         AppendMenuW(menu, MF_STRING, IDM_DOCTOR as usize, doctor_txt.as_ptr());
         if !crate::platform::is_elevated() {
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-            let elevate_txt = to_wide("Restart as Administrator (تشغيل كمسؤول)");
+            let elevate_txt = to_wide(&pick(
+                "Restart as administrator",
+                "إعادة التشغيل كمسؤول",
+            ));
             AppendMenuW(menu, MF_STRING, IDM_ELEVATE as usize, elevate_txt.as_ptr());
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        let status_txt = to_wide(&label);
+        let status_txt = to_wide(status);
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, status_txt.as_ptr());
-        let quit_txt = to_wide("Quit (إنهاء البرنامج)");
+        let quit_txt = to_wide(&pick("Quit", "إنهاء البرنامج"));
         AppendMenuW(menu, MF_STRING, IDM_QUIT as usize, quit_txt.as_ptr());
 
         SetForegroundWindow(hwnd);
@@ -547,7 +591,7 @@ fn handle_cmd(id: u16) {
                 if let Ok(mut e) = ctx.engine.lock() {
                     let now = e.toggle_enabled();
                     eprintln!("[tray] enabled = {now}");
-                    update_tip_status(now);
+                    update_tip_status();
                 }
             });
         }
@@ -602,6 +646,8 @@ pub fn run(
     open_settings: Box<dyn Fn() + Send + Sync>,
     vk: Option<Arc<AtomicBool>>,
 ) {
+    // The loop below needs the flag after it has been handed to the context.
+    let stop = running.clone();
     let mut ctx = Box::new(TrayCtx { engine, running, config_path, open_settings, vk });
     let ctx_ptr: *mut TrayCtx = &mut *ctx;
     TRAY_CTX.with(|c| c.set(ctx_ptr));
@@ -679,14 +725,27 @@ pub fn run(
             eprintln!("[tray] Shell_NotifyIcon ADD failed (code: {err}) - running in non-desktop or background mode");
         }
         nid.uTimeoutOrVersion = NOTIFYICON_VERSION_4;
-        set_tip(hwnd, &mut nid, "Reverse Controller");
+        set_tip(&mut nid, "Reverse Controller");
         invalidate_status();
 
-        // Message loop.
+        // Poll instead of blocking in `GetMessageW`: a quit that does not come
+        // from this menu (the console, `--stdin-exit`, a failed tray, or a
+        // request from the controller) would otherwise leave the thread
+        // waiting here forever, and the process could only end through the
+        // safety-net timeout.
         let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        'messages: loop {
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_QUIT {
+                    break 'messages;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if !stop.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
 
         Shell_NotifyIconW(NIM_DELETE, &mut nid);
@@ -727,10 +786,15 @@ mod tests {
             battery_wired: false,
             controller_name: "PlayStation 5 (DualSense)".into(),
         };
-        let tip = status_tip(&status);
+        let tip = status_tip(&status, false);
         assert!(tip.contains("active") && tip.contains("Browser") && tip.contains("Low"), "{tip}");
         assert!(tip.contains("DualSense"), "{tip}");
+        let arabic = status_tip(&status, true);
+        assert!(
+            arabic.contains("نشط") && arabic.contains("Browser") && arabic.contains("منخفضة"),
+            "{arabic}"
+        );
         let long = RuntimeStatus { active_profile: "x".repeat(400), ..status };
-        assert!(status_tip(&long).chars().count() <= 127);
+        assert!(status_tip(&long, false).chars().count() <= 127);
     }
 }

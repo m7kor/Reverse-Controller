@@ -17,17 +17,6 @@ pub enum DisplayMode {
     Clone,
 }
 
-impl DisplayMode {
-    pub fn arg(self) -> &'static str {
-        match self {
-            DisplayMode::External => "/external",
-            DisplayMode::Internal => "/internal",
-            DisplayMode::Extend => "/extend",
-            DisplayMode::Clone => "/clone",
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Modifier {
     Back,
@@ -54,7 +43,8 @@ pub enum Action {
     },
     /// One-shot key combo (e.g. Win+M, Ctrl+Alt+Tab). Fired on press edge.
     Combo(Vec<Key>),
-    /// Change display configuration via `displayswitch.exe`.
+    /// Change the display configuration: one display, several, or the same
+    /// picture on all of them.
     DisplaySwitch(DisplayMode),
     /// Best-effort controller power-off (hard rumble fallback).
     TurnOffController,

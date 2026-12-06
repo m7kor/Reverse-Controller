@@ -1,0 +1,6 @@
+[toolchain]
+# Pinned so a new clippy release cannot break `scripts/check.ps1` overnight.
+# Bump deliberately, then run the full gate.
+channel = "1.98.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

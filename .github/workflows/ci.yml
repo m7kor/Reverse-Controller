@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Tests and lints (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # This action reads rust-toolchain.toml, so the pin lives in exactly
+      # one place and CI cannot silently drift away from the version
+      # developers build with. It installs the components listed there
+      # (clippy, rustfmt) and configures the cargo cache itself.
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+
+      - name: Run the full gate
+        shell: pwsh
+        run: ./scripts/check.ps1

@@ -38,10 +38,12 @@ pub mod amgp;
 #[cfg(feature = "gui")]
 pub mod arabic;
 mod bindings;
+mod com;
 mod config;
 #[cfg(feature = "gui")]
 mod calibration;
 mod doctor;
+mod displayconfig;
 mod engine;
 mod gamepads;
 mod install;
@@ -54,7 +56,10 @@ mod platform;
 pub mod predict;
 mod profiles;
 mod runtime_status;
+mod snap_overlay;
+mod stick;
 mod storage;
+mod taskscheduler;
 pub mod sound;
 mod tray;
 mod vknav;
@@ -86,7 +91,30 @@ fn print_usage() {
     );
 }
 
+/// Raise the Windows timer resolution while the engine needs 8 ms frames.
+///
+/// `std::thread::sleep` otherwise rounds up to the default ~15.6 ms tick,
+/// turning the intended 125 Hz input loop into ~64 Hz and making pointer
+/// movement visibly steppy. Windows 10 2004+ refcounts this per process.
+fn set_timer_resolution(period: u32) {
+    #[link(name = "winmm")]
+    extern "system" {
+        fn timeBeginPeriod(uPeriod: u32) -> u32;
+        fn timeEndPeriod(uPeriod: u32) -> u32;
+    }
+    unsafe {
+        if period == 0 {
+            let _ = timeEndPeriod(1);
+        } else {
+            let _ = timeBeginPeriod(period);
+        }
+    }
+}
+
 fn main() {
+    // Before anything can create a window: the window-management code needs
+    // the cursor position and the window rectangles to be in the same units.
+    platform::set_dpi_awareness();
     std::panic::set_hook(Box::new(|info| {
         let msg = format!("[PANIC] {info}");
         platform::log_debug(&msg);
@@ -96,10 +124,12 @@ fn main() {
         platform::release_stuck_input();
     }));
     platform::attach_to_interactive_desktop();
+    set_timer_resolution(1);
     unsafe {
         #[link(name = "kernel32")]
         extern "system" {
             fn GetConsoleWindow() -> *mut std::ffi::c_void;
+            fn GetConsoleProcessList(process_list: *mut u32, count: u32) -> u32;
             fn SetErrorMode(uMode: u32) -> u32;
         }
         // SEM_FAILCRITICALERRORS (0x0001) | SEM_NOGPFAULTERRORBOX (0x0002) | SEM_NOOPENFILEERRORBOX (0x8000)
@@ -110,8 +140,12 @@ fn main() {
         }
         let console = GetConsoleWindow();
         if !console.is_null() {
-            let has_cli = std::env::args().any(|a| matches!(a.as_str(), "--help" | "-h" | "--status" | "--doctor"));
-            if !has_cli {
+            // Hide a console created just for us, but never the terminal the
+            // user launched us from: a shared console has other processes
+            // attached (cmd, PowerShell, Windows Terminal).
+            let mut pids = [0u32; 8];
+            let attached = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32);
+            if attached == 1 {
                 ShowWindow(console, 0); // SW_HIDE
             }
         }
@@ -131,6 +165,10 @@ fn main() {
     #[cfg(feature = "gui")]
     let mut demo_kb_ar = false;
     let mut open_standalone_settings = false;
+    // Only the settings window uses the page, and it is not built without
+    // the interface.
+    #[cfg(feature = "gui")]
+    let mut settings_page: Option<String> = None;
     let mut trace_pad = false;
     let mut no_elevate = false;
     let mut from_autostart = false;
@@ -239,6 +277,13 @@ fn main() {
                 }
             }
             "--settings" => open_standalone_settings = true,
+            "--page" => {
+                i += 1;
+                #[cfg(feature = "gui")]
+                {
+                    settings_page = args.get(i).cloned();
+                }
+            }
             "--install" => install_now = true,
             "--uninstall" => uninstall_now = true,
             "--quiet" => quiet = true,
@@ -258,9 +303,9 @@ fn main() {
             }
             "--install-task" => {
                 if let Ok(exe) = std::env::current_exe() {
-                    match platform::install_scheduled_task(&exe.to_string_lossy()) {
-                        Ok(_) => println!("[main] Successfully installed elevated Scheduled Task for logon!"),
-                        Err(e) => eprintln!("[main] Failed to install scheduled task: {e}"),
+                    match platform::sync_autostart(true, &exe.to_string_lossy(), platform::is_elevated()) {
+                        Ok(()) => println!("[main] logon entries updated"),
+                        Err(e) => eprintln!("[main] Failed to update logon entries: {e}"),
                     }
                 }
                 return;
@@ -307,7 +352,10 @@ fn main() {
     if !is_cli_helper && !open_standalone_settings && !from_autostart && !demo_or_test && !elevated && install::offer_on_launch() {
         return;
     }
-    if !elevated && !no_elevate && !is_cli_helper {
+    // Automatic Administrator elevation for a normal launch. The logon task
+    // (`--autostart`) is already elevated, and the per-user fallback entry
+    // must never raise a consent prompt at sign-in.
+    if !elevated && !no_elevate && !is_cli_helper && !from_autostart {
         println!("[main] Elevating process to run as Administrator...");
         if let Ok(()) = platform::relaunch_elevated(&args) {
             return;
@@ -328,7 +376,7 @@ fn main() {
             });
             let eng = Engine::new(xinput, cfg);
             let eng = Arc::new(Mutex::new(eng));
-            gui::run_settings_standalone(eng, config_path);
+            gui::run_settings_standalone(eng, config_path, settings_page.as_deref());
             return;
         }
     }
@@ -430,21 +478,14 @@ fn main() {
         config.enabled
     );
 
-    // Match the Windows startup entries to the setting. `schtasks` can take a
-    // moment, so this runs in the background instead of delaying input.
+    // Match the Windows startup entries to the setting. The task scheduler
+    // can take a moment, so this runs in the background instead of delaying
+    // input.
     {
         let autostart = config.autostart;
         std::thread::spawn(move || {
             let Ok(exe) = std::env::current_exe() else { return };
-            if elevated {
-                if autostart {
-                    let _ = platform::install_scheduled_task(&exe.to_string_lossy());
-                } else if let Err(error) = platform::remove_scheduled_task() {
-                    platform::log_debug(&format!("[main] could not remove logon task: {error}"));
-                }
-            }
-            let command = format!("\"{}\" --autostart", exe.display());
-            if let Err(e) = platform::set_autostart(autostart, &command) {
+            if let Err(e) = platform::sync_autostart(autostart, &exe.to_string_lossy(), elevated) {
                 platform::log_debug(&format!("[main] autostart apply failed: {e}"));
             }
         });
@@ -467,18 +508,34 @@ fn main() {
     // Spawn minimalist native OSD / HUD overlay
     osd::spawn();
     osd::set_osd_enabled(config.osd_enabled);
+    osd::set_language(&config.gui_language);
+    snap_overlay::spawn();
     sound::set_sfx_enabled(config.keyboard.mechanical_sfx);
     match &load_outcome {
         config::LoadOutcome::RestoredBackup { .. } => {
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_millis(800));
-                osd::show_info("🛟", "Settings restored", "The settings file was damaged; the last good copy is in use");
+                osd::show_info(
+                    "🛟",
+                    &osd::tr("Settings restored", "تمت استعادة الإعدادات"),
+                    &osd::tr(
+                        "The settings file was damaged; the last good copy is in use",
+                        "كان ملف الإعدادات تالفاً؛ يجري استخدام آخر نسخة سليمة",
+                    ),
+                );
             });
         }
         config::LoadOutcome::ResetToDefaults { .. } => {
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_millis(800));
-                osd::show_info("🛟", "Settings reset", "The settings file was damaged; defaults are in use");
+                osd::show_info(
+                    "🛟",
+                    &osd::tr("Settings reset", "تمت إعادة تعيين الإعدادات"),
+                    &osd::tr(
+                        "The settings file was damaged; defaults are in use",
+                        "كان ملف الإعدادات تالفاً؛ يجري استخدام الإعدادات الافتراضية",
+                    ),
+                );
             });
         }
         _ => {}
@@ -530,10 +587,9 @@ fn main() {
             e.set_vk_handle(f.clone());
         }
         if !demo_kb {
-            // The overlay is opened when the user clicks into a text box (a
-            // low-level mouse hook reports clicks landing on Edit/RichEdit/IBEAM
-            // classes) and is dismissed when user presses B or L3.
-            platform::mouse_watch_start();
+            // The overlay opens when the user clicks into a text box, with
+            // the controller or with a real mouse, and is dismissed when the
+            // user presses B or L3.
             let f2 = f.clone();
             let run2 = running.clone();
             let eng2 = engine.clone();
@@ -545,7 +601,18 @@ fn main() {
                 while run2.load(Ordering::Relaxed) {
                     let enabled = eng2.lock().map(|e| e.config().vk_auto_show).unwrap_or(false);
                     if enabled {
-                        let is_vis = f2.load(Ordering::Relaxed);
+                        // Read this first: the physical-button check below
+                        // clears it when a real mouse is down, and a
+                        // controller click in the same tick must not be lost
+                        // because of it.
+                        let is_ctrl = platform::last_click_was_controller();
+                        let is_dragging = platform::is_controller_dragging();
+                        let lbutton_down = platform::is_controller_lbutton_down();
+
+                        // A click with a real mouse, into a text field.
+                        let physical_text_click = platform::take_physical_text_click();
+
+                        let is_vis = f2.load(Ordering::SeqCst);
                         if is_vis {
                             // If user clicked outside with their physical mouse, dismiss the on-screen keyboard.
                             // - Immunity guard: Must have been opened for at least 800ms so the opening click cannot self-dismiss.
@@ -553,10 +620,15 @@ fn main() {
                             // - Physical mouse guard: Handled inside is_physical_mouse_button_down() which ignores controller clicks.
                             let immunity_passed = opened_at.map(|t| t.elapsed() >= Duration::from_millis(800)).unwrap_or(false);
                             let outside_overlay = !platform::cursor_is_inside_overlay();
-                            if immunity_passed && outside_overlay && platform::is_physical_mouse_button_down() {
-                                f2.store(false, Ordering::SeqCst);
-                                platform::set_window_visible(crate::vkeyboard::WINDOW_TITLE, false);
-                                vkeyboard::request_vkeyboard_repaint();
+                            // A physical click *into a text field* is the user
+                            // asking to keep typing, not dismissing the
+                            // keyboard; only clicks elsewhere put it away.
+                            if immunity_passed
+                                && outside_overlay
+                                && !physical_text_click
+                                && platform::is_physical_mouse_button_down()
+                            {
+                                vkeyboard::hide_keyboard(&f2);
                                 opened_at = None;
                             }
                         } else {
@@ -564,16 +636,15 @@ fn main() {
                         }
 
                         let immediate = platform::take_text_click();
-                        let is_ctrl = platform::last_click_was_controller();
-                        let is_dragging = platform::is_controller_dragging();
-                        let lbutton_down = platform::is_controller_lbutton_down();
-                        if is_ctrl && !is_dragging && !lbutton_down && immediate {
-                            let was_vis = f2.load(Ordering::SeqCst);
-                            if !was_vis {
-                                crate::platform::log_debug("[main] Text click detected -> surfacing virtual keyboard");
-                                vkeyboard::show_keyboard(&f2);
-                                opened_at = Some(Instant::now());
-                            }
+                        // The keyboard is only shown when it is not already
+                        // up: showing and hiding it in the same tick would
+                        // make it flicker and leave the user unable to put
+                        // it away.
+                        let wants_keyboard = (is_ctrl && immediate) || physical_text_click;
+                        if !is_vis && wants_keyboard && !is_dragging && !lbutton_down {
+                            crate::platform::log_debug("[main] Text click detected -> surfacing virtual keyboard");
+                            vkeyboard::show_keyboard(&f2);
+                            opened_at = Some(Instant::now());
                         }
                     }
                     std::thread::sleep(Duration::from_millis(50));
@@ -588,7 +659,9 @@ fn main() {
     {
         let as_running = running.clone();
         let cfg = {
-            let e = engine.lock().unwrap();
+            // A poisoned lock still holds the settings; recovering from it is
+            // better than refusing to start.
+            let e = engine.lock().unwrap_or_else(|e| e.into_inner());
             Arc::new(Mutex::new(e.config().clone()))
         };
         altsnap::start_mouse_hook(as_running, cfg);
@@ -683,8 +756,13 @@ fn main() {
         let mut publish_failed = false;
         let mut last: Option<(runtime_status::RuntimeStatus, Instant)> = None;
         while status_running.load(Ordering::Relaxed) {
-            let current = status_engine.lock().ok().map(|engine| engine.runtime_status());
-            if let Some(status) = current {
+            let current = status_engine.lock().ok().map(|engine| {
+                (
+                    engine.runtime_status(),
+                    engine.config().gui_language.clone(),
+                )
+            });
+            if let Some((status, gui_language)) = current {
                 // Write when something changed, plus a heartbeat so readers can
                 // tell a running engine from a stale file.
                 if runtime_status::should_publish(last.as_ref(), &status) {
@@ -698,7 +776,10 @@ fn main() {
                     }
                     last = Some((status.clone(), Instant::now()));
                 }
-                tray::refresh_status(&status);
+                tray::refresh_status(
+                    &status,
+                    crate::config::gui_language_is_arabic(&gui_language),
+                );
             }
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -782,24 +863,50 @@ fn main() {
     let watch_engine = engine.clone();
     let watch_path = config_path.clone();
     let watch_running = running.clone();
+    let watch_elevated = elevated;
     std::thread::spawn(move || {
         let mut last_mod = std::fs::metadata(&watch_path).and_then(|m| m.modified()).ok();
+        let mut last_autostart = watch_engine.lock().ok().map(|e| e.config().autostart);
         while watch_running.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(400));
             if let Ok(m) = std::fs::metadata(&watch_path).and_then(|m| m.modified()) {
                 if Some(m) != last_mod {
-                    if let Ok(mut e) = watch_engine.lock() {
-                        match e.reload_from_disk(&watch_path) {
-                            Ok(()) => {
-                                last_mod = Some(m);
-                                platform::set_hotkey(crate::config::parse_hotkey(&e.config().toggle_hotkey));
-                                osd::set_osd_enabled(e.config().osd_enabled);
-                                sound::set_sfx_enabled(e.config().keyboard.mechanical_sfx);
-                                altsnap::update_config(&e.config().altsnap);
-                                println!("[main] reloaded updated config from {}", watch_path.display());
+                    // Read and parse before taking the engine lock: the engine
+                    // is the 125 Hz input loop, and a redirected/slow %APPDATA%
+                    // must not stall it.
+                    match Config::try_load(&watch_path) {
+                        Ok(fresh) => {
+                            let autostart = fresh.autostart;
+                            if let Ok(mut e) = watch_engine.lock() {
+                                e.apply_config(fresh);
+                                let hotkey = e.config().toggle_hotkey.clone();
+                                let osd_on = e.config().osd_enabled;
+                                let sfx = e.config().keyboard.mechanical_sfx;
+                                drop(e);
+                                platform::set_hotkey(crate::config::parse_hotkey(&hotkey));
+                                osd::set_osd_enabled(osd_on);
+                                sound::set_sfx_enabled(sfx);
                             }
-                            Err(error) => eprintln!("[main] config reload deferred: {error}"),
+                            // The elevated engine owns the logon task: Settings
+                            // runs without rights and only saves the flag.
+                            if last_autostart != Some(autostart) {
+                                last_autostart = Some(autostart);
+                                if let Ok(exe) = std::env::current_exe() {
+                                    if let Err(error) = platform::sync_autostart(
+                                        autostart,
+                                        &exe.to_string_lossy(),
+                                        watch_elevated,
+                                    ) {
+                                        platform::log_debug(&format!(
+                                            "[main] autostart update failed: {error}"
+                                        ));
+                                    }
+                                }
+                            }
+                            last_mod = Some(m);
+                            println!("[main] reloaded updated config from {}", watch_path.display());
                         }
+                        Err(error) => eprintln!("[main] config reload deferred: {error}"),
                     }
                 }
             }
@@ -847,9 +954,7 @@ fn main() {
         #[cfg(not(feature = "gui"))]
         {
             let _ = &open_engine; // unused in headless mode
-            let _ = std::process::Command::new("notepad.exe")
-                .arg(settings_path.clone())
-                .spawn();
+            platform::shell_open_file(&settings_path);
         }
     });
     let tray_thread = std::thread::spawn(move || {
@@ -866,6 +971,9 @@ fn main() {
         platform::log_debug("[main] run_watch detected running=false, waiting for clean shutdown");
         std::thread::sleep(Duration::from_millis(3500));
         platform::log_debug("[main] run_watch safety net timeout expired, exiting");
+        platform::release_stuck_input();
+        platform::restore_windows_gamepad_navigation();
+        set_timer_resolution(0);
         std::process::exit(0);
     });
 
@@ -929,6 +1037,11 @@ fn main() {
     }
     platform::log_debug("[main] bye");
     println!("[main] bye");
+    platform::release_stuck_input();
+    // Put the gamepad-navigation setting back: while the app is not running,
+    // Windows should behave the way the user configured it.
+    platform::restore_windows_gamepad_navigation();
+    set_timer_resolution(0);
     std::process::exit(0);
 }
 

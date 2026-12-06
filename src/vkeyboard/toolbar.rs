@@ -2,14 +2,69 @@
 
 use super::layout::{intern, Act, Lang};
 use super::render::{
-    C_ACCENT, C_ACCENT_GLOW, C_ACCENT_HOVER, C_ACCENT_SUBTLE, C_CLOSE_HOVER, C_KEY_HOVER,
-    C_ON_ACCENT, C_TEXT, C_TEXT_DIM,
+    C_ACCENT, C_ACCENT_GLOW, C_ACCENT_HOVER, C_CLOSE_HOVER, C_KEY_HOVER, C_ON_ACCENT, C_TEXT,
+    C_TEXT_DIM,
 };
 use eframe::egui;
 use std::time::Duration;
 
 pub struct ToolbarEvent {
     pub action: Option<Act>,
+}
+
+/// One quick-action button in the toolbar.
+#[derive(Debug)]
+pub struct ToolbarItem {
+    pub label: String,
+    pub act: Act,
+}
+
+/// The ordered right-hand buttons of the toolbar.
+///
+/// The painter and the controller navigation both call this, so a suggestion
+/// can never sit at one column visually and act as another column on the
+/// controller. The returned bool says whether the clear button comes first
+/// (column 0), which shifts every item one column to the right.
+pub fn action_items(
+    typed_buffer: &str,
+    typed_word: &str,
+    lang: Lang,
+) -> (bool, Vec<ToolbarItem>) {
+    let is_ar = lang == Lang::Ar;
+    // With word suggestions on screen the shortcuts shrink to their icons so
+    // the suggestions keep enough room to be read.
+    let compact = !typed_word.is_empty();
+    let label = |icon: &str, en: &str, arabic: &str| -> String {
+        if compact {
+            icon.to_string()
+        } else if is_ar {
+            crate::arabic::reshape_ar(&format!("{icon} {arabic}"))
+        } else {
+            format!("{icon} {en}")
+        }
+    };
+
+    let mut items = Vec::new();
+    if !typed_word.is_empty() {
+        for p in crate::predict::predict(typed_word, is_ar, 3) {
+            items.push(ToolbarItem {
+                label: if is_ar {
+                    crate::arabic::reshape_ar(p)
+                } else {
+                    p.to_string()
+                },
+                act: Act::AcceptPrediction(intern(p)),
+            });
+        }
+    }
+    items.push(ToolbarItem { label: label("📄", "Copy", "نسخ"), act: Act::Copy });
+    items.push(ToolbarItem { label: label("📋", "Paste", "لصق"), act: Act::Paste });
+    items.push(ToolbarItem {
+        label: label("↵", "New Line", "سطر جديد"),
+        act: Act::ShiftEnter,
+    });
+
+    (!typed_buffer.is_empty(), items)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -28,67 +83,8 @@ pub fn paint_toolbar(
     painter.rect_filled(rect, 8.0, egui::Color32::from_rgba_premultiplied(0, 0, 0, 45));
 
     let is_ar = lang == Lang::Ar;
-    let has_clear = !typed_buffer.is_empty();
-
-    struct RightBtn {
-        label: String,
-        act: Act,
-        is_primary: bool,
-        col_idx: usize,
-    }
-
-    let mut right_btns = Vec::new();
+    let (has_clear, right_btns) = action_items(typed_buffer, typed_word, lang);
     let start_col = if has_clear { 1 } else { 0 };
-
-    // With word suggestions on screen the shortcuts shrink to their icons so
-    // the suggestions keep enough room to be read.
-    let compact = !typed_word.is_empty();
-    let label = |icon: &str, en: &str, arabic: &str| -> String {
-        if compact {
-            icon.to_string()
-        } else if is_ar {
-            crate::arabic::reshape_ar(&format!("{icon} {arabic}"))
-        } else {
-            format!("{icon} {en}")
-        }
-    };
-    let copy_lbl = label("📄", "Copy", "نسخ");
-    let paste_lbl = label("📋", "Paste", "لصق");
-    let newline_lbl = label("↵", "New Line", "سطر جديد");
-
-    let add_shortcut = |btns: &mut Vec<RightBtn>, label: String, act: Act| {
-        let col = start_col + btns.len();
-        btns.push(RightBtn {
-            label,
-            act,
-            is_primary: false,
-            col_idx: col,
-        });
-    };
-    let add_common = |btns: &mut Vec<RightBtn>| {
-        add_shortcut(btns, copy_lbl.clone(), Act::Copy);
-        add_shortcut(btns, paste_lbl.clone(), Act::Paste);
-        add_shortcut(btns, newline_lbl.clone(), Act::ShiftEnter);
-    };
-
-    if !typed_word.is_empty() {
-        let preds = crate::predict::predict(typed_word, is_ar, 3);
-        for (i, p) in preds.iter().enumerate() {
-            right_btns.push(RightBtn {
-                label: if is_ar {
-                    crate::arabic::reshape_ar(p)
-                } else {
-                    p.to_string()
-                },
-                act: Act::AcceptPrediction(intern(p)),
-                is_primary: false,
-                col_idx: start_col + i,
-            });
-        }
-        add_common(&mut right_btns);
-    } else {
-        add_common(&mut right_btns);
-    }
 
     // Left Section: Live Search & Typing Bar Capsule
     let search_w = (rect.width() * 0.26).round();
@@ -99,7 +95,7 @@ pub fn paint_toolbar(
 
     let search_fill = egui::Color32::from_rgb(18, 19, 23);
     let search_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgba_premultiplied(35, 35, 42, 35));
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_premultiplied(35, 35, 42, 35));
     painter.rect_filled(search_rect, 7.0, search_fill);
     painter.rect_stroke(search_rect, 7.0, search_stroke);
 
@@ -254,23 +250,14 @@ pub fn paint_toolbar(
             ),
             egui::vec2(btn_w, right_rect.height() - 2.0),
         );
-        let is_focus = focused && focused_col == btn.col_idx;
-        let resp = ui.interact(ir, egui::Id::new(("vk_tb_btn", btn.col_idx)), egui::Sense::click());
+        let col_idx = start_col + i;
+        let is_focus = focused && focused_col == col_idx;
+        let resp = ui.interact(ir, egui::Id::new(("vk_tb_btn", col_idx)), egui::Sense::click());
         let hovered = resp.hovered();
         let p = ui.painter_at(ir.expand(2.5));
 
         let (fill, stroke, text_col) = if is_focus {
-            (C_ACCENT, egui::Stroke::new(1.5, C_ACCENT_HOVER), C_ON_ACCENT)
-        } else if btn.is_primary {
-            if hovered {
-                (C_ACCENT, egui::Stroke::NONE, C_ON_ACCENT)
-            } else {
-                (
-                    C_ACCENT_SUBTLE,
-                    egui::Stroke::new(1.0, C_ACCENT),
-                    C_ACCENT_HOVER,
-                )
-            }
+            (C_ACCENT, egui::Stroke::new(1.5_f32, C_ACCENT_HOVER), C_ON_ACCENT)
         } else if hovered {
             (C_KEY_HOVER, egui::Stroke::NONE, C_TEXT)
         } else {

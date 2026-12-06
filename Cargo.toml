@@ -13,6 +13,17 @@ gui = ["eframe", "dep:winit", "dep:arabic_reshaper", "dep:unicode-bidi"]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libloading = "0.8"
+# Microsoft's own bindings for the Windows interfaces. The shortcut, the logon
+# task and the display setup are all done through these, so the shapes of the
+# calls come from the SDK rather than from us.
+windows = { version = "0.58", features = [
+    "Win32_Devices_Display",
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_TaskScheduler",
+    "Win32_UI_Shell",
+] }
 eframe = { version = "0.27", optional = true, default-features = false, features = ["wgpu", "glow", "default_fonts"] }
 winit = { version = "0.29", optional = true }
 arabic_reshaper = { version = "0.4.2", optional = true }

@@ -34,15 +34,6 @@ impl RuntimeMode {
             Self::Active
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Disconnected => "Waiting for controller",
-            Self::Disabled => "Desktop control off",
-            Self::PausedFullscreen => "Paused for fullscreen app",
-            Self::Active => "Desktop control active",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

@@ -59,8 +59,6 @@ pub enum Glyph {
     Text,
     Win,
     Enter,
-    #[allow(dead_code)]
-    ShiftEnter,
     Backspace,
 }
 
@@ -84,8 +82,6 @@ pub enum Act {
     Space,
     Tab,
     Lang,
-    #[allow(dead_code)]
-    Close,
     /// Toggle the digits/symbols layer.
     ToggleLayer,
     /// Latched modifiers: pressing the key arms it, the next key uses it.
@@ -110,8 +106,6 @@ pub enum Act {
     CloseActiveWindow,
     ClearTyped,
     AcceptPrediction(&'static str),
-    #[allow(dead_code)]
-    FlipPosition,
     ToggleSplitMode,
 }
 
@@ -183,11 +177,6 @@ impl KDef {
     pub fn sym(c: char) -> Self {
         Self::new(ch_str(c), Act::Char(c, None))
     }
-    /// Arabic letter: big Arabic glyph + small Latin/digit in the corner.
-    #[allow(dead_code)]
-    pub fn ar(arabic: char, corner: char) -> Self {
-        Self { alt: Some(ch_str(corner)), ..Self::new(ch_str(arabic), Act::Char(arabic, None)) }
-    }
     /// Arabic letter with shift variant: big Arabic glyph + shifted variant + small Latin in corner.
     pub fn ar_shift(arabic: char, shifted: char, corner: char) -> Self {
         Self {
@@ -207,11 +196,6 @@ impl KDef {
     /// Arabic letter that emits the ligature "لا".
     pub fn ar_ligature(corner: char) -> Self {
         Self { alt: Some(ch_str(corner)), ..Self::new("لا", Act::Str("لا")) }
-    }
-    /// A diacritic, shown over a dotted circle so it is visible on its own.
-    #[allow(dead_code)]
-    pub fn ar_mark(mark: char) -> Self {
-        Self::new(intern(&format!("\u{25CC}{mark}")), Act::Char(mark, None))
     }
 }
 
@@ -239,6 +223,31 @@ pub fn bottom_row(lang: Lang, on_num: bool) -> Vec<KDef> {
         // Opens the editing panel (copy, paste, undo, word delete, Home/End).
         KDef::spec(edit_label, Act::EditTools, 1.35),
     ]
+}
+
+/// Is the given Windows keyboard layout an Arabic one?
+///
+/// The layout id does not say so on its own. Windows numbers the Arabic
+/// layouts by sublanguage, so the low bits of the id are 1 for Saudi
+/// Arabia and something else for Egypt, Iraq, Morocco and the rest — the
+/// old check only ever recognised Saudi Arabia.
+///
+/// Asking the layout itself works for every variant: on an Arabic layout
+/// the letter keys produce Arabic letters.
+pub fn layout_is_arabic(hkl: usize) -> bool {
+    if hkl == 0 {
+        return false;
+    }
+    // The Q key produces an Arabic letter on an Arabic layout.
+    matches!(
+        crate::win32::scancode_to_char(0x10, false, hkl),
+        Some(c) if is_arabic_letter(c)
+    )
+}
+
+/// Is this a letter that an Arabic layout produces?
+fn is_arabic_letter(c: char) -> bool {
+    ('\u{0600}'..='\u{06FF}').contains(&c)
 }
 
 /// Dynamically query Windows for the active keyboard layout (HKL) via ToUnicodeEx and MapVirtualKeyExW.
@@ -423,6 +432,10 @@ pub fn num_layer(lang: Lang) -> Vec<Vec<KDef>> {
 pub fn ar_abc() -> Vec<Vec<KDef>> {
     let r1 = vec![
         KDef::spec("Esc", Act::Key(NavKey::Escape), 1.35),
+        // ذ is the leftmost key of the number row on the Windows Arabic (101)
+        // layout — the OEM_3 key, immediately left of "1" — which is also
+        // where char_to_nav_key expects it. It belongs here, not further down.
+        KDef::ar_shift('\u{0630}', '\u{0651}', '`'), // ذ -> ّ (Shadda)
         KDef::digit('1', '!'),
         KDef::digit('2', '@'),
         KDef::digit('3', '#'),
@@ -489,7 +502,6 @@ pub fn ar_abc() -> Vec<Vec<KDef>> {
     let r4 = {
         let mut v = vec![KDef::spec("Shift", Act::Shift, 2.25)];
         for (a, s, l) in [
-            ('\u{0630}', '\u{0651}', '`'), // ذ -> ّ (Shadda)
             ('\u{0626}', '~', 'z'),         // ئ -> ~
             ('\u{0621}', '\u{0652}', 'x'), // ء -> ْ (Sukun)
             ('\u{0624}', '}', 'c'),         // ؤ -> }
@@ -558,7 +570,7 @@ pub fn build_layout(lang: Lang, layer: Layer) -> Vec<Vec<KDef>> {
     let mut rows = match (lang, layer) {
         (Lang::En, Layer::Abc) => {
             let hkl = platform::active_input_hkl();
-            if hkl != 0 && (hkl & 0x03FF) != 0x01 {
+            if hkl != 0 && !layout_is_arabic(hkl) {
                 windows_abc(hkl)
             } else {
                 en_abc()
@@ -689,5 +701,106 @@ pub fn char_to_nav_key(c: char) -> Option<NavKey> {
         '-' | '_' => Some(NavKey::OemMinus),
         '=' | '+' => Some(NavKey::OemPlus),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The primary layout of a locale has the locale id in both halves of
+    /// the handle.
+    const ARABIC_SAUDI: usize = 0x0401_0401;
+    const ENGLISH_US: usize = 0x0409_0409;
+    const HEBREW: usize = 0x040D_040D;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn LoadKeyboardLayoutW(id: *const u16, flags: u32) -> usize;
+        fn UnloadKeyboardLayout(hkl: usize) -> i32;
+        fn GetKeyboardLayoutList(count: i32, list: *mut usize) -> i32;
+    }
+
+    /// Takes a layout this test loaded back out when it is dropped, even if
+    /// the check fails.
+    struct AddedLayout(usize);
+
+    impl Drop for AddedLayout {
+        fn drop(&mut self) {
+            unsafe {
+                UnloadKeyboardLayout(self.0);
+            }
+        }
+    }
+
+    /// Run `check` with the Arabic (Saudi Arabia) layout loaded.
+    ///
+    /// Windows only answers for a layout that is loaded. A developer's
+    /// machine usually has Arabic ready, but a build machine may not, so
+    /// the layout is asked for by name. If it was already there it is used
+    /// as it is; if this test loaded it, it is taken away again, so running
+    /// the tests does not change the computer's list of input languages.
+    fn with_arabic_layout(check: impl FnOnce(usize)) {
+        let count = unsafe { GetKeyboardLayoutList(0, std::ptr::null_mut()) };
+        if count > 0 {
+            let mut loaded = vec![0usize; count as usize];
+            let filled = unsafe { GetKeyboardLayoutList(count, loaded.as_mut_ptr()) };
+            if filled > 0 && loaded[..filled as usize].contains(&ARABIC_SAUDI) {
+                check(ARABIC_SAUDI);
+                return;
+            }
+        }
+
+        let mut id: Vec<u16> = "00000401".encode_utf16().collect();
+        id.push(0);
+        let hkl = unsafe { LoadKeyboardLayoutW(id.as_ptr(), 0) };
+        if hkl == 0 {
+            eprintln!("the Arabic (Saudi Arabia) layout is not available here");
+            return;
+        }
+        let _added = AddedLayout(hkl);
+        check(hkl);
+    }
+
+    #[test]
+    fn arabic_letters_are_told_apart_from_latin_ones() {
+        assert!(is_arabic_letter('\u{0636}'), "ض is an Arabic letter");
+        assert!(is_arabic_letter('\u{0623}'), "أ is an Arabic letter");
+        assert!(!is_arabic_letter('q'));
+        assert!(!is_arabic_letter('Q'));
+        assert!(!is_arabic_letter('7'));
+    }
+
+    #[test]
+    fn a_hebrew_letter_is_not_an_arabic_one() {
+        // The Hebrew layout is right-to-left too, but it is not Arabic.
+        assert!(!is_arabic_letter('\u{05E7}'), "ק is a Hebrew letter");
+        assert!(!is_arabic_letter('\u{05D0}'), "א is a Hebrew letter");
+        assert!(!is_arabic_letter('\u{05B0}'), "ְ is a Hebrew point");
+    }
+
+    #[test]
+    fn an_arabic_layout_is_recognised_as_arabic() {
+        // The old check read the low bits of the layout id, which are the
+        // sublanguage: only Saudi Arabia has 1 there, so every other Arabic
+        // variant was mistaken for a Latin one. The detection asks the
+        // layout what it produces instead.
+        with_arabic_layout(|hkl| {
+            assert!(
+                layout_is_arabic(hkl),
+                "the Arabic (Saudi Arabia) layout must be recognised as Arabic"
+            );
+        });
+        assert!(
+            !layout_is_arabic(ENGLISH_US),
+            "the English (United States) layout must not be taken for Arabic"
+        );
+        // Hebrew is right-to-left too, but it is not Arabic.
+        assert!(
+            !layout_is_arabic(HEBREW),
+            "a right-to-left layout is not necessarily an Arabic one"
+        );
+        // A layout that is not there at all is not Arabic either.
+        assert!(!layout_is_arabic(0));
     }
 }

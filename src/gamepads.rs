@@ -577,9 +577,14 @@ pub struct MapWizard {
     rt_axis: Option<Axis>,
 }
 
+/// The axes that carry the sticks.
 const STICK_AXES: [Axis; 4] = [Axis::Z, Axis::R, Axis::U, Axis::V];
-const TRIGGER_AXES: [Axis; 4] = [Axis::Z, Axis::R, Axis::U, Axis::V];
-
+/// The axes that carry the triggers.
+///
+/// They are the same set as the sticks on every controller supported so
+/// far: the DirectInput joy API reports the triggers on the same four
+/// axes, so there is nothing to tell apart yet.
+const TRIGGER_AXES: [Axis; 4] = STICK_AXES;
 #[cfg_attr(not(feature = "gui"), allow(dead_code))] // the wizard UI lives in the settings window
 impl MapWizard {
     pub fn new(dev: &Device) -> MapWizard {

@@ -165,6 +165,7 @@ extern "system" {
 #[link(name = "ole32")]
 extern "system" {
     fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> HRESULT;
+    fn CoUninitialize();
     fn CoCreateInstance(
         rclsid: *const GUID,
         pUnkOuter: *mut c_void,
@@ -196,12 +197,45 @@ struct OsdState {
     phase: OsdPhase,
     alpha: u8,
     sustain_until: Instant,
+    /// Scale factor for the display the HUD is shown on.
+    ///
+    /// The process is per-monitor DPI aware, so the layout below — designed
+    /// for a 96 DPI screen — has to be scaled by hand or the HUD comes out
+    /// at the wrong size on a denser display.
+    scale: f32,
 }
 
 static OSD_HWND: AtomicUsize = AtomicUsize::new(0);
 static PENDING_PAYLOAD: Mutex<Option<OsdPayload>> = Mutex::new(None);
 static LIVE_STATE: Mutex<Option<OsdState>> = Mutex::new(None);
 static OSD_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static OSD_ARABIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keep the on-screen messages in the language chosen in the settings window.
+///
+/// The engine calls this whenever it takes a new configuration, so a headless
+/// run follows the saved setting without the settings window ever opening.
+pub fn set_language(setting: &str) {
+    OSD_ARABIC.store(
+        crate::config::gui_language_is_arabic(setting),
+        Ordering::Relaxed,
+    );
+}
+
+/// Whether on-screen text is currently written in Arabic.
+pub fn is_arabic() -> bool {
+    OSD_ARABIC.load(Ordering::Relaxed)
+}
+
+/// Pick the text for the active language (the HUD shapes Arabic itself, so no
+/// extra text shaping is needed here).
+pub fn tr(english: &str, arabic: &str) -> String {
+    if is_arabic() {
+        arabic.to_string()
+    } else {
+        english.to_string()
+    }
+}
 
 /// Enable or disable minimalist floating OSD / HUD notifications.
 pub fn set_osd_enabled(enabled: bool) {
@@ -215,6 +249,15 @@ pub fn is_osd_enabled() -> bool {
 
 const OSD_WIDTH: i32 = 320;
 const OSD_HEIGHT: i32 = 64;
+
+/// The factor the HUD layout has to be scaled by on a given display.
+///
+/// The process is per-monitor DPI aware, so the fixed pixel sizes below are
+/// physical pixels: on a 150% display they would come out two thirds of the
+/// size they were designed for. 96 DPI is 1.0.
+fn osd_scale(dpi: u32) -> f32 {
+    (dpi as f32 / 96.0).clamp(0.5, 5.0)
+}
 const TIMER_ID: usize = 1001;
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -286,7 +329,24 @@ pub fn query_master_volume() -> Option<(u32, bool)> {
             data4: [0x97, 0x22, 0x0C, 0xF7, 0x40, 0x78, 0x22, 0x9A],
         };
 
-        let _ = CoInitializeEx(std::ptr::null_mut(), 0);
+        // A COM apartment has to be opened on this thread before the audio
+        // objects are created, and closed again when it is done with.
+        // COINIT_MULTITHREADED
+        const COINIT_MULTITHREADED: u32 = 0;
+        // S_OK means the apartment was opened, S_FALSE that it was already
+        // open; both have to be closed again.
+        let com = CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED);
+        let opened = com >= 0;
+        // The apartment is closed on the way out, whichever way this goes.
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+        let _com = ComGuard(opened);
 
         let mut enumerator: *mut c_void = std::ptr::null_mut();
         let hr = CoCreateInstance(
@@ -358,12 +418,17 @@ pub fn query_master_volume() -> Option<(u32, bool)> {
 
         let mut vol: f32 = 0.0;
         let mut mute: i32 = 0;
-        let _ = get_scalar(endpoint, &mut vol);
+        let volume_ok = get_scalar(endpoint, &mut vol) == 0;
         let _ = get_mute(endpoint, &mut mute);
 
         let release_ep: FnRelease = std::mem::transmute(*vtable_ep.add(2));
         release_ep(endpoint);
 
+        // Without the level there is nothing to show: reporting "0%" would be
+        // a lie the user acts on.
+        if !volume_ok {
+            return None;
+        }
         Some(((vol * 100.0).round() as u32, mute != 0))
     }
 }
@@ -380,7 +445,11 @@ pub fn trigger_volume_feedback() {
         if let Some((vol, mute)) = query_master_volume() {
             show_volume(vol, mute);
         } else {
-            show_info("🔊", "Volume Changed", "Master Audio");
+            show_info(
+                "🔊",
+                &tr("Volume Changed", "تم تغيير مستوى الصوت"),
+                &tr("Master Audio", "الصوت الرئيسي"),
+            );
         }
     });
 }
@@ -388,20 +457,50 @@ pub fn trigger_volume_feedback() {
 /// Display controller battery status.
 pub fn show_battery(level_desc: &str, is_wired: bool) {
     let (icon, title, progress, color) = if is_wired {
-        ("🔌", "Controller Connected", Some(1.0), rgb(46, 204, 113))
+        (
+            "🔌",
+            tr("Controller Connected", "تم توصيل يد التحكم"),
+            Some(1.0),
+            rgb(46, 204, 113),
+        )
     } else {
         match level_desc {
-            "Full" => ("🔋", "Battery Full (~100%)", Some(1.0), rgb(46, 204, 113)),
-            "Medium" => ("🔋", "Battery Medium (~60%)", Some(0.60), rgb(52, 152, 219)),
-            "Low" => ("🪫", "Battery Low (~20%)", Some(0.20), rgb(243, 156, 18)),
-            _ => ("🪫", "Battery Empty (<10%)", Some(0.05), rgb(231, 76, 60)),
+            "Full" => (
+                "🔋",
+                tr("Battery Full (~100%)", "البطارية ممتلئة (~100%)"),
+                Some(1.0),
+                rgb(46, 204, 113),
+            ),
+            "Medium" => (
+                "🔋",
+                tr("Battery Medium (~60%)", "البطارية متوسطة (~60%)"),
+                Some(0.60),
+                rgb(52, 152, 219),
+            ),
+            "Low" => (
+                "🪫",
+                tr("Battery Low (~20%)", "البطارية منخفضة (~20%)"),
+                Some(0.20),
+                rgb(243, 156, 18),
+            ),
+            _ => (
+                "🪫",
+                tr("Battery Empty (<10%)", "البطارية فارغة (<10%)"),
+                Some(0.05),
+                rgb(231, 76, 60),
+            ),
         }
+    };
+    let subtitle = if is_wired {
+        tr("USB Cable Active", "كابل USB موصول")
+    } else {
+        tr("Wireless Gamepad", "يد تحكم لاسلكية")
     };
 
     show_osd(OsdPayload {
         icon: icon.to_string(),
-        title: title.to_string(),
-        subtitle: if is_wired { "USB Cable Active".into() } else { "Wireless Gamepad".into() },
+        title,
+        subtitle,
         progress,
         progress_color: color,
     });
@@ -409,10 +508,15 @@ pub fn show_battery(level_desc: &str, is_wired: bool) {
 
 /// Display active profile activation.
 pub fn show_profile(profile_name: &str) {
+    let title = if is_arabic() {
+        format!("الملف: {profile_name}")
+    } else {
+        format!("Profile: {profile_name}")
+    };
     show_osd(OsdPayload {
         icon: "🎮".to_string(),
-        title: format!("Profile: {profile_name}"),
-        subtitle: "Active Gamepad Profile Loaded".to_string(),
+        title,
+        subtitle: tr("Active Gamepad Profile Loaded", "تم تحميل ملف يد التحكم"),
         progress: None,
         progress_color: rgb(0, 180, 240),
     });
@@ -420,10 +524,25 @@ pub fn show_profile(profile_name: &str) {
 
 /// Display window snap assist feedback.
 pub fn show_snap(direction: &str) {
+    let (title, subtitle) = if is_arabic() {
+        let direction = match direction {
+            "Left Half" => "نصف يسار الشاشة",
+            "Right Half" => "نصف يمين الشاشة",
+            "Maximized" => "مكبّرة",
+            "Minimized" => "مصغّرة",
+            other => other,
+        };
+        (format!("النافذة: {direction}"), "محاذاة تلقائية".to_string())
+    } else {
+        (
+            format!("Window Snapped {direction}"),
+            "Grid Layout Assist".to_string(),
+        )
+    };
     show_osd(OsdPayload {
         icon: "🪟".to_string(),
-        title: format!("Window Snapped {direction}"),
-        subtitle: "Grid Layout Assist".to_string(),
+        title,
+        subtitle,
         progress: None,
         progress_color: rgb(155, 89, 182),
     });
@@ -432,14 +551,24 @@ pub fn show_snap(direction: &str) {
 /// Display drag-lock toggle feedback.
 pub fn show_drag_lock(enabled: bool) {
     let (icon, title, subtitle, color) = if enabled {
-        ("🔒", "Drag-Lock ON", "Left Click Held Down", rgb(241, 196, 15))
+        (
+            "🔒",
+            tr("Drag-Lock ON", "قفل السحب: مفعّل"),
+            tr("Left Click Held Down", "زر الفأرة الأيسر مضغوط"),
+            rgb(241, 196, 15),
+        )
     } else {
-        ("🔓", "Drag-Lock OFF", "Normal Mouse Release", rgb(189, 195, 199))
+        (
+            "🔓",
+            tr("Drag-Lock OFF", "قفل السحب: متوقف"),
+            tr("Normal Mouse Release", "يعود زر الفأرة للوضع الطبيعي"),
+            rgb(189, 195, 199),
+        )
     };
     show_osd(OsdPayload {
         icon: icon.to_string(),
-        title: title.to_string(),
-        subtitle: subtitle.to_string(),
+        title,
+        subtitle,
         progress: None,
         progress_color: color,
     });
@@ -448,14 +577,30 @@ pub fn show_drag_lock(enabled: bool) {
 /// Display engine enable/disable state.
 pub fn show_engine_status(enabled: bool) {
     let (icon, title, subtitle, color) = if enabled {
-        ("⚡", "Controller Companion: ON", "Input Mapping Enabled", rgb(46, 204, 113))
+        (
+            "⚡",
+            tr("Desktop control: ON", "التحكم المكتبي: مفعّل"),
+            tr(
+                "Pointer, scrolling and shortcuts enabled",
+                "المؤشر والتمرير والاختصارات مفعّلة",
+            ),
+            rgb(46, 204, 113),
+        )
     } else {
-        ("⏸", "Controller Companion: OFF", "Input Mapping Paused", rgb(231, 76, 60))
+        (
+            "⏸",
+            tr("Desktop control: OFF", "التحكم المكتبي: متوقف"),
+            tr(
+                "Pointer, scrolling and shortcuts paused",
+                "المؤشر والتمرير والاختصارات متوقفة",
+            ),
+            rgb(231, 76, 60),
+        )
     };
     show_osd(OsdPayload {
         icon: icon.to_string(),
-        title: title.to_string(),
-        subtitle: subtitle.to_string(),
+        title,
+        subtitle,
         progress: None,
         progress_color: color,
     });
@@ -497,31 +642,43 @@ unsafe extern "system" fn osd_wnd_proc(
         WM_OSD_UPDATE => {
             if let Ok(mut pending) = PENDING_PAYLOAD.lock() {
                 if let Some(p) = pending.take() {
+                    // Scale the HUD to the display it is about to appear on.
+                    let scale = osd_scale(crate::platform::active_monitor_dpi());
+                    let width = (OSD_WIDTH as f32 * scale).round() as i32;
+                    let height = (OSD_HEIGHT as f32 * scale).round() as i32;
+
                     let mut lock = LIVE_STATE.lock().unwrap_or_else(|e| e.into_inner());
                     let state = lock.get_or_insert_with(|| OsdState {
                         payload: p.clone(),
                         phase: OsdPhase::Hidden,
                         alpha: 0,
                         sustain_until: Instant::now(),
+                        scale,
                     });
                     state.payload = p;
                     state.phase = OsdPhase::FadeIn;
                     state.sustain_until = Instant::now() + Duration::from_millis(1800);
+                    state.scale = scale;
 
                     // Position at top-center of work area
                     let (wx, wy, ww, _wh) = crate::platform::work_area_active();
-                    let x = wx + (ww - OSD_WIDTH) / 2;
-                    let y = wy + 38;
+                    let x = wx + (ww - width) / 2;
+                    let y = wy + (38.0 * scale).round() as i32;
 
                     SetWindowPos(
                         hwnd,
                         HWND_TOPMOST,
                         x,
                         y,
-                        OSD_WIDTH,
-                        OSD_HEIGHT,
+                        width,
+                        height,
                         SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
+                    // The rounded corners follow the window size, so the mask
+                    // has to be rebuilt whenever that changes.
+                    let radius = (20.0 * scale).round() as i32;
+                    let rgn = CreateRoundRectRgn(0, 0, width, height, radius, radius);
+                    SetWindowRgn(hwnd, rgn, 1);
                     SetTimer(hwnd, TIMER_ID, 16, std::ptr::null_mut());
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
@@ -602,11 +759,79 @@ unsafe extern "system" fn osd_wnd_proc(
     }
 }
 
+/// A GDI object handle.
+///
+/// GDI objects belong to the process, not to a thread, and the HUD is
+/// drawn on its own thread, so the handle can be shared.
+#[derive(Clone, Copy)]
+struct GdiHandle(*mut c_void);
+unsafe impl Send for GdiHandle {}
+unsafe impl Sync for GdiHandle {}
+
+/// The GDI objects one size of the HUD is drawn with.
+#[derive(Clone, Copy)]
+struct HudResources {
+    icon: GdiHandle,
+    title: GdiHandle,
+    subtitle: GdiHandle,
+    background: GdiHandle,
+    border: GdiHandle,
+}
+
+/// The GDI objects the HUD draws with, one set per display scale.
+///
+/// The HUD repaints every 16 ms for as long as it is showing. Creating
+/// three fonts, a brush and a pen on each of those frames is a lot of
+/// churn for objects that only depend on the size of the display, so they
+/// are kept and reused. There is one set per scale in use, so the number of
+/// them is bounded by the number of different displays.
+unsafe fn hud_resources(scale: f32) -> HudResources {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static RESOURCES: OnceLock<Mutex<HashMap<i32, HudResources>>> = OnceLock::new();
+    let key = (scale * 100.0).round() as i32;
+    let cache = RESOURCES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(resources) = cache.get(&key) {
+        return *resources;
+    }
+    let px = |value: f32| -> i32 { (value * scale).round() as i32 };
+    let resources = HudResources {
+        icon: GdiHandle(CreateFontW(
+            px(28.0), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
+            to_wide("Segoe UI Emoji").as_ptr(),
+        )),
+        title: GdiHandle(CreateFontW(
+            px(17.0), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0,
+            to_wide("Segoe UI").as_ptr(),
+        )),
+        subtitle: GdiHandle(CreateFontW(
+            px(13.0), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
+            to_wide("Segoe UI").as_ptr(),
+        )),
+        background: GdiHandle(CreateSolidBrush(rgb(20, 20, 26))),
+        border: GdiHandle(CreatePen(0, px(1.0).max(1), rgb(65, 65, 80))),
+    };
+    cache.insert(key, resources);
+    resources
+}
+
 unsafe fn paint_osd(hwnd: HWND, hdc: HDC) {
     let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut rect);
     let w = rect.right;
     let h = rect.bottom;
+
+    // The layout below is designed for a 96 DPI screen; scale it to the
+    // display the HUD is on.
+    let scale = LIVE_STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|state| state.scale)
+        .unwrap_or(1.0);
+    let px = |value: f32| -> i32 { (value * scale).round() as i32 };
+    let resources = hud_resources(scale);
 
     // Double buffer setup
     let mem_dc = CreateCompatibleDC(hdc);
@@ -614,59 +839,43 @@ unsafe fn paint_osd(hwnd: HWND, hdc: HDC) {
     let old_bmp = SelectObject(mem_dc, mem_bmp);
 
     // Deep sleek acrylic-dark background
-    let bg_color = rgb(20, 20, 26);
-    let bg_brush = CreateSolidBrush(bg_color);
-    let border_color = rgb(65, 65, 80);
-    let border_pen = CreatePen(0, 1, border_color);
-
-    let old_brush = SelectObject(mem_dc, bg_brush);
-    let old_pen = SelectObject(mem_dc, border_pen);
+    let old_brush = SelectObject(mem_dc, resources.background.0);
+    let old_pen = SelectObject(mem_dc, resources.border.0);
 
     // Rounded rectangle border
-    RoundRect(mem_dc, 0, 0, w, h, 20, 20);
+    RoundRect(mem_dc, 0, 0, w, h, px(20.0), px(20.0));
 
     SelectObject(mem_dc, old_brush);
     SelectObject(mem_dc, old_pen);
-    DeleteObject(bg_brush);
-    DeleteObject(border_pen);
 
     SetBkMode(mem_dc, TRANSPARENT_BK);
 
     let lock = LIVE_STATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(state) = lock.as_ref() {
-        let font_icon = CreateFontW(
-            28, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
-            to_wide("Segoe UI Emoji").as_ptr(),
-        );
-        let font_title = CreateFontW(
-            17, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0,
-            to_wide("Segoe UI").as_ptr(),
-        );
-        let font_sub = CreateFontW(
-            13, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
-            to_wide("Segoe UI").as_ptr(),
-        );
+        let font_icon = resources.icon.0;
+        let font_title = resources.title.0;
+        let font_sub = resources.subtitle.0;
 
         // Draw Icon
         let old_f = SelectObject(mem_dc, font_icon);
         SetTextColor(mem_dc, rgb(255, 255, 255));
-        let mut icon_rc = RECT { left: 14, top: 10, right: 52, bottom: h - 10 };
+        let mut icon_rc = RECT { left: px(14.0), top: px(10.0), right: px(52.0), bottom: h - px(10.0) };
         let icon_wide = to_wide(&state.payload.icon);
         DrawTextW(mem_dc, icon_wide.as_ptr(), -1, &mut icon_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
         // Draw Title
         SelectObject(mem_dc, font_title);
         SetTextColor(mem_dc, rgb(245, 245, 250));
-        let mut title_rc = RECT { left: 58, top: 10, right: w - 16, bottom: 32 };
+        let mut title_rc = RECT { left: px(58.0), top: px(10.0), right: w - px(16.0), bottom: px(32.0) };
         let title_wide = to_wide(&state.payload.title);
         DrawTextW(mem_dc, title_wide.as_ptr(), -1, &mut title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
         // Progress Bar or Subtitle
         if let Some(prog) = state.payload.progress {
-            let bar_left = 58;
-            let bar_top = 37;
-            let bar_w = w - bar_left - 18;
-            let bar_h = 9;
+            let bar_left = px(58.0);
+            let bar_top = px(37.0);
+            let bar_w = w - bar_left - px(18.0);
+            let bar_h = px(9.0);
 
             // Track background
             let track_brush = CreateSolidBrush(rgb(42, 42, 54));
@@ -695,15 +904,14 @@ unsafe fn paint_osd(hwnd: HWND, hdc: HDC) {
         } else {
             SelectObject(mem_dc, font_sub);
             SetTextColor(mem_dc, rgb(165, 165, 185));
-            let mut sub_rc = RECT { left: 58, top: 32, right: w - 16, bottom: 52 };
+            let mut sub_rc = RECT { left: px(58.0), top: px(32.0), right: w - px(16.0), bottom: px(52.0) };
             let sub_wide = to_wide(&state.payload.subtitle);
             DrawTextW(mem_dc, sub_wide.as_ptr(), -1, &mut sub_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         }
 
+        // The fonts are shared with every other frame, so they are put back
+        // rather than deleted.
         SelectObject(mem_dc, old_f);
-        DeleteObject(font_icon);
-        DeleteObject(font_title);
-        DeleteObject(font_sub);
     }
 
     // Blit from double buffer
@@ -734,6 +942,13 @@ fn run_osd_thread() {
 
         RegisterClassExW(&wnd_class);
 
+        // Created at the size of the display it starts on; the HUD is
+        // re-sized whenever it is shown, in case the user moves windows to
+        // another monitor in the meantime.
+        let scale = osd_scale(crate::platform::active_monitor_dpi());
+        let width = (OSD_WIDTH as f32 * scale).round() as i32;
+        let height = (OSD_HEIGHT as f32 * scale).round() as i32;
+
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
             class_name.as_ptr(),
@@ -741,8 +956,8 @@ fn run_osd_thread() {
             WS_POPUP,
             -4000,
             -4000,
-            OSD_WIDTH,
-            OSD_HEIGHT,
+            width,
+            height,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -755,7 +970,8 @@ fn run_osd_thread() {
         }
 
         // Apply rounded region mask
-        let rgn = CreateRoundRectRgn(0, 0, OSD_WIDTH, OSD_HEIGHT, 20, 20);
+        let radius = (20.0 * scale).round() as i32;
+        let rgn = CreateRoundRectRgn(0, 0, width, height, radius, radius);
         SetWindowRgn(hwnd, rgn, 1);
 
         // Start hidden with 0 alpha
@@ -800,5 +1016,17 @@ mod tests {
         };
         assert_eq!(p.icon, "🔊");
         assert_eq!(p.progress, Some(0.5));
+    }
+
+    #[test]
+    fn the_hud_scales_with_the_display() {
+        // 96 DPI is 100%: the layout is used as designed.
+        assert_eq!(osd_scale(96), 1.0);
+        // 150% and 200% displays scale the fixed pixel sizes with them.
+        assert!((osd_scale(144) - 1.5).abs() < 0.001);
+        assert!((osd_scale(192) - 2.0).abs() < 0.001);
+        // Absurd values are clamped rather than producing a broken window.
+        assert_eq!(osd_scale(0), 0.5);
+        assert_eq!(osd_scale(100_000), 5.0);
     }
 }

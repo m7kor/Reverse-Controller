@@ -1,5 +1,10 @@
 # Reverse Controller — masterpiece plan (v1.3)
 
+> **This is the work plan for the v1.3.0 pass, kept as a record of it.**
+> The tables below list the defects that pass found and the features it
+> added. They are not a to-do list: everything in them was implemented.
+> The status at the end says where things stand now.
+
 ## Product goal
 
 Replace the physical mouse and keyboard for everyday Windows desktop use.
@@ -89,3 +94,36 @@ except where a fix can only be judged on hardware. The settings window was
 additionally redesigned (sidebar, cards, bilingual English/Arabic with RTL
 layout) and the shortcut library grew to 86 actions so a controller can stand
 in for the mouse and keyboard in everyday use.
+
+## Status now
+
+The v1.3.0 pass is done and the work has moved on. What changed since:
+
+- **Window management is native.** The pad moves, resizes, snaps, pins,
+  rolls up, restyles and closes the window under the pointer without any
+  mouse involvement. The old low-level mouse hook is now only a
+  compatibility layer for people who want a *physical* mouse to do the
+  same, it is off by default, and it is only installed while it is on.
+- **The shortcut library has grown to 100 actions**, including a binding
+  for the system tray's hidden-icons flyout — the one place in Windows
+  that the app's own pointer control could not reach.
+- **The on-screen keyboard** was corrected against the Windows Arabic (101)
+  layout (the letter ذ was on the wrong row and could not be typed at
+  all), the layout is now recognised as Arabic on every Arabic variant
+  rather than only Saudi Arabia, and the overlay places itself in one
+  unit so it is centred and correctly sized on a scaled display.
+- **The install is per machine** under `%ProgramFiles%`, with an elevated
+  Scheduled Task for "Start with Windows" and a real uninstall that
+  removes the folder. The app no longer leaves the built-in gamepad
+  navigation switched off for good.
+
+### Known and still open
+
+- The window-management resize logic is implemented twice — once for the
+  controller and once for the physical-mouse compatibility hook — and the
+  two copies have drifted. It wants one implementation.
+- The settings window still reads every profile file from disk on every
+  frame of the Profiles page.
+- Hardware acceptance is still outstanding for: the feel of the split
+  keyboard, haptic strength, trigger hysteresis, the keyboard's placement
+  on a scaled or multi-monitor setup, and fullscreen detection per game.

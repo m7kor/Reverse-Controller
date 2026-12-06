@@ -5,6 +5,152 @@ All notable changes to the **Reverse Controller** (Controller Companion — Nati
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
+
+## [Unreleased]
+
+### A live Buttons page
+- **The Buttons page is now an exploded blueprint.** Every physical control sits in a callout around a drawn controller: leader lines tie each card to its button, a press glows on the pad, and both sticks show their live position. The three layers have their own tabs and a badge that names the layer the pad is physically in right now.
+- **Click any control to open Action Studio.** Buttons and triggers get a press-to-bind keyboard recorder that accepts single keys and chords, a **Repeat while held** switch, and a searchable two-column shortcut library with category filters. Sticks get role cards with invert and flip toggles. The studio stays open while the role is adjusted, and every change lands in the page immediately.
+- **The second layer is edited in place.** Existing shortcuts carry their modifier prefix and a remove button, missing ones are offered as a dashed **Add shortcut** row, and the reserved `Back + Start` chord is called out. Swap sticks and restore defaults sit next to the view switch; a conflict card names any button that is bound twice.
+- **The page is live.** Home, Buttons and Pointer now refresh while a controller is connected, not only the Controller and Getting started pages, so presses, stick positions and the response curve move as you play.
+- **The Pointer page draws the response curve.** A 260×130 graph shades the dead zone, cruise, fine-movement and saturation ranges and puts a live dot on the curve for the left stick.
+- **Blueprint or list.** The view switch keeps the spatial blueprint for wide windows and a compact list for narrow ones; below 620 px the list takes over on its own, with the header renamed to match.
+- **Arabic mirrors all of it.** The blueprint columns, callout text and remove buttons, the Action Studio header, stick cards, recorder, search, filter pills, catalog columns and checkboxes all follow the right-to-left reading order.
+- The sidebar now scrolls at the minimum window height, so the language switcher at the bottom of the rail stays reachable instead of being clipped.
+
+### Controller-first window control
+- **New window mode: hold `LB + RB`.** The pad becomes a window layer with no mouse involved: right stick moves, left stick resizes, `A` pins, `B` closes, `X` rolls up, `Y` cycles transparency, `Start` maximizes/restores, and the D-pad snaps or maximizes/minimizes. Entering and leaving the layer releases everything the normal bindings held, so no key or click can stick. Both sticks must return to centre once after entering, so a stick already pushed cannot grab a window by accident.
+- **Window mode shows what it is about to do.** A resize outlines the window and picks out the edges that are moving, and a short toast names the side that was grabbed and how to grow or shrink it. `Back` cancels an in-progress move or resize and puts the window back where it was picked up (a maximized window goes back to being maximized).
+- Window management runs entirely from the controller: `Back + right stick` moves the window under the cursor, `Back + left stick` resizes it, `Back + D-pad` snaps, and pin, roll up, transparency, send-to-back, close, minimize and quadrant snap are bindable actions. No physical mouse or keyboard modifier is required.
+- The low-level mouse hook is now a **physical-only compatibility layer, off by default**, so an installed AltSnap or PowerToys keeps working. Opt in under *Windows → Let a physical mouse & keyboard use window control too*.
+- The feature is presented as **Window Management**; the "AltSnap" name is no longer used in the UI.
+
+### Settings window
+- **The second layer is named after the button that actually opens it.** Its card, its rows, the shortcut dropdown and the conflict warnings used to say "Back + …" even after the modifier was moved to another button; they now follow the bindings, including the side of the conflict that belongs to the second layer. The reserved `Back + Start` chord, which the engine always reads literally, still says so.
+- **Numbers mean something now.** Dead zones, trigger travel, cruise, saturation and fine-movement zones read as a percentage of the stick or trigger; pointer, axis, sniper and scroll speeds carry `px/s` or `ticks/s`; fine-movement and sniper speeds read as a percentage of the pointer speed. Controls that had no explanation got one.
+- **The pointer presets only change speed and acceleration.** They used to clear the per-axis speeds, the fine-movement toggle and the 8-way gate as a side effect, which silently threw away settings the user had made.
+- **Windows page corrected:** the window mode text said "Back + …" for the `LB + RB` layer, and *Maximize on Top Drag* looked like a controller feature although only a physical mouse can trigger it.
+- The sidebar language switch gained **Auto** to match the General page.
+- **The Arabic sidebar keeps the same padding on both sides.** The pane's width is applied to what it contains, so the frame's margin pushed the mirrored (right-hand) sidebar outward instead of inward: the selected item sat against the window edge and the long language choices widened the pane, squeezing the page beside it. The padding now lives inside the pane, and the language choices are compact and ordered right-to-left so they fit it.
+- **The language names read correctly while the window is in English.** The Arabic entry on the General page was drawn backwards and unjoined, because it was the one label that went out without being reshaped for the text renderer. Each language is now named in its own script in both modes.
+- The AlSnap page's *Magnetic Edge Snapping* and *Transparency* cards are greyed out while **Window control** is off, instead of accepting settings that nothing reads.
+- The tray menu is no longer written in two languages at once: it follows the chosen language, calls the toggle *Desktop control* and shows its state as a check mark; the status line says desktop control instead of repeating old branding. The tooltip follows the same language, including the profile and battery words.
+- On-screen messages follow the settings language too: the enable/disable banner, the snap result, the drag-lock toggle, the window-mode, resize and cancel toasts, the window-action toasts (pin, roll up, send to back, transparency), the battery and profile messages, the volume fallback and the damaged-settings notice no longer come out in English while the rest of the program is in Arabic. The engine sets the language from the saved configuration, so a run without the settings window (logon task, portable copy) is covered as well.
+
+### Install & startup
+- The app now installs per machine into `%ProgramFiles%\Reverse Controller` behind a single administrator prompt. Previous `%LOCALAPPDATA%` installs migrate on the next run; the old folder, Start-menu shortcut and Installed-apps entry are removed.
+- **Start with Windows** registers one elevated Scheduled Task and no per-user Run entry. The task only ever points at the protected install folder, so a standard user cannot swap the binary and inherit its rights. Sign-in no longer shows a consent prompt, and two copies no longer race for the single-instance lock.
+- A portable copy keeps working; its **Start with Windows** uses the ordinary per-user entry and never elevates.
+- The logon task is not disabled while on battery and has no three-day execution limit, so unplugging a laptop or leaving it running for a long time no longer stops it.
+- `--install` and `--uninstall` request elevation themselves; `--autostart` never raises a prompt.
+
+### Windows' own interfaces, used directly
+- The **logon task** is made through the Task Scheduler's own interface instead of the `schtasks` command line program. The path of the program and its argument are handed over as they are, so no command line is built at all. Registering a task still needs administrator rights, exactly as before.
+- The **display layout** (PC screen only, external only, extend, duplicate) is changed through the display configuration interface Windows documents, instead of `displayswitch.exe`. Windows is asked whether the layout is possible before it is asked to do it, so a layout the computer cannot do is refused with a message rather than attempted, and the screens are read back afterwards to confirm the change happened. The computer's own screen is recognised by what Windows reports about it, not by its name.
+- The **Start-menu shortcut** is written through Microsoft's own bindings for the shell's interface, so the shapes of the calls come from the SDK rather than from this program.
+- No command line is built anywhere in the program now, so the code that quoted arguments for one has gone with it.
+
+### Security
+- `xinput*.dll` is loaded from `System32` only. With no external tool started by name, a same-named program or library planted next to a portable copy, or in the folder the program was launched from, no longer runs with the program's rights — which may be administrator rights.
+
+### Fixed
+- **The pointer stays on the window that is being moved.** It was parked 15 px below the window's top edge and only put back after the window had travelled 32 px, so dragging downwards (or quickly) left the pointer just above the window — over whatever was there instead. It is now parked on the window's centre, and the distance it may lag by shrinks with the window, so even a small window cannot slide out from under it. Holding the stick still leaves the pointer inside, and a window that is let go has the pointer put back on it if it had drifted off during a resize.
+- **Letting go and pushing the stick again no longer grabs a different window.** The engine now remembers the window it was just moving and picks that one up again while the pointer is still on it, instead of asking what is under the pointer: a window that happened to be over that spot, or the lagging pointer, was picked up instead, and the drag looked like it jumped to another window.
+- **A window no longer gets dropped when the stick sweeps through the middle.** Changing direction used to dip the stick inside the release threshold for a frame or two, which let the window go; the next frame then picked up whatever was under the pointer — sometimes a different window, since the window had moved out from under it. Letting go now requires the stick to stay inside the threshold for a moment. Nothing moves while it is in there, so the wait is not felt. Resizing had the same problem with both axes.
+- **Moving a window no longer needs both sticks centred at once.** Entering window mode while the mouse stick was still held — for example while aiming at the window you wanted to move — left the move stick dead until the other stick was centred. Each stick now arms on its own, so holding one does not block the other.
+- **A window that is being moved or resized no longer jumps.** The stick has to come back well inside the dead zone before the window is let go, instead of the window being put down and picked straight back up whenever the stick sat at the edge of the dead zone.
+- **A window is not resized larger than the screen it is on.** It could be made arbitrarily large before, which left a window that could not be reached and could not be put back.
+- **A window cannot be dragged out of reach.** A strip of it is kept on the screen, so that it can still be picked up with the controller.
+- **Moving and resizing a window no longer falls behind.** The window is only asked to move once it has got there, so the requests cannot pile up behind a program that is slow to move or redraw its window. Measured on a window in another program: 120 requests left 108 of them still waiting, and the window trailed further and further behind while it was being dragged.
+- **Moving and resizing no longer fight over the same window.** Only the stick that picked the window up drives it; before, the resize overwrote the move's position every frame, and a move parked the pointer on the title bar so the next resize always took the top edge.
+- **Resizing no longer yanks a window that is already larger than the screen, or smaller than the usable minimum, to the limit.** The limits only bound the change now, so the first twitch of the stick leaves the window alone.
+- **Window snapping lines the visible frame up with the screen.** Windows 10/11 windows have an invisible resize border, so halves, quarters and drag-to-edge used to leave a strip of desktop along the edge. The border is measured per side and compensated, for the stick, the mouse and interactive resizing alike.
+- **Centring a maximized window gives back the window's previous size** instead of centring it at the size of the screen.
+- **A window that is closed while it is being moved or resized is let go.** Its handle used to stay grabbed, and the pointer kept being warped to a window that no longer existed. The stick cannot immediately take hold of the window that is now underneath it either, so it has to be released before it grabs again.
+- **Resize snapping follows the window's own screen**, not the pointer's, and moving a window on a monitor above the primary one no longer parks the pointer on the top of the main screen. Monitors to the left or above the primary one, with their negative coordinates, were checked against the geometry tests too.
+- **Dragging between monitors with different scaling follows the window's new size.** Windows resizes a window when it moves to a screen with another scale factor; the drag kept using the size from before, so the drop zones and the keep-on-screen clamp were worked out for the wrong shape.
+- **Dragging a window into a top corner takes the quarter instead of maximising.** The corner zones were previously reachable only by stopping 1–40 px short of the top edge; a window wider or taller than the screen also read as being at an edge wherever it was, so it could be half-snapped by accident.
+- **Moving a window with the stick is free movement, with a light grip at the screen edges and corners.** The stick no longer picks a half or a quarter for you: there is no snap-zone preview and the window is not tiled when it is let go; snapping and maximizing are what the D-pad is for. A window that comes up to the edge of the screen is lined up with it and stays lined up while the stick is still; pushing the stick towards the edge still carries the window past it to the next monitor, but a window that is already lined up now has to be pulled a little way out before it comes off, so a nudge no longer undoes the line-up. The grip band grows with the distance travelled in a frame, so a window moving at full stick cannot jump over it, and once one axis is gripped the other is caught from a wider corner band, so a window aimed at a corner sticks in it instead of sliding past. The grip is only ever drawn, never written back as the window's position. The window still stays reachable on the screen and can be carried to another monitor, where it is kept on that screen.
+- **The stick move glides instead of stepping.** The window's free position was rounded back to whole pixels every frame, so a gentle push lost its fraction and the window crept in one-pixel steps, or not at all, until the stick was pushed harder. The fraction is now kept, so fine positioning is smooth.
+- **Moving and resizing start from a standstill.** The stick's travel used to be measured from the centre, so the window set off at a quarter of its top speed the moment the stick left the dead zone and the first part of the travel was unusable for fine positioning. It is now measured from the edge of the dead zone, with a slight curve, so a light push creeps and a full push reaches a higher top speed (1200 pixels per second for the move, against 900).
+- **The stick move no longer warps the pointer on every frame.** It is moved only when the window has travelled a few dozen pixels, which takes a constant stream of system-wide mouse moves out of the loop.
+- **Resizing grabs a side and keeps it.** Push the stick in the direction of the side or corner to grab it, then push away from the window to grow it and pull back toward the window to shrink it. The opposite motion used to grab the opposite side and grow the window the other way, so there was no way to make a window smaller. Releasing the stick and pushing again grabs a different side. A short toast names the side that was grabbed (`Top edge`, `Bottom-right corner`) and how to grow or shrink it, because the coloured outline alone did not say which way the window would move.
+- **Resizing is quicker and the outline follows the window, not the request.** The resize moved at 900 pixels per second, about a screen width every two seconds; it is now 1500. The outline was drawn from the requested rectangle at 30 Hz, so it ran ahead of the window by however far the window was behind and stuttered; it now follows the window's real rectangle at 60 Hz.
+- **A side stops dead at the edge of the screen.** Pushing up stops at the top of the screen and does not go past it, whatever the stick does; the same for the other three sides. A window that arrived larger than the screen can be pulled in, but not pushed further out. The window never shrinks below a usable 160×100.
+- **Resizing follows the side that was grabbed, not the pointer.** The pointer is a poor guide here because window mode parks it on the window it is working on, so every resize used to take the top edge.
+- **Window mode acts on the window it is handling.** The D-pad snaps the window that is being moved or resized, or the one under the pointer when none is, instead of sending `Win+Arrow` to whatever window happened to be focused. A face button or the D-pad pressed while a window is held ends the gesture first, so the stick cannot pull the window straight back from the snap. The pointer can drift off a window as a resize grows it; the actions still go to that window.
+- Window actions that move, roll up or close the window now always end the stick gesture, so the held rectangle cannot fight the action on the next frame.
+- The physical-mouse compatibility hook no longer swallows every mouse move while Escape is held with the modifier but no drag is in progress.
+- A second mouse button pressed while a physical-hook move or resize is in progress no longer replaces that gesture with a new one.
+- Releasing a mouse button that did not start the physical-hook drag no longer ends the gesture in progress, and Escape puts a window that was maximized before the drag back maximized instead of leaving it restored.
+- **A plugged-in screen that is off can be turned back on.** *External only*, *Extend* and *Duplicate* used to keep only the screens that were already on, so a projector that was connected but switched off stayed off; every connected screen the chosen layout asks for is now turned on.
+- **Uninstalling removes the program itself.** The running executable and its folder are now removed at the next restart; before, the protected copy in `Program Files` was left behind.
+- Two bindings holding the same key (for example `LT` and a `Ctrl+…` combo) no longer release it while the other is still held; key presses are reference-counted.
+- Auto-repeat resyncs after a stalled frame instead of firing a burst to catch up.
+- `Back + L3` drag lock and profile Next/Previous fire once per press edge instead of toggling twice.
+- Disabling, disconnecting, or pausing for a fullscreen app now releases any in-progress stick window move or resize.
+- `ActivateProfile` rejects names that could escape the profiles folder.
+- Loading a damaged config now restores the backup or resets to defaults and logs the outcome, instead of silently returning defaults.
+- The dynamically loaded XInput library clears its cached function pointers before unloading.
+- A crash, panic, stalled input loop, or forced exit now releases **every** injected key (not just modifiers) and stops rumble; entering window mode also releases a drag-locked click.
+- The on-screen keyboard no longer writes typed characters — including passwords — to `debug.log`.
+- Input blocked by an elevated foreground window (UIPI) no longer makes the loop retry for 5 ms per call, and the failure is logged at most once every five seconds.
+- Starting the app from a terminal no longer hides the terminal, and result-printing flags such as `--validate-config` and `--print-default` stay visible.
+- Reloading settings no longer reads and parses `config.json` while holding the engine lock.
+- The input loop requests a 1 ms timer while running, so its 8 ms frames reach ~125 Hz instead of rounding up to Windows' ~15.6 ms tick (~64 Hz); pointer motion and window dragging are smoother.
+
+### On-screen keyboard
+- **The Size setting now changes the keys, not just the window.** It used to multiply the window while the layout stayed put, so a smaller setting grew a bigger window around the same small keys; the overlay now zooms the whole keyboard (keys, glyphs, padding) and the window follows. The slider now offers the same 50%-300% range the settings file already accepted; it used to stop at 150%.
+- **Changing the size while the keyboard is open no longer resizes it around a stale layout.** The zoom is applied on the next frame, so the window and the keys change together instead of showing one frame of keys drawn for the old size.
+- **The keyboard keeps its place on a multi-monitor desktop.** Dragging it and remembering where it was used one scale factor for the whole desktop, so on displays with different scaling it drifted, and the saved position was read back in the wrong unit. Both the drag and the saved position are now in physical pixels, looked up per monitor.
+- **Moving it with the stick is time-based.** The speed depended on the frame rate, so a slow frame made the keyboard jump; the travel is now measured in seconds and a resting stick moves nothing.
+- **Dragging it no longer switches on "Remember where I move it".** A manual drag used to rewrite the setting, so the keyboard stayed wherever it was last nudged even if the user had asked it not to be remembered.
+- **The language key switches to the matching layout instead of tapping `Win+Space`.** `Win+Space` cycles blindly through every layout and could land on a third one; the overlay now asks Windows for the installed Arabic (or non-Arabic) layout directly.
+- **Close hides the keyboard at once**, instead of leaving the window on screen for up to a second and a half.
+- **`Clear` and accepting a prediction send one batch of backspaces** instead of a stream of separate key events with a click sound per character.
+- **The toolbar and the controller navigate the same list of buttons**, so the highlighted column and the button that gets pressed cannot drift apart.
+- **The cheat sheet keeps its margins at every size.** The hint badges were laid out against a natural-size panel while the window could be shrunk around them, so they overflowed; the panel now keeps its natural size and the whole overlay is zoomed, so the badges stay inside.
+- **Moving the keyboard with the stick now feels like moving a window.** Both use one shared stick-to-travel function, so the keyboard starts at the same push: it used to ignore the configured right-stick dead zone and start moving at about half of it. The curve, direction normalisation and frame-time cap are shared too.
+- **Reopening after a Windows scaling change uses the new scale.** The window was placed while it was still hidden, and Windows only re-evaluates a window's DPI when a visible window is moved, so the keys kept the old size until the keyboard was moved again. It is now shown before it is placed.
+- **It opens at its true size** instead of growing 20 px wider on the first frame. The size the placement code clamped against was the key layout without the 10 px padding that is drawn around it.
+- **A keyboard that is shown and hidden before the next frame is put away.** The off-screen parking latch was not cleared when another thread showed the window, so a keyboard that was switched off again in the same tick could stay on screen.
+- **A click on its title bar without moving it no longer counts as a drag.** It used to keep the keyboard where it was for the rest of the session even when the user had not asked for the position to be remembered.
+- **Quitting from anywhere but the tray menu closes the app at once.** The tray's message loop waited in `GetMessageW` for a message that never came, so a quit from the console, `--stdin-exit` or the controller could only end the process through the 3.5-second safety-net timeout.
+
+### Tooling
+- Added `rust-toolchain.toml` (pinned compiler) and a Windows CI workflow that runs `scripts/check.ps1`.
+- `scripts/check.ps1` no longer aborts on the first line of cargo's progress output: cargo writes to stderr, which PowerShell turns into a `NativeCommandError` when the error preference is `Stop`.
+
+### Controller-only gaps closed
+- **The system tray is reachable.** `Win+B` focuses the hidden-icons flyout — the only door to the notification area, and the one place the app's own pointer control could not reach, because the built-in gamepad navigation it relies on is turned off. It is in the shortcut library as *System Tray Icons (Win+B)*.
+- **The keyboard no longer stops appearing on its own.** A click made with the controller to point at something left the "a click is in progress" flag set, and while it was set every later click was ignored — so the keyboard appeared exactly once per session. The flag is now cleared when the button comes up, and a flag that is somehow left behind stops counting after two seconds.
+- **A quick double-tap of A types two characters.** The engine counts the presses, because it runs faster than the overlay does and two taps can land in one frame; the overlay was treating the count as a yes-or-no.
+- **L3 and R3 together switch the split keyboard mode.** The two are almost never pressed inside the same 8 ms frame, so the chord was unreachable: pressing L3 first closed the keyboard. L3 on its own now waits one frame to see whether R3 joins it.
+- **The on-screen keyboard now places itself in one unit**, so it is centred and the right size on a display that is not at 100% instead of landing off to one side.
+- The cheat sheet on the keyboard (`?`) opens again. The button reported a click on the press *and* on the release, so the toggle cancelled itself out.
+- A click on the empty ring around the radial menu dismisses it. It used to re-run the action that was selected a moment earlier, and a click anywhere else in the app did the same.
+- The Arabic layout is recognised on **every** Arabic variant. The check read the low bits of the keyboard layout id — which are the sublanguage, so only Saudi Arabia matched; Arabic (Egypt), (Iraq) and the rest were mistaken for a Latin layout and opened labelled "EN".
+- The letter **ذ** can be typed from the Arabic layout again. It was drawn at the head of the bottom letter row, where it pushed the ten letters below it one key to the left of their real positions.
+- Clicking into a text box with a **real mouse** now brings the keyboard up, the way clicking with the controller always did. The code claimed this worked but had nothing behind the claim.
+
+### Fixed
+- The app is explicit about being per-monitor DPI aware, so a window follows the cursor when it is dragged on a scaled display. The HUD is drawn at the display's own resolution instead of being stretched by Windows, so it stays the same apparent size and is no longer soft.
+- The system-wide mouse hook is only installed while the physical-mouse compatibility layer is switched on. It used to be installed always, so every mouse event on the machine was routed into the app for nothing.
+- Right-clicking in the middle of a window now resizes it from the nearest edge instead of always from the bottom-right corner.
+- Magnetic snapping to another window now picks the nearest neighbour, instead of whichever one Windows happened to enumerate last.
+- Uninstalling now removes the install folder. The removal command was quoted in a way `cmd.exe` could not read, so the folder survived every uninstall while the app reported that it was gone.
+- The gamepad-navigation override is written to the current user only, is remembered, and is put back when the app stops or is uninstalled. It used to be written machine-wide and never restored, so it stayed off for good.
+- A panic inside the mouse hook can no longer abort the app: the two maps it uses recover from a poisoned lock instead of unwrapping it.
+- The settings window no longer rebuilds the whole shortcut library, and no longer turns both configurations into JSON, on every frame.
+- The keyboard no longer opens on a click that landed on something that cannot take text. A click anywhere in a browser page, or on the menu bar of an app that had a text field open, counted as a click into a text field.
+- The keyboard and the mouse no longer fight: a click outside the keyboard used to put it away even when it had only just opened, and showing and hiding it in the same tick made it flicker.
+- A key the engine was still holding is let go of when the task switcher takes over, instead of staying down for as long as the switcher was open.
+
+### Toolchain and tests
+- The engine tests no longer depend on which window happens to be focused when they run: the engine pauses itself when the foreground window looks fullscreen, and a maximised window passes the same check. The suite used to go red at random.
+- The shortcut library and the configuration now have a `PartialEq`, so "has anything changed?" is answered without building any JSON.
+
+---
 ## [v1.3.3] — 2026-10-18
 
 ### 🚀 Highlights & Critical Bug Fixes

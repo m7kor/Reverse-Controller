@@ -2,7 +2,11 @@
 
 use super::layout::{key_px_w, KDef, GAP};
 
+/// Wrap an index into a range of `n` items.
 pub fn wrap(i: i32, n: i32) -> i32 {
+    if n <= 0 {
+        return 0;
+    }
     ((i % n) + n) % n
 }
 

@@ -258,21 +258,50 @@ pub fn send_inputs(inputs: &[INPUT]) -> u32 {
     }
     unsafe {
         let mut sent = SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
+        let mut err = if sent == 0 { GetLastError() } else { 0 };
         if sent == 0 {
-            // Mirror C# SendInput retry: briefly wait and retry in case of transient queue contention
-            for _ in 0..5 {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-                sent = SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
-                if sent != 0 {
-                    break;
+            // ERROR_ACCESS_DENIED means UIPI blocked the input because an
+            // elevated window has focus. Retrying cannot succeed and would
+            // cost the input loop 5ms per call, so only retry transient
+            // queue contention.
+            if err != ERROR_ACCESS_DENIED {
+                for _ in 0..5 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    sent = SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
+                    if sent != 0 {
+                        break;
+                    }
+                    err = GetLastError();
                 }
             }
         }
         if sent == 0 {
-            let err = GetLastError();
-            crate::platform::log_debug(&format!("[SendInput] FAILED: count={} err={err} (0x{err:X})", inputs.len()));
+            log_send_input_failure(inputs.len(), err);
         }
         sent
+    }
+}
+
+/// ERROR_ACCESS_DENIED — input blocked by UIPI toward an elevated window.
+const ERROR_ACCESS_DENIED: u32 = 5;
+
+/// Log a `SendInput` failure at most once every few seconds.
+///
+/// A blocked foreground window makes every call fail; logging each one would
+/// write to disk on the input thread ~125 times a second and churn the log.
+fn log_send_input_failure(count: usize, err: u32) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_LOG_MS: AtomicU64 = AtomicU64::new(0);
+    let now = (crate::steady_seconds() * 1000.0) as u64;
+    let last = LAST_LOG_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(last) < 5000 {
+        return;
+    }
+    if LAST_LOG_MS
+        .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+    {
+        crate::platform::log_debug(&format!("[SendInput] FAILED: count={count} err={err} (0x{err:X})"));
     }
 }
 
@@ -391,7 +420,18 @@ impl XInputApi {
         let candidates: [&str; 3] = ["xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"];
         let mut last_err = String::from("no xinput dll found");
         for name in candidates {
-            let lib = match unsafe { libloading::Library::new(name) } {
+            // Load the system copy by absolute path. A bare name searches the
+            // application directory and the current directory, so a planted
+            // xinput*.dll next to a portable copy (or in the shell's folder)
+            // would run inside this process — which may be elevated.
+            let system_copy = std::env::var_os("SystemRoot")
+                .map(|root| std::path::PathBuf::from(root).join("System32").join(name));
+            let lib = match unsafe {
+                match system_copy {
+                    Some(path) => libloading::Library::new(&path),
+                    None => libloading::Library::new(name),
+                }
+            } {
                 Ok(l) => l,
                 Err(e) => {
                     last_err = format!("{name}: {e}");
@@ -503,6 +543,23 @@ impl XInputApi {
             Some(b)
         } else {
             None
+        }
+    }
+}
+
+impl Drop for XInputApi {
+    fn drop(&mut self) {
+        // The global pointer aliases a function inside `_lib`. Once this
+        // instance is gone the library unloads, so clear the pointer first (and
+        // only if it still points at this instance, so a second live API is not
+        // clobbered).
+        if let Some(f) = self.set_state {
+            let _ = GLOBAL_SET_STATE.compare_exchange(
+                f as *const () as *mut (),
+                std::ptr::null_mut(),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
         }
     }
 }

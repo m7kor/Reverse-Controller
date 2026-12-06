@@ -262,7 +262,18 @@ pub fn forget_all(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// Number of words in the file at `path` (for the Settings page).
+/// How many words are remembered.
+///
+/// The count comes from the memory the app is using, not from the file, so
+/// it is right even for words that have not been written out yet — the
+/// Settings page offers to forget them, and it cannot do that if it thinks
+/// there are none.
 pub fn learned_count(path: &std::path::Path) -> usize {
+    if let Ok(g) = MEMORY.lock() {
+        if let Some(state) = g.as_ref() {
+            return state.memory.len();
+        }
+    }
     std::fs::read(path)
         .ok()
         .and_then(|data| serde_json::from_slice::<WordMemory>(&data).ok())
