@@ -13,8 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Preserve the original per-user Windows gamepad navigation setting if backup creation fails, and retain its recovery record if restoration fails. Avoid modifying an unrelated machine-wide preference.
 - Restore only keys and mouse buttons injected by this process, without releasing physical buttons or modifiers held by the user.
 - Retry failed start-with-Windows reconciliation, distinguish Task Scheduler access failures from absent tasks, and avoid creating duplicate startup entries after task-removal errors.
-- Recover interrupted multi-file installations from journaled previous bytes and recover the previous Start-menu shortcut and uninstall registration too; distinguish committed updates from interrupted ones.
-- Report uninstall failures instead of showing a false success; schedule locked files and their parent folders for deletion in safe order.
+- Recover interrupted multi-file installations from journaled previous bytes and recover the previous Start-menu shortcut and uninstall registration too; retain recovery records when metadata rollback fails and support extended-length Windows paths.
+- Report uninstall failures instead of showing a false success; retire the installation directory before deletion so pending reboot cleanup cannot target a future reinstall.
 - Correct the Start-menu shortcut icon path and surface installation startup-registration failures.
 
 ### Release

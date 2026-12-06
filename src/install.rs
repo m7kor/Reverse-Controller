@@ -515,7 +515,7 @@ fn restore_registration(snapshot: RegistrySnapshot) -> Result<(), String> {
 
 /// Ask a running copy to quit through its tray "Quit" command (so it
 /// releases input cleanly) and wait until it has gone.
-fn stop_running_copy() {
+fn stop_running_copy() -> Result<(), String> {
     #[link(name = "user32")]
     extern "system" {
         fn FindWindowW(class: *const u16, title: *const u16) -> *mut std::ffi::c_void;
@@ -524,13 +524,17 @@ fn stop_running_copy() {
     let class = wide("CCRustTrayHidden");
     let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
     if hwnd.is_null() {
-        return;
+        return Ok(());
     }
-    unsafe {
+    let signalled = unsafe {
         // Existing v2.0.2 copies still accept the old tray Quit command.
         // Current copies ignore externally posted WM_COMMAND and use WM_CLOSE.
-        PostMessageW(hwnd, 0x0111, 1004, 0);
-        PostMessageW(hwnd, 0x0010, 0, 0); // WM_CLOSE, graceful quit
+        let old = PostMessageW(hwnd, 0x0111, 1004, 0);
+        let current = PostMessageW(hwnd, 0x0010, 0, 0); // WM_CLOSE, graceful quit
+        old != 0 || current != 0
+    };
+    if !signalled {
+        return Err("could not signal the running program to stop".into());
     }
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline
@@ -538,7 +542,11 @@ fn stop_running_copy() {
     {
         std::thread::sleep(Duration::from_millis(100));
     }
+    if !unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) }.is_null() {
+        return Err("the running program did not close after the shutdown request".into());
+    }
     std::thread::sleep(Duration::from_millis(1500)); // the process exits shortly after its window
+    Ok(())
 }
 
 /// Copy this program into the protected install folder and register it.
@@ -580,7 +588,7 @@ pub fn install() -> Result<PathBuf, String> {
         .map_err(|error| format!("could not stage recovery metadata: {error}"))?;
     let mut payloads = Vec::new();
     if !same_file(&me, &target) {
-        stop_running_copy();
+        stop_running_copy()?;
         // The current image is read completely before touching the installed image.
         payloads.push((
             target.clone(),
@@ -602,7 +610,15 @@ pub fn install() -> Result<PathBuf, String> {
                 .map_err(std::io::Error::other)
         });
     if let Err(error) = result {
-        return match restore_install_metadata(&saved_metadata) {
+        // Replay metadata through the journal so it is only discarded after
+        // both the files and the shortcut/registration have been restored.
+        // An interrupted metadata restore can be retried on the next install.
+        let recovered = crate::storage::recover_pending_install_files_with(dir, |raw| {
+            let metadata: InstallRecoveryMetadata =
+                serde_json::from_slice(raw).map_err(std::io::Error::other)?;
+            restore_install_metadata(&metadata).map_err(std::io::Error::other)
+        });
+        return match recovered {
             Ok(()) => Err(format!(
                 "install did not complete: {error}; metadata recovered"
             )),
@@ -648,21 +664,25 @@ fn remove_dir_tree(dir: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     }
+    // Retire before removing even the first child. If a file turns out to be
+    // locked we can safely queue its tombstone path for reboot, without ever
+    // scheduling a deletion against a future reinstall in the original path.
+    // If the rename is denied, leave all installed files in place and report
+    // failure instead of half-deleting a live installation.
+    let retired_directory = retire_path(dir)?;
     fn remove_one(path: &Path) -> std::io::Result<()> {
-        let kind = std::fs::symlink_metadata(path)?.file_type();
-        if kind.is_dir() && !kind.is_symlink() {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        let metadata = std::fs::symlink_metadata(path)?;
+        let kind = metadata.file_type();
+        let reparse_point = metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        // Never follow a junction/reparse point during an uninstall: it may
+        // redirect into unrelated folders outside the install directory.
+        if kind.is_dir() && !reparse_point {
             for entry in std::fs::read_dir(path)? {
                 remove_one(&entry?.path())?;
             }
             return std::fs::remove_dir(path).or_else(|_| schedule_removal_on_restart(path));
-        }
-        if is_running_program(path) {
-            // Some Windows configurations deny renaming a mapped EXE even
-            // though deletion at reboot is allowed.
-            return match retire_running_image(path) {
-                Ok(retired) => schedule_removal_on_restart(&retired),
-                Err(_) => schedule_removal_on_restart(path),
-            };
         }
         let deleted = if kind.is_dir() {
             std::fs::remove_dir(path)
@@ -671,22 +691,39 @@ fn remove_dir_tree(dir: &Path) -> std::io::Result<()> {
         };
         deleted.or_else(|_| schedule_removal_on_restart(path))
     }
-    remove_one(dir)
+    remove_one(&retired_directory)
 }
 
-/// Give a running image a unique tombstone name before scheduling its deletion.
-/// Windows' pending deletes follow path names, not the old file identity.
-fn retire_running_image(exe: &Path) -> std::io::Result<PathBuf> {
+/// Rename a path before scheduling a pending delete so future installations
+/// can reuse the original name without being targeted by a queued deletion.
+fn retire_path(path: &Path) -> std::io::Result<PathBuf> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let retired = exe.with_file_name(format!("removed-{}-{stamp}.exe", std::process::id()));
-    std::fs::rename(exe, &retired)?;
-    Ok(retired)
+    let original = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("cannot retire path without a filename"))?
+        .to_string_lossy();
+    for attempt in 0..5 {
+        let retired = path.with_file_name(format!(
+            ".removed-{}-{stamp}-{attempt}-{original}",
+            std::process::id()
+        ));
+        match std::fs::rename(path, &retired) {
+            Ok(()) => return Ok(retired),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "all unique retired filenames are already occupied",
+    ))
 }
 
 /// Is this the program that is running right now?
+#[cfg(test)]
 fn is_running_program(path: &Path) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
@@ -709,12 +746,7 @@ fn schedule_removal_on_restart(path: &Path) -> std::io::Result<()> {
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
     }
     const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 0x0000_0004;
-    let wide = path
-        .as_os_str()
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect::<Vec<u16>>();
+    let wide = crate::storage::wide_absolute_path(path)?;
     let ok = unsafe { MoveFileExW(wide.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
     if ok != 0 {
         crate::platform::log_debug(&format!(
@@ -914,7 +946,17 @@ pub fn uninstall_command(quiet: bool) {
             std::process::exit(1);
         }
     };
-    stop_running_copy();
+    if let Err(error) = stop_running_copy() {
+        eprintln!("Uninstall stopped before making changes: {error}");
+        if !quiet {
+            message(
+                &format!("Could not stop the running program: {error}"),
+                &format!("تعذر إغلاق البرنامج قبل الإزالة: {error}"),
+                MB_OK | MB_ICONWARNING,
+            );
+        }
+        std::process::exit(1);
+    }
     let mut failures = Vec::new();
     if let Err(error) = crate::platform::set_autostart(false, "") {
         failures.push(format!("startup Run entry: {error}"));
@@ -1102,11 +1144,29 @@ mod audit_regressions {
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("ReverseController.exe");
         std::fs::write(&exe, b"old").unwrap();
-        let retired = retire_running_image(&exe).unwrap();
+        let retired = retire_path(&exe).unwrap();
         std::fs::write(&exe, b"new").unwrap();
         assert_ne!(exe, retired);
         std::fs::remove_file(retired).unwrap();
         assert_eq!(std::fs::read(exe).unwrap(), b"new");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn retired_directory_cannot_target_a_later_reinstall() {
+        let parent = std::env::temp_dir().join(format!("rc-retired-dir-{}", std::process::id()));
+        let install_dir = parent.join("Reverse Controller");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        std::fs::write(install_dir.join("ReverseController.exe"), b"old").unwrap();
+        let retired = retire_path(&install_dir).unwrap();
+        std::fs::create_dir_all(&install_dir).unwrap();
+        std::fs::write(install_dir.join("ReverseController.exe"), b"new").unwrap();
+        assert_ne!(install_dir, retired);
+        std::fs::remove_dir_all(&retired).unwrap();
+        assert_eq!(
+            std::fs::read(install_dir.join("ReverseController.exe")).unwrap(),
+            b"new"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
     }
 }

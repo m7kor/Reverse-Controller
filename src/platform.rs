@@ -3307,7 +3307,9 @@ pub fn sync_autostart(enable: bool, exe_path: &str, elevated: bool) -> Result<()
     let run_command = format!("\"{exe_path}\" --autostart --no-elevate");
 
     let protected = crate::install::path_is_protected(std::path::Path::new(exe_path));
-    let task_exists = if !elevated && protected {
+    // Disabling autostart should still remove the Run entry if Task Scheduler
+    // is inaccessible. No task query is necessary for the Remove plan.
+    let task_exists = if enable && !elevated && protected {
         crate::taskscheduler::exists_checked()?
     } else {
         false

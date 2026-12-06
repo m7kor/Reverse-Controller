@@ -7,6 +7,28 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+/// Win32 file APIs do not reliably accept long, unprefixed DOS paths. Rust's
+/// canonicalize returns a native extended-length absolute parent path, and
+/// appending the filename also works when the destination does not exist yet.
+/// Using the same conversion for source and destination avoids failing in
+/// deeply nested profile, test and installation folders.
+pub(crate) fn wide_absolute_path(path: &Path) -> io::Result<Vec<u16>> {
+    let filename = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing filename"))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canonical_parent = std::fs::canonicalize(parent)?;
+    Ok(canonical_parent
+        .join(filename)
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect())
+}
+
 #[derive(Serialize, Deserialize)]
 struct InstallJournalEntry {
     path: PathBuf,
@@ -125,8 +147,8 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
-        let from: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
-        let to: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let from = wide_absolute_path(&temporary)?;
+        let to = wide_absolute_path(path)?;
         #[link(name = "kernel32")]
         extern "system" {
             fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
@@ -269,13 +291,8 @@ pub fn replace_file_set_with_metadata(
     let mut applied = 0;
     let result = (|| {
         for (i, (target, _)) in files.iter().enumerate() {
-            let from: Vec<u16> = recovery
-                .join(format!("{i}.new"))
-                .as_os_str()
-                .encode_wide()
-                .chain(Some(0))
-                .collect();
-            let to: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+            let from = wide_absolute_path(&recovery.join(format!("{i}.new")))?;
+            let to = wide_absolute_path(target)?;
             #[link(name = "kernel32")]
             extern "system" {
                 fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
@@ -311,7 +328,12 @@ pub fn replace_file_set_with_metadata(
                 recovery.display()
             )));
         }
-        let _ = std::fs::remove_dir_all(&recovery);
+        // The caller may still need to restore its shortcut and uninstall
+        // registration. Keep their snapshot and this journal until that
+        // secondary recovery succeeds; a crash here must not lose it.
+        if recovery_metadata.is_none() {
+            let _ = std::fs::remove_dir_all(&recovery);
+        }
         return Err(error);
     }
     let _ = std::fs::remove_dir_all(&recovery);
@@ -440,8 +462,13 @@ mod install_transaction_regressions {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
     fn setup(label: &str) -> (std::path::PathBuf, Vec<(std::path::PathBuf, Vec<u8>)>) {
-        let dir = std::env::temp_dir().join(format!("cc-install-{label}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("rc-install-{label}-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
         let files = vec![
             (dir.join("program.exe"), b"new program".to_vec()),
             (dir.join("notice.txt"), b"new notice".to_vec()),
@@ -545,6 +572,76 @@ mod install_transaction_regressions {
         .unwrap();
         assert!(!recovery.exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_transaction_keeps_metadata_until_rollback_is_confirmed() {
+        let (dir, files) = setup("rollback-keeps-metadata");
+        assert!(replace_file_set_with_metadata(
+            &files,
+            Some(b"saved shortcut and registry"),
+            || { Err(io::Error::other("cannot register uninstall metadata")) }
+        )
+        .is_err());
+        assert_eq!(std::fs::read(&files[0].0).unwrap(), b"old program");
+        assert!(!files[1].0.exists());
+        let recovery = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".install-recovery-")
+            })
+            .expect("metadata recovery must remain after a failed transaction");
+        assert!(recovery.join("journal.json").exists());
+        assert!(
+            recover_pending_install_files_with(&dir, |_| Err(io::Error::other("shortcut locked")))
+                .is_err()
+        );
+        assert!(
+            recovery.exists(),
+            "failed metadata restore must leave recovery data"
+        );
+        recover_pending_install_files_with(&dir, |bytes| {
+            assert_eq!(bytes, b"saved shortcut and registry");
+            Ok(())
+        })
+        .unwrap();
+        assert!(!recovery.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replacement_and_recovery_work_beyond_legacy_windows_path_limit() {
+        let (root, _) = setup("deep-windows-path");
+        let deep = root
+            .join("a".repeat(90))
+            .join("b".repeat(90))
+            .join("c".repeat(90));
+        std::fs::create_dir_all(&deep).unwrap();
+        let target = deep.join("ReverseController.exe");
+        write_atomic(&target, b"original").unwrap();
+        let payloads = vec![(target.clone(), b"updated".to_vec())];
+        assert!(
+            wide_absolute_path(&target).unwrap().len() > 260,
+            "regression must exercise an extended-length Windows path"
+        );
+        assert!(
+            replace_file_set_with_metadata(&payloads, Some(b"metadata"), || {
+                Err(io::Error::other("registration blocked"))
+            })
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        recover_pending_install_files_with(&deep, |data| {
+            assert_eq!(data, b"metadata");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(target).unwrap(), b"original");
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn failed_registration_restores_old_files_and_removes_new_files() {
