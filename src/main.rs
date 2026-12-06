@@ -553,10 +553,15 @@ fn main() {
     };
     // Initialize required libraries before changing a system preference:
     // otherwise a failed DLL load exits without running normal cleanup.
-    if let Err(error) = platform::disable_windows_gamepad_navigation() {
-        platform::log_debug(&format!(
-            "[main] preserving Windows navigation setting: {error}"
-        ));
+    // Visual demos and synthetic-pad checks are diagnostic runs, not
+    // installation sessions. They must not change registry navigation,
+    // startup tasks, or register our global AltSnap hook/hotkey.
+    if !demo_or_test {
+        if let Err(error) = platform::disable_windows_gamepad_navigation() {
+            platform::log_debug(&format!(
+                "[main] preserving Windows navigation setting: {error}"
+            ));
+        }
     }
 
     // Shared, reloadable running flag between the control thread and the engine.
@@ -734,7 +739,7 @@ fn main() {
     }
 
     // Spawn native AltSnap mouse window manipulation hook
-    {
+    if !demo_or_test {
         let as_running = running.clone();
         let cfg = {
             // A poisoned lock still holds the settings; recovering from it is
@@ -747,7 +752,7 @@ fn main() {
 
     // --- System-wide hotkey: toggle input remapping on/off ---
     // Re-registered by the config watcher whenever Settings changes it.
-    {
+    if !demo_or_test {
         let hotkey = engine
             .lock()
             .map(|e| e.config().toggle_hotkey.clone())
@@ -969,6 +974,7 @@ fn main() {
     let watch_path = config_path.clone();
     let watch_running = running.clone();
     let watch_elevated = elevated;
+    let watch_is_diagnostic = demo_or_test;
     std::thread::spawn(move || {
         let mut last_mod = std::fs::metadata(&watch_path)
             .and_then(|m| m.modified())
@@ -995,7 +1001,9 @@ fn main() {
                                 let osd_on = e.config().osd_enabled;
                                 let sfx = e.config().keyboard.mechanical_sfx;
                                 drop(e);
-                                platform::set_hotkey(crate::config::parse_hotkey(&hotkey));
+                                if !watch_is_diagnostic {
+                                    platform::set_hotkey(crate::config::parse_hotkey(&hotkey));
+                                }
                                 osd::set_osd_enabled(osd_on);
                                 sound::set_sfx_enabled(sfx);
                             }
@@ -1010,7 +1018,7 @@ fn main() {
                 }
             }
             let desired = watch_engine.lock().ok().map(|e| e.config().autostart);
-            if let Some(desired) = desired {
+            if let Some(desired) = desired.filter(|_| !watch_is_diagnostic) {
                 if attempted_autostart != Some(desired) {
                     attempted_autostart = Some(desired);
                     next_autostart_retry = Instant::now();
@@ -1104,7 +1112,9 @@ fn main() {
         std::thread::sleep(Duration::from_millis(3500));
         platform::log_debug("[main] run_watch safety net timeout expired, exiting");
         platform::release_stuck_input();
-        platform::restore_windows_gamepad_navigation();
+        if platform::navigation_changed_here() {
+            platform::restore_windows_gamepad_navigation();
+        }
         set_timer_resolution(0);
         std::process::exit(0);
     });
@@ -1179,7 +1189,9 @@ fn main() {
     platform::release_stuck_input();
     // Put the gamepad-navigation setting back: while the app is not running,
     // Windows should behave the way the user configured it.
-    platform::restore_windows_gamepad_navigation();
+    if platform::navigation_changed_here() {
+        platform::restore_windows_gamepad_navigation();
+    }
     set_timer_resolution(0);
     std::process::exit(0);
 }

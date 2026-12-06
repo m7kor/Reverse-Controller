@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Report uninstall failures instead of showing a false success; retire the installation directory before deletion so pending reboot cleanup cannot target a future reinstall.
 - Scope updater shutdown to processes running from the installed executable path, wait for real process termination, and leave independent portable sessions untouched.
 - Preserve autostart registrations when the main settings file and its backup are corrupt or inaccessible; recover a valid preference from the backup rather than silently disabling it.
+- Isolate diagnostic keyboard and synthetic-gamepad runs from Windows gamepad-navigation overrides, startup reconciliation and global AltSnap/hotkey registration.
 - Correct the Start-menu shortcut icon path and surface installation startup-registration failures.
 
 ### Release
