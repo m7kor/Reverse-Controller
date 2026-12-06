@@ -69,7 +69,7 @@ The EXE and portable ZIP run the same program. There is no separate MSI or setup
 
 A downloaded copy can offer to update an installed copy when its version differs (one administrator prompt). If you previously chose portable mode, use Settings → General or `--install` to install/update explicitly. Quit the app from the tray before replacing a portable EXE. Uninstall through Windows Installed apps or `--uninstall [--quiet]`; user settings are kept.
 
-**Portable means no installation, not no writes.** Settings, profiles, learned words and logs still use `%APPDATA%\ReverseController`. The choice to skip installation is remembered there in `portable.flag`. Portable startup uses a per-user Run entry; installed startup uses an elevated logon task pointing at the protected Program Files copy.
+**Portable means no installation, not no writes.** Settings, profiles, learned words and logs still use the app's existing data directory inside `%APPDATA%`. The choice to skip installation is remembered there in `portable.flag`. Portable startup uses a per-user Run entry; installed startup uses an elevated logon task pointing at the protected Program Files copy.
 
 A normal manual launch requests administrator rights to control elevated windows. `ReverseController.exe --no-elevate` skips automatic elevation; it does not skip the install offer. Windows features and installed drivers remain necessary. No Steam, .NET runtime or speech model download is required.
 
@@ -238,7 +238,7 @@ The **tray icon** uses the golden gamepad artwork. A green badge means active, b
 
 ## 🗂 Profiles
 
-A profile is a saved set of buttons. Give it program names (e.g. `vlc.exe, chrome.exe`) and it takes over while one of those programs is focused, then hands back to the profile you chose — automatic switches are never saved over your own choice. Profiles live in `%APPDATA%\ReverseController\profiles`. AntiMicroX `.amgp` files can be imported from Settings or with `--convert`.
+A profile is a saved set of buttons. Give it program names (e.g. `vlc.exe, chrome.exe`) and it takes over while one of those programs is focused, then hands back to the profile you chose — automatic switches are never saved over your own choice. Profiles live in the `profiles` subfolder of the app's existing data directory inside `%APPDATA%`. AntiMicroX `.amgp` files can be imported from Settings or with `--convert`.
 
 ---
 
@@ -268,7 +268,7 @@ Requirements:
 git clone https://github.com/m7kor/Reverse-Controller.git
 cd Reverse-Controller
 cargo build --locked --release --target x86_64-pc-windows-msvc
-# target\x86_64-pc-windows-msvc\release\ReverseController.exe
+# target\x86_64-pc-windows-msvc\release\reverse-controller.exe
 powershell -File scripts\check.ps1    # tests + strict Clippy, GUI and headless builds
 ```
 
@@ -308,7 +308,7 @@ A normal launch asks for administrator rights at start (so it can control elevat
 
 ### Data and diagnostics
 
-The default folder is `%APPDATA%\ReverseController`:
+The default folder is the app's existing data directory inside `%APPDATA%`:
 
 | File / folder | Purpose |
 | :--- | :--- |
