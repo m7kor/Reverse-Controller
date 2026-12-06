@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows::core::{Interface, HSTRING};
 use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
@@ -181,6 +181,37 @@ fn same_file(a: &Path, b: &Path) -> bool {
         (Ok(x), Ok(y)) => x == y,
         _ => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
     }
+}
+
+/// The installer must not terminate a portable copy (or an unrelated
+/// program) simply because it owns a window with the same class name.
+fn matches_running_installed_copy(running: &Path, installed: &[PathBuf]) -> bool {
+    installed.iter().any(|target| same_file(target, running))
+}
+
+/// Never silently turn off an existing logon preference when the settings
+/// file is unreadable. A missing *pair* means this is a fresh user with no
+/// preference yet; an existing backup is a valid source after corruption.
+/// Returning None also preserves any existing startup registration rather
+/// than overwriting it with an assumed default.
+fn saved_autostart_preference(path: &Path) -> Result<Option<bool>, String> {
+    if let Ok(config) = crate::config::Config::try_load(path) {
+        return Ok(Some(config.autostart));
+    }
+    let backup = crate::config::backup_path(path);
+    if let Ok(config) = crate::config::Config::try_load(&backup) {
+        return Ok(Some(config.autostart));
+    }
+    let no_primary =
+        matches!(std::fs::metadata(path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound);
+    let no_backup = matches!(std::fs::metadata(&backup), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound);
+    if no_primary && no_backup {
+        return Ok(None);
+    }
+    Err(format!(
+        "could not read valid startup settings or backup at {}; preserving existing startup entries",
+        path.display()
+    ))
 }
 
 /// Is this process the installed copy?
@@ -515,37 +546,104 @@ fn restore_registration(snapshot: RegistrySnapshot) -> Result<(), String> {
 
 /// Ask a running copy to quit through its tray "Quit" command (so it
 /// releases input cleanly) and wait until it has gone.
-fn stop_running_copy() -> Result<(), String> {
+fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
+    use std::ffi::c_void;
     #[link(name = "user32")]
     extern "system" {
-        fn FindWindowW(class: *const u16, title: *const u16) -> *mut std::ffi::c_void;
-        fn PostMessageW(hwnd: *mut std::ffi::c_void, msg: u32, w: usize, l: isize) -> i32;
+        fn FindWindowExW(
+            parent: *mut c_void,
+            after: *mut c_void,
+            class: *const u16,
+            title: *const u16,
+        ) -> *mut c_void;
+        fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
+        fn PostMessageW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
     }
-    let class = wide("CCRustTrayHidden");
-    let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
-    if hwnd.is_null() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn QueryFullProcessImageNameW(
+            handle: *mut c_void,
+            flags: u32,
+            path: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_OBJECT_0: u32 = 0;
+    const WAIT_TIMEOUT: u32 = 0x102;
+
+    struct ProcessHandle(*mut c_void);
+    impl Drop for ProcessHandle {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    if !targets.iter().any(|path| path.exists()) {
         return Ok(());
     }
-    let signalled = unsafe {
-        // Existing v2.0.2 copies still accept the old tray Quit command.
-        // Current copies ignore externally posted WM_COMMAND and use WM_CLOSE.
-        let old = PostMessageW(hwnd, 0x0111, 1004, 0);
-        let current = PostMessageW(hwnd, 0x0010, 0, 0); // WM_CLOSE, graceful quit
-        old != 0 || current != 0
-    };
-    if !signalled {
-        return Err("could not signal the running program to stop".into());
+    let class = wide("CCRustTrayHidden");
+    let mut previous: *mut c_void = std::ptr::null_mut();
+    loop {
+        let hwnd = unsafe {
+            FindWindowExW(
+                std::ptr::null_mut(),
+                previous,
+                class.as_ptr(),
+                std::ptr::null(),
+            )
+        };
+        if hwnd.is_null() {
+            break;
+        }
+        previous = hwnd;
+        let mut pid = 0;
+        if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid == 0 {
+            return Err("could not identify a running program window".into());
+        }
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
+        if raw.is_null() {
+            return Err(format!("could not inspect running program process {pid}"));
+        }
+        let process = ProcessHandle(raw);
+        let mut path = [0u16; 32768];
+        let mut length = path.len() as u32;
+        if unsafe { QueryFullProcessImageNameW(raw, 0, path.as_mut_ptr(), &mut length) } == 0 {
+            return Err(format!(
+                "could not inspect running program path for process {pid}"
+            ));
+        }
+        let running = PathBuf::from(String::from_utf16_lossy(&path[..length as usize]));
+        if !matches_running_installed_copy(&running, targets) {
+            continue;
+        }
+        let signalled = unsafe {
+            // The previously released copy accepts the original Quit command.
+            // Current copies handle WM_CLOSE and reject remote menu commands.
+            let old = PostMessageW(hwnd, 0x0111, 1004, 0);
+            let current = PostMessageW(hwnd, 0x0010, 0, 0);
+            old != 0 || current != 0
+        };
+        if !signalled {
+            return Err(format!("could not ask installed process {pid} to stop"));
+        }
+        match unsafe { WaitForSingleObject(process.0, 8000) } {
+            WAIT_OBJECT_0 => {}
+            WAIT_TIMEOUT => return Err(format!("installed process {pid} did not stop")),
+            _ => {
+                return Err(format!(
+                    "could not wait for installed process {pid} to stop"
+                ))
+            }
+        }
+        // Start again because closing this window can invalidate the current
+        // FindWindowEx enumeration position.
+        previous = std::ptr::null_mut();
     }
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while Instant::now() < deadline
-        && !unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) }.is_null()
-    {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    if !unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) }.is_null() {
-        return Err("the running program did not close after the shutdown request".into());
-    }
-    std::thread::sleep(Duration::from_millis(1500)); // the process exits shortly after its window
     Ok(())
 }
 
@@ -569,6 +667,7 @@ pub fn install() -> Result<PathBuf, String> {
         restore_install_metadata(&metadata).map_err(std::io::Error::other)
     })
     .map_err(|e| format!("could not recover an interrupted installation: {e}"))?;
+    let requested_autostart = saved_autostart_preference(&crate::config::default_config_path())?;
     let previous_registration = snapshot_registration()?;
     let shortcut = start_menu_shortcut();
     let previous_shortcut = shortcut
@@ -588,7 +687,7 @@ pub fn install() -> Result<PathBuf, String> {
         .map_err(|error| format!("could not stage recovery metadata: {error}"))?;
     let mut payloads = Vec::new();
     if !same_file(&me, &target) {
-        stop_running_copy()?;
+        stop_running_copy(std::slice::from_ref(&target))?;
         // The current image is read completely before touching the installed image.
         payloads.push((
             target.clone(),
@@ -631,15 +730,15 @@ pub fn install() -> Result<PathBuf, String> {
     // this program originally created it. No original HKLM value was saved.
     cleanup_legacy_install(&me, &target);
     let _ = std::fs::remove_file(portable_marker());
-    let autostart = crate::config::Config::try_load(&crate::config::default_config_path())
-        .map(|config| config.autostart)
-        .unwrap_or(false);
-    if let Err(error) = crate::platform::sync_autostart(autostart, &target.to_string_lossy(), true)
-    {
-        crate::platform::log_debug(&format!("[install] autostart setup failed: {error}"));
-        return Err(format!(
-            "program files were installed, but startup registration is incomplete: {error}"
-        ));
+    if let Some(autostart) = requested_autostart {
+        if let Err(error) =
+            crate::platform::sync_autostart(autostart, &target.to_string_lossy(), true)
+        {
+            crate::platform::log_debug(&format!("[install] autostart setup failed: {error}"));
+            return Err(format!(
+                "program files were installed, but startup registration is incomplete: {error}"
+            ));
+        }
     }
     crate::platform::log_debug(&format!("[install] installed to {}", target.display()));
     Ok(target)
@@ -946,7 +1045,14 @@ pub fn uninstall_command(quiet: bool) {
             std::process::exit(1);
         }
     };
-    if let Err(error) = stop_running_copy() {
+    let known_executables: Vec<PathBuf> = [
+        installed_exe(),
+        legacy_install_dir().map(|dir| dir.join(EXE_NAME)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if let Err(error) = stop_running_copy(&known_executables) {
         eprintln!("Uninstall stopped before making changes: {error}");
         if !quiet {
             message(
@@ -1137,6 +1243,58 @@ mod tests {
 #[cfg(test)]
 mod audit_regressions {
     use super::*;
+
+    #[test]
+    fn installer_does_not_guess_autostart_after_corrupted_settings() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let folder = std::env::temp_dir().join(format!(
+            "rc-autostart-recovery-{}-{now}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&folder).unwrap();
+        let primary = folder.join("config.json");
+        assert_eq!(saved_autostart_preference(&primary).unwrap(), None);
+
+        let enabled = crate::config::Config {
+            autostart: true,
+            ..Default::default()
+        };
+        enabled.save(&primary).unwrap();
+        assert_eq!(saved_autostart_preference(&primary).unwrap(), Some(true));
+
+        let backup = crate::config::backup_path(&primary);
+        enabled.save(&backup).unwrap();
+        std::fs::write(&primary, b"broken json").unwrap();
+        assert_eq!(saved_autostart_preference(&primary).unwrap(), Some(true));
+
+        std::fs::write(&backup, b"also broken").unwrap();
+        assert!(saved_autostart_preference(&primary).is_err());
+        assert_eq!(std::fs::read(&primary).unwrap(), b"broken json");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"also broken");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn updater_only_targets_the_installed_executable_not_a_portable_copy() {
+        let installed = vec![PathBuf::from(
+            r"C:\Program Files\Reverse Controller\ReverseController.exe",
+        )];
+        let installed_case_variant =
+            Path::new(r"c:\program files\reverse controller\reversecontroller.EXE");
+        let portable = Path::new(r"C:\Users\Example\Downloads\ReverseController.exe");
+        assert!(matches_running_installed_copy(
+            installed_case_variant,
+            &installed
+        ));
+        assert!(!matches_running_installed_copy(portable, &installed));
+        assert!(!matches_running_installed_copy(
+            Path::new(r"C:\Windows\System32\notepad.exe"),
+            &installed,
+        ));
+    }
 
     #[test]
     fn retired_image_cannot_target_a_later_reinstall() {
