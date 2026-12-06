@@ -29,6 +29,7 @@ const WM_DESTROY: u32 = 0x0002;
 const WM_QUIT: u32 = 0x0012;
 const PM_REMOVE: u32 = 0x0001;
 const WM_COMMAND: u32 = 0x0111;
+const WM_CLOSE: u32 = 0x0010;
 const WM_NULL: u32 = 0x0000;
 const WM_CONTEXTMENU: u32 = 0x007B;
 const WM_RBUTTONUP: u32 = 0x0205;
@@ -482,9 +483,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             }
             0
         }
-        WM_COMMAND => {
-            let id = (w & 0xFFFF) as u16;
-            handle_cmd(id);
+        // The menu uses TPM_RETURNCMD and calls handle_cmd directly. A
+        // posted WM_COMMAND has no authenticated sender and must not be
+        // allowed to execute privileged menu commands.
+        WM_COMMAND => 0,
+        WM_CLOSE => {
+            with_ctx(|ctx| ctx.running.store(false, Ordering::Relaxed));
+            PostQuitMessage(0);
             0
         }
         WM_DESTROY => {
@@ -728,7 +733,8 @@ pub fn run(
             ) -> i32;
         }
         ChangeWindowMessageFilterEx(hwnd, CBTRAY, 1, std::ptr::null_mut());
-        ChangeWindowMessageFilterEx(hwnd, WM_COMMAND, 1, std::ptr::null_mut());
+        // WM_COMMAND is intentionally not allowed through UIPI. The
+        // installed updater uses WM_CLOSE for a graceful shutdown.
 
         let wm_taskbar = RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr());
         WM_TASKBARCREATED.store(wm_taskbar, Ordering::SeqCst);

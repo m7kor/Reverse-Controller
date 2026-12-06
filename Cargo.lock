@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "reverse-controller"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "arabic_reshaper",
  "eframe",

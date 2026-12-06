@@ -70,20 +70,24 @@ unsafe fn service_and_folder() -> Result<(ITaskService, ITaskFolder), String> {
     Ok((service, folder))
 }
 
-/// Is there a logon task with this name?
-pub fn exists() -> bool {
-    let Ok(_apartment) = Apartment::start() else {
-        return false;
-    };
+/// An inaccessible Task Scheduler is not the same as a missing task.
+/// The startup reconciler must know the difference to avoid duplicate entries.
+pub fn exists_checked() -> Result<bool, String> {
+    let _apartment = Apartment::start()?;
     unsafe {
-        let Ok((_service, folder)) = service_and_folder() else {
-            return false;
-        };
-        let Ok(name) = task_name() else {
-            return false;
-        };
-        folder.GetTask(&BSTR::from(name)).is_ok()
+        let (_service, folder) = service_and_folder()?;
+        let name = task_name()?;
+        match folder.GetTask(&BSTR::from(name)) {
+            Ok(_) => Ok(true),
+            Err(error) if error.code().0 == NOT_FOUND => Ok(false),
+            Err(error) => Err(format!("the logon task could not be inspected ({error})")),
+        }
     }
+}
+
+#[allow(dead_code)]
+pub fn exists() -> bool {
+    exists_checked().unwrap_or(false)
 }
 
 /// Remove the logon task, if there is one.

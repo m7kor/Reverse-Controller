@@ -1,10 +1,100 @@
 //! Replace persistent files only after their complete contents reach disk.
+use serde::{Deserialize, Serialize};
 use std::os::windows::ffi::OsStrExt;
 use std::{
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+
+#[derive(Serialize, Deserialize)]
+struct InstallJournalEntry {
+    path: PathBuf,
+    backup: String,
+    existed: bool,
+}
+
+/// Restore an interrupted multi-file install before attempting another one.
+/// A journal is published only after every backup was durably staged.
+/// A committed marker distinguishes a completed install from one that
+/// crashed after copying its last file.
+#[cfg(test)]
+pub fn recover_pending_install_files(parent: &Path) -> io::Result<()> {
+    recover_pending_install_files_with(parent, |_| {
+        Err(io::Error::other(
+            "interrupted installation has registration metadata that must be restored",
+        ))
+    })
+}
+
+/// Restore file backups and their associated registration/shortcut snapshot.
+/// The recovery directory remains intact until both parts have succeeded.
+pub fn recover_pending_install_files_with(
+    parent: &Path,
+    restore_metadata: impl Fn(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    if !parent.exists() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(parent)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir()
+            || !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".install-recovery-")
+        {
+            continue;
+        }
+        let recovery = entry.path();
+        if recovery.join("committed").exists() {
+            std::fs::remove_dir_all(&recovery)?;
+            continue;
+        }
+        let journal_path = recovery.join("journal.json");
+        if !journal_path.exists() {
+            // Preparation never publishes payload files before the journal.
+            std::fs::remove_dir_all(&recovery)?;
+            continue;
+        }
+        let entries: Vec<InstallJournalEntry> =
+            serde_json::from_slice(&std::fs::read(&journal_path)?)?;
+        // A recovery journal lives alongside an installed program. Keep all
+        // mutations confined to the install directory, even if a malformed
+        // journal is encountered.
+        for (i, item) in entries.iter().enumerate() {
+            if item.path.parent() != Some(parent)
+                || item.backup != format!("{i}.before")
+                || item.path.file_name().is_none()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid install recovery entry: {}", item.path.display()),
+                ));
+            }
+        }
+        // All original bytes were saved before the journal was created.
+        // Replaying in reverse works even if the process died mid-copy.
+        for item in entries.iter().rev() {
+            if item.existed {
+                let original = std::fs::read(recovery.join(&item.backup))?;
+                write_atomic(&item.path, &original)?;
+            } else {
+                match std::fs::remove_file(&item.path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        let metadata = recovery.join("metadata.json");
+        if metadata.exists() {
+            restore_metadata(&std::fs::read(metadata)?)?;
+        }
+        std::fs::remove_dir_all(&recovery)?;
+    }
+    Ok(())
+}
 
 pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -99,8 +189,19 @@ pub fn preserve_damaged_file(path: &Path) -> io::Result<std::path::PathBuf> {
 /// file. On a reported failure, restore the files already published. Backups
 /// and a journal remain available if rollback fails or the process crashes.
 /// This is recovery across multiple files, not a filesystem-wide transaction.
+#[cfg(test)]
 pub fn replace_file_set(
     files: &[(std::path::PathBuf, Vec<u8>)],
+    finish: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    replace_file_set_with_metadata(files, None, finish)
+}
+
+/// Same transaction, but with a durable snapshot for the caller's secondary
+/// state (installer registry registration and Start-menu shortcut).
+pub fn replace_file_set_with_metadata(
+    files: &[(std::path::PathBuf, Vec<u8>)],
+    recovery_metadata: Option<&[u8]>,
     finish: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let Some((first, _)) = files.first() else {
@@ -139,8 +240,19 @@ pub fn replace_file_set(
             }
             write_atomic(&recovery.join(format!("{i}.new")), data)?;
         }
-        let journal: Vec<_> = files.iter().zip(&existing).enumerate().map(|(i, ((path, _), had_file))|
-            serde_json::json!({"path":path,"backup":format!("{i}.before"),"existed":had_file})).collect();
+        if let Some(metadata) = recovery_metadata {
+            write_atomic(&recovery.join("metadata.json"), metadata)?;
+        }
+        let journal: Vec<_> = files
+            .iter()
+            .zip(&existing)
+            .enumerate()
+            .map(|(i, ((path, _), had_file))| InstallJournalEntry {
+                path: path.clone(),
+                backup: format!("{i}.before"),
+                existed: *had_file,
+            })
+            .collect();
         write_atomic(
             &recovery.join("journal.json"),
             &serde_json::to_vec_pretty(&journal).map_err(io::Error::other)?,
@@ -173,7 +285,10 @@ pub fn replace_file_set(
             }
             applied += 1;
         }
-        finish()
+        finish()?;
+        // Do not roll back a completed install if the process crashes while
+        // removing its recovery directory.
+        write_atomic(&recovery.join("committed"), b"1")
     })();
     if let Err(error) = result {
         let mut failed = Vec::new();
@@ -333,6 +448,103 @@ mod install_transaction_regressions {
         ];
         write_atomic(&files[0].0, b"old program").unwrap();
         (dir, files)
+    }
+
+    #[test]
+    fn interrupted_install_recovers_original_files_and_removes_new_files() {
+        let (dir, files) = setup("interrupted-recovery");
+        let recovery = dir.join(".install-recovery-simulated");
+        std::fs::create_dir(&recovery).unwrap();
+        write_atomic(&recovery.join("0.before"), b"old program").unwrap();
+        let entries = vec![
+            InstallJournalEntry {
+                path: files[0].0.clone(),
+                backup: "0.before".into(),
+                existed: true,
+            },
+            InstallJournalEntry {
+                path: files[1].0.clone(),
+                backup: "1.before".into(),
+                existed: false,
+            },
+        ];
+        write_atomic(
+            &recovery.join("journal.json"),
+            &serde_json::to_vec(&entries).unwrap(),
+        )
+        .unwrap();
+        write_atomic(&files[0].0, b"partly updated program").unwrap();
+        write_atomic(&files[1].0, b"partly updated notice").unwrap();
+        recover_pending_install_files(&dir).unwrap();
+        assert_eq!(std::fs::read(&files[0].0).unwrap(), b"old program");
+        assert!(!files[1].0.exists());
+        assert!(!recovery.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn committed_install_is_preserved_and_only_its_recovery_files_removed() {
+        let (dir, files) = setup("committed-recovery");
+        let recovery = dir.join(".install-recovery-committed");
+        std::fs::create_dir(&recovery).unwrap();
+        write_atomic(&recovery.join("committed"), b"1").unwrap();
+        write_atomic(&files[0].0, b"installed version").unwrap();
+        recover_pending_install_files(&dir).unwrap();
+        assert_eq!(std::fs::read(&files[0].0).unwrap(), b"installed version");
+        assert!(!recovery.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_rejects_paths_outside_install_directory() {
+        let (dir, _) = setup("invalid-recovery");
+        let recovery = dir.join(".install-recovery-invalid");
+        std::fs::create_dir(&recovery).unwrap();
+        let entries = vec![InstallJournalEntry {
+            path: dir.join("..").join("unrelated.txt"),
+            backup: "0.before".into(),
+            existed: false,
+        }];
+        write_atomic(
+            &recovery.join("journal.json"),
+            &serde_json::to_vec(&entries).unwrap(),
+        )
+        .unwrap();
+        assert!(recover_pending_install_files(&dir).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn metadata_recovery_must_succeed_before_discarding_the_journal() {
+        let (dir, files) = setup("metadata-recovery");
+        let recovery = dir.join(".install-recovery-metadata");
+        std::fs::create_dir(&recovery).unwrap();
+        write_atomic(&recovery.join("0.before"), b"old program").unwrap();
+        write_atomic(&recovery.join("metadata.json"), b"previous registration").unwrap();
+        let entries = vec![InstallJournalEntry {
+            path: files[0].0.clone(),
+            backup: "0.before".into(),
+            existed: true,
+        }];
+        write_atomic(
+            &recovery.join("journal.json"),
+            &serde_json::to_vec(&entries).unwrap(),
+        )
+        .unwrap();
+        write_atomic(&files[0].0, b"interrupted new program").unwrap();
+        assert!(
+            recover_pending_install_files_with(&dir, |_| Err(io::Error::other("locked shortcut")))
+                .is_err()
+        );
+        assert!(recovery.exists(), "retry information must remain");
+        assert_eq!(std::fs::read(&files[0].0).unwrap(), b"old program");
+        recover_pending_install_files_with(&dir, |bytes| {
+            assert_eq!(bytes, b"previous registration");
+            Ok(())
+        })
+        .unwrap();
+        assert!(!recovery.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn failed_registration_restores_old_files_and_removes_new_files() {

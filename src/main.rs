@@ -125,6 +125,9 @@ fn main() {
         // Release builds abort right after this hook; let go of anything the
         // app was holding so no key or button stays stuck system-wide.
         platform::release_stuck_input();
+        if platform::navigation_changed_here() {
+            platform::restore_windows_gamepad_navigation();
+        }
     }));
     platform::attach_to_interactive_desktop();
     set_timer_resolution(1);
@@ -500,7 +503,6 @@ fn main() {
         let _ = from_autostart;
         return;
     }
-    platform::disable_windows_gamepad_navigation();
     // A previous run that crashed or was killed may have left an injected
     // modifier or mouse button down; clear it before taking control.
     platform::release_stuck_input();
@@ -536,21 +538,6 @@ fn main() {
         config.enabled
     );
 
-    // Match the Windows startup entries to the setting. The task scheduler
-    // can take a moment, so this runs in the background instead of delaying
-    // input.
-    {
-        let autostart = config.autostart;
-        std::thread::spawn(move || {
-            let Ok(exe) = std::env::current_exe() else {
-                return;
-            };
-            if let Err(e) = platform::sync_autostart(autostart, &exe.to_string_lossy(), elevated) {
-                platform::log_debug(&format!("[main] autostart apply failed: {e}"));
-            }
-        });
-    }
-
     if let Err(error) = profiles::migrate_reserved_names(&config::profiles_dir()) {
         platform::log_debug(&format!("[profiles] migration deferred: {error}"));
     }
@@ -564,6 +551,13 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Initialize required libraries before changing a system preference:
+    // otherwise a failed DLL load exits without running normal cleanup.
+    if let Err(error) = platform::disable_windows_gamepad_navigation() {
+        platform::log_debug(&format!(
+            "[main] preserving Windows navigation setting: {error}"
+        ));
+    }
 
     // Shared, reloadable running flag between the control thread and the engine.
     let running = Arc::new(AtomicBool::new(true));
@@ -979,7 +973,11 @@ fn main() {
         let mut last_mod = std::fs::metadata(&watch_path)
             .and_then(|m| m.modified())
             .ok();
-        let mut last_autostart = watch_engine.lock().ok().map(|e| e.config().autostart);
+        // An unknown applied state forces the first reconciliation and retries
+        // failures even if the file itself never changes again.
+        let mut last_autostart: Option<bool> = None;
+        let mut attempted_autostart: Option<bool> = None;
+        let mut next_autostart_retry = Instant::now();
         let mut previous_disk = Config::try_load(&watch_path).unwrap_or_default();
         while watch_running.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(400));
@@ -990,7 +988,6 @@ fn main() {
                     // must not stall it.
                     match Config::try_load(&watch_path) {
                         Ok(fresh) => {
-                            let autostart = fresh.autostart;
                             if let Ok(mut e) = watch_engine.lock() {
                                 e.apply_disk_config(fresh.clone(), &previous_disk);
                                 previous_disk = fresh;
@@ -1002,22 +999,6 @@ fn main() {
                                 osd::set_osd_enabled(osd_on);
                                 sound::set_sfx_enabled(sfx);
                             }
-                            // The elevated engine owns the logon task: Settings
-                            // runs without rights and only saves the flag.
-                            if last_autostart != Some(autostart) {
-                                last_autostart = Some(autostart);
-                                if let Ok(exe) = std::env::current_exe() {
-                                    if let Err(error) = platform::sync_autostart(
-                                        autostart,
-                                        &exe.to_string_lossy(),
-                                        watch_elevated,
-                                    ) {
-                                        platform::log_debug(&format!(
-                                            "[main] autostart update failed: {error}"
-                                        ));
-                                    }
-                                }
-                            }
                             last_mod = Some(m);
                             println!(
                                 "[main] reloaded updated config from {}",
@@ -1025,6 +1006,33 @@ fn main() {
                             );
                         }
                         Err(error) => eprintln!("[main] config reload deferred: {error}"),
+                    }
+                }
+            }
+            let desired = watch_engine.lock().ok().map(|e| e.config().autostart);
+            if let Some(desired) = desired {
+                if attempted_autostart != Some(desired) {
+                    attempted_autostart = Some(desired);
+                    next_autostart_retry = Instant::now();
+                }
+                if last_autostart != Some(desired) && Instant::now() >= next_autostart_retry {
+                    let result = std::env::current_exe()
+                        .map_err(|error| error.to_string())
+                        .and_then(|exe| {
+                            platform::sync_autostart(
+                                desired,
+                                &exe.to_string_lossy(),
+                                watch_elevated,
+                            )
+                        });
+                    match result {
+                        Ok(()) => last_autostart = Some(desired),
+                        Err(error) => {
+                            platform::log_debug(&format!(
+                                "[main] autostart update deferred: {error}"
+                            ));
+                            next_autostart_retry = Instant::now() + Duration::from_secs(10);
+                        }
                     }
                 }
             }

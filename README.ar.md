@@ -15,7 +15,7 @@
   <p dir="ltr">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange?style=flat-square" alt="PolyForm Noncommercial license"></a>
   </p>
-  <p><strong>الإصدار 2.0.2 · للاستخدام غير التجاري</strong></p>
+  <p><strong>الإصدار 2.0.3 · للاستخدام غير التجاري</strong></p>
   <p>
     <a href="https://github.com/m7kor/Reverse-Controller/releases/latest"><strong>تحميل البرنامج</strong></a>
     &nbsp;·&nbsp; <a href="CHANGELOG.md">سجل التغييرات</a>
@@ -41,9 +41,7 @@
 | الملف | المحتوى |
 | :--- | :--- |
 | `ReverseController.exe` | البرنامج المستقل لويندوز x64، مع خيار التثبيت والتحديث والإزالة المدمج |
-| `ReverseController-v2.0.2-windows-x64.zip` | نفس البرنامج مع الدليلين العربي والإنجليزي، والترخيص، وتراخيص المكتبات وسجل التغييرات |
-| `SHA256SUMS.txt` | بصمات SHA256 لملفات الإصدار القابلة للتحميل |
-| `LICENSE.txt` و`NOTICE.txt` و`THIRD-PARTY-NOTICES.txt` | تراخيص المشروع والمكتبات، موجودة أيضاً في ZIP؛ احتفظ بها مع EXE المستقل |
+| `ReverseController-v2.0.3-windows-x64.zip` | نفس البرنامج مع الدليلين العربي والإنجليزي، والترخيص، وتراخيص المكتبات وسجل التغييرات |
 
 ملف EXE والحزمة المحمولة يشغّلان نفس البرنامج. لا يوجد مثبّت MSI أو Setup منفصل. ملفات **Source code** التي ينشئها GitHub تحتوي الشفرة وليست برنامج ويندوز المبني.
 
@@ -62,11 +60,11 @@
 
 ### التحقق من التحميل
 
-حمّل `SHA256SUMS.txt` من نفس الإصدار وقارن البصمة مع ناتج:
+قارن بصمة SHA-256 الناتجة مع البصمة المنشورة في وصف الإصدار:
 
 ```powershell
 Get-FileHash .\ReverseController.exe -Algorithm SHA256
-Get-FileHash .\ReverseController-v2.0.2-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\ReverseController-v2.0.3-windows-x64.zip -Algorithm SHA256
 ```
 
 فك ضغط ZIP قبل التشغيل، واحتفظ بـ`LICENSE` و`NOTICE` و`THIRD-PARTY-NOTICES.txt` عند مشاركة الحزمة لاستخدام غير تجاري مسموح.

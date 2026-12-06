@@ -9,6 +9,7 @@
 //! `%APPDATA%\ControllerCompanionRust` are kept. Choosing not to install is
 //! remembered, so a portable copy is never nagged.
 
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, HSTRING};
@@ -233,7 +234,7 @@ fn create_shortcut(lnk: &Path, exe: &Path) -> Result<(), String> {
         .map_err(|error| format!("could not describe the shortcut ({error})"))?;
         link.SetWorkingDirectory(&HSTRING::from(dir.to_string_lossy().as_ref()))
             .map_err(|error| format!("could not set the shortcut's folder ({error})"))?;
-        link.SetIconLocation(&HSTRING::from(format!("{},0", exe.display())), 0)
+        link.SetIconLocation(&HSTRING::from(exe.to_string_lossy().as_ref()), 0)
             .map_err(|error| format!("could not set the shortcut's icon ({error})"))?;
         link.SetPath(&HSTRING::from(exe.to_string_lossy().as_ref()))
             .map_err(|error| format!("could not point the shortcut at the program ({error})"))?;
@@ -355,6 +356,43 @@ const UNINSTALL_VALUES: &[&str] = &[
     "EstimatedSize",
 ];
 type RegistrySnapshot = Option<Vec<(String, Option<(u32, Vec<u8>)>)>>;
+
+#[derive(Serialize, Deserialize)]
+struct InstallRecoveryMetadata {
+    registration: RegistrySnapshot,
+    shortcut_path: Option<PathBuf>,
+    shortcut_before: Option<Vec<u8>>,
+}
+
+fn restore_install_metadata(saved: &InstallRecoveryMetadata) -> Result<(), String> {
+    // The installer only owns one Start-menu link. Do not follow paths that
+    // might have been substituted into a damaged recovery record.
+    if saved.shortcut_path != start_menu_shortcut() {
+        return Err("unexpected Start-menu path in the recovery record".into());
+    }
+    let mut errors = Vec::new();
+    if let Some(path) = &saved.shortcut_path {
+        let result = match &saved.shortcut_before {
+            Some(bytes) => crate::storage::write_atomic(path, bytes),
+            None => match std::fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error),
+            },
+        };
+        if let Err(error) = result {
+            errors.push(format!("shortcut {}: {error}", path.display()));
+        }
+    }
+    if let Err(error) = restore_registration(saved.registration.clone()) {
+        errors.push(error);
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
 struct RegistryKey(HKEY);
 impl Drop for RegistryKey {
     fn drop(&mut self) {
@@ -376,7 +414,7 @@ fn snapshot_registration() -> Result<RegistrySnapshot, String> {
             0x20019,
             &mut key,
         );
-        if result == 2 {
+        if result == 2 || result == 3 {
             return Ok(None);
         }
         if result != 0 {
@@ -426,7 +464,7 @@ fn restore_registration(snapshot: RegistrySnapshot) -> Result<(), String> {
     unsafe {
         let Some(values) = snapshot else {
             let result = RegDeleteTreeW(HKEY_LOCAL_MACHINE, wide(UNINSTALL_KEY).as_ptr());
-            return if result == 0 || result == 2 {
+            return if result == 0 || result == 2 || result == 3 {
                 Ok(())
             } else {
                 Err(format!("registration cleanup: {result}"))
@@ -489,7 +527,10 @@ fn stop_running_copy() {
         return;
     }
     unsafe {
-        PostMessageW(hwnd, 0x0111, 1004, 0); // WM_COMMAND, tray Quit
+        // Existing v2.0.2 copies still accept the old tray Quit command.
+        // Current copies ignore externally posted WM_COMMAND and use WM_CLOSE.
+        PostMessageW(hwnd, 0x0111, 1004, 0);
+        PostMessageW(hwnd, 0x0010, 0, 0); // WM_CLOSE, graceful quit
     }
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline
@@ -514,6 +555,12 @@ pub fn install() -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
     crate::file_security::protect_install_path(dir)
         .map_err(|e| format!("could not secure install directory: {e}"))?;
+    crate::storage::recover_pending_install_files_with(dir, |raw| {
+        let metadata: InstallRecoveryMetadata =
+            serde_json::from_slice(raw).map_err(std::io::Error::other)?;
+        restore_install_metadata(&metadata).map_err(std::io::Error::other)
+    })
+    .map_err(|e| format!("could not recover an interrupted installation: {e}"))?;
     let previous_registration = snapshot_registration()?;
     let shortcut = start_menu_shortcut();
     let previous_shortcut = shortcut
@@ -524,6 +571,13 @@ pub fn install() -> Result<PathBuf, String> {
             Err(e) => Err(format!("could not preserve previous shortcut: {e}")),
         })
         .transpose()?;
+    let saved_metadata = InstallRecoveryMetadata {
+        registration: previous_registration,
+        shortcut_path: shortcut.clone(),
+        shortcut_before: previous_shortcut.flatten(),
+    };
+    let recovery_metadata = serde_json::to_vec(&saved_metadata)
+        .map_err(|error| format!("could not stage recovery metadata: {error}"))?;
     let mut payloads = Vec::new();
     if !same_file(&me, &target) {
         stop_running_copy();
@@ -538,43 +592,27 @@ pub fn install() -> Result<PathBuf, String> {
             .iter()
             .map(|(name, text)| (dir.join(name), text.as_bytes().to_vec())),
     );
-    let result = crate::storage::replace_file_set(&payloads, || {
-        crate::file_security::protect_install_path(&target)?;
-        if let Some(lnk) = &shortcut {
-            create_shortcut(lnk, &target).map_err(std::io::Error::other)?;
-        }
-        register_uninstall_entry(&target, env!("CARGO_PKG_VERSION")).map_err(std::io::Error::other)
-    });
+    let result =
+        crate::storage::replace_file_set_with_metadata(&payloads, Some(&recovery_metadata), || {
+            crate::file_security::protect_install_path(&target)?;
+            if let Some(lnk) = &shortcut {
+                create_shortcut(lnk, &target).map_err(std::io::Error::other)?;
+            }
+            register_uninstall_entry(&target, env!("CARGO_PKG_VERSION"))
+                .map_err(std::io::Error::other)
+        });
     if let Err(error) = result {
-        let mut cleanup = Vec::new();
-        if let (Some(path), Some(before)) = (&shortcut, previous_shortcut) {
-            let restored = match before {
-                Some(bytes) => crate::storage::write_atomic(path, &bytes),
-                None => match std::fs::remove_file(path) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-                    _ => Ok(()),
-                },
-            };
-            if let Err(e) = restored {
-                cleanup.push(format!("shortcut: {e}"));
-            }
-        }
-        if let Err(error) = restore_registration(previous_registration) {
-            cleanup.push(error);
-        }
-        return Err(format!(
-            "install did not complete: {error}; metadata recovery: {}",
-            if cleanup.is_empty() {
-                "completed".to_string()
-            } else {
-                cleanup.join("; ")
-            }
-        ));
+        return match restore_install_metadata(&saved_metadata) {
+            Ok(()) => Err(format!(
+                "install did not complete: {error}; metadata recovered"
+            )),
+            Err(restore_error) => Err(format!(
+                "install did not complete: {error}; metadata recovery also failed: {restore_error}"
+            )),
+        };
     }
-    // Older versions turned the built-in gamepad navigation off under HKLM and
-    // never put it back. The installer already runs elevated, so it can
-    // clear that leftover instead of leaving it on the machine forever.
-    crate::platform::remove_machine_wide_gamepad_navigation();
+    // Never delete a machine-wide input preference without knowing whether
+    // this program originally created it. No original HKLM value was saved.
     cleanup_legacy_install(&me, &target);
     let _ = std::fs::remove_file(portable_marker());
     let autostart = crate::config::Config::try_load(&crate::config::default_config_path())
@@ -583,6 +621,9 @@ pub fn install() -> Result<PathBuf, String> {
     if let Err(error) = crate::platform::sync_autostart(autostart, &target.to_string_lossy(), true)
     {
         crate::platform::log_debug(&format!("[install] autostart setup failed: {error}"));
+        return Err(format!(
+            "program files were installed, but startup registration is incomplete: {error}"
+        ));
     }
     crate::platform::log_debug(&format!("[install] installed to {}", target.display()));
     Ok(target)
@@ -598,54 +639,39 @@ fn installation_guard() -> Result<crate::win32::InstanceGuard, String> {
     .ok_or_else(|| "Another installation or removal is still active".to_string())
 }
 
-/// Remove a directory tree, working around the program that runs out of it.
-///
-/// A running executable cannot be deleted, and the folder it lives in
-/// cannot be removed either. Everything else is removed now, and what
-/// Windows still holds is scheduled for the next restart — which is how
-/// Windows itself deals with a file that is in use.
-fn remove_dir_tree(dir: &Path) {
-    match std::fs::remove_dir_all(dir) {
-        Ok(()) => return,
-        Err(error) => {
-            crate::platform::log_debug(&format!(
-                "[install] could not remove {} right away: {error}",
-                dir.display()
-            ));
-        }
+/// Delete or retire every child before scheduling the parent directory.
+/// A directory cannot be removed at reboot if some *other* locked file was
+/// left inside it, so scheduling only the executable and parent is insufficient.
+fn remove_dir_tree(dir: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
     }
-    // Remove everything in the folder that is not the program itself.
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if is_running_program(&path) {
-                continue;
+    fn remove_one(path: &Path) -> std::io::Result<()> {
+        let kind = std::fs::symlink_metadata(path)?.file_type();
+        if kind.is_dir() && !kind.is_symlink() {
+            for entry in std::fs::read_dir(path)? {
+                remove_one(&entry?.path())?;
             }
-            if path.is_dir() {
-                let _ = std::fs::remove_dir_all(&path);
-            } else {
-                let _ = std::fs::remove_file(&path);
-            }
+            return std::fs::remove_dir(path).or_else(|_| schedule_removal_on_restart(path));
         }
-    }
-    // The running program cannot delete its own file, and the folder cannot
-    // be removed while that file is still in it. Both go on Windows' list
-    // for the next restart, the file first so the folder is empty by then.
-    if let (Ok(exe), Ok(canonical_dir)) = (std::env::current_exe(), dir.canonicalize()) {
-        let inside = exe
-            .canonicalize()
-            .map(|exe| exe.starts_with(&canonical_dir))
-            .unwrap_or_else(|_| exe.starts_with(dir));
-        if inside {
-            match retire_running_image(&exe) {
+        if is_running_program(path) {
+            // Some Windows configurations deny renaming a mapped EXE even
+            // though deletion at reboot is allowed.
+            return match retire_running_image(path) {
                 Ok(retired) => schedule_removal_on_restart(&retired),
-                Err(error) => crate::platform::log_debug(&format!(
-                    "[install] could not retire running image; leaving it in place: {error}"
-                )),
-            }
+                Err(_) => schedule_removal_on_restart(path),
+            };
         }
+        let deleted = if kind.is_dir() {
+            std::fs::remove_dir(path)
+        } else {
+            std::fs::remove_file(path)
+        };
+        deleted.or_else(|_| schedule_removal_on_restart(path))
     }
-    schedule_removal_on_restart(dir);
+    remove_one(dir)
 }
 
 /// Give a running image a unique tombstone name before scheduling its deletion.
@@ -677,7 +703,7 @@ fn is_running_program(path: &Path) -> bool {
 ///
 /// This is the system's own way of removing something that is in use: the
 /// request is recorded and carried out before the user logs on.
-fn schedule_removal_on_restart(path: &Path) {
+fn schedule_removal_on_restart(path: &Path) -> std::io::Result<()> {
     #[link(name = "kernel32")]
     extern "system" {
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
@@ -695,11 +721,9 @@ fn schedule_removal_on_restart(path: &Path) {
             "[install] {} will be removed at the next restart",
             path.display()
         ));
+        Ok(())
     } else {
-        crate::platform::log_debug(&format!(
-            "[install] could not schedule the removal of {}",
-            path.display()
-        ));
+        Err(std::io::Error::last_os_error())
     }
 }
 
@@ -728,7 +752,9 @@ fn cleanup_legacy_install(me: &Path, target: &Path) {
     if me.starts_with(&old) {
         // The program is running out of that folder, so it cannot be
         // deleted until the next restart.
-        remove_dir_tree(&old);
+        if let Err(error) = remove_dir_tree(&old) {
+            crate::platform::log_debug(&format!("[install] old install cleanup deferred: {error}"));
+        }
     } else if let Err(error) = std::fs::remove_dir_all(&old) {
         crate::platform::log_debug(&format!(
             "[install] could not remove {}: {error}",
@@ -868,6 +894,8 @@ pub fn uninstall_command(quiet: bool) {
                     MB_OK | MB_ICONWARNING,
                 );
             }
+            eprintln!("Uninstall could not be started: {error}");
+            std::process::exit(1);
         }
         return;
     }
@@ -882,27 +910,43 @@ pub fn uninstall_command(quiet: bool) {
                     MB_OK | MB_ICONWARNING,
                 );
             }
-            return;
+            eprintln!("Uninstall could not obtain the installation lock: {error}");
+            std::process::exit(1);
         }
     };
     stop_running_copy();
-    let _ = crate::platform::set_autostart(false, "");
-    let _ = crate::platform::remove_scheduled_task();
+    let mut failures = Vec::new();
+    if let Err(error) = crate::platform::set_autostart(false, "") {
+        failures.push(format!("startup Run entry: {error}"));
+    }
+    if let Err(error) = crate::platform::remove_scheduled_task() {
+        failures.push(format!("scheduled startup: {error}"));
+    }
     // The app turned off the built-in gamepad navigation while it ran; put
     // it back so the machine is left the way it was found.
-    crate::platform::restore_windows_gamepad_navigation();
-    // Older versions also wrote the override under HKLM and never removed
-    // it; clean that leftover up as well.
-    crate::platform::remove_machine_wide_gamepad_navigation();
+    if let Err(error) = crate::platform::restore_windows_gamepad_navigation_checked() {
+        failures.push(format!("Windows gamepad navigation restore: {error}"));
+    }
+    // The machine-wide input setting is intentionally left untouched: older
+    // builds did not preserve its original value, so ownership is unknown.
     for shortcut in [start_menu_shortcut(), legacy_start_menu_shortcut()]
         .into_iter()
         .flatten()
     {
-        let _ = std::fs::remove_file(shortcut);
+        match std::fs::remove_file(&shortcut) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                failures.push(format!("shortcut {}: {error}", shortcut.display()));
+            }
+            _ => {}
+        }
     }
     unsafe {
-        RegDeleteTreeW(HKEY_LOCAL_MACHINE, wide(UNINSTALL_KEY).as_ptr());
-        RegDeleteTreeW(HKEY_CURRENT_USER, wide(UNINSTALL_KEY).as_ptr());
+        for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+            let status = RegDeleteTreeW(root, wide(UNINSTALL_KEY).as_ptr());
+            if status != 0 && status != 2 && status != 3 {
+                failures.push(format!("uninstall registration: Windows error {status}"));
+            }
+        }
     }
     // The running program cannot delete itself: it and its folder are removed
     // at the next restart. Other folders go straight away.
@@ -910,12 +954,27 @@ pub fn uninstall_command(quiet: bool) {
         if !dir.exists() {
             continue;
         }
-        remove_dir_tree(&dir);
+        if let Err(error) = remove_dir_tree(&dir) {
+            failures.push(format!("{}: {error}", dir.display()));
+        }
+    }
+    if !failures.is_empty() {
+        let details = failures.join("; ");
+        crate::platform::log_debug(&format!("[install] uninstall incomplete: {details}"));
+        if !quiet {
+            message(
+                &format!("Some parts could not be removed: {details}"),
+                &format!("لم تكتمل إزالة بعض الأجزاء: {details}"),
+                MB_OK | MB_ICONWARNING,
+            );
+        }
+        eprintln!("Uninstall incomplete: {details}");
+        std::process::exit(1);
     }
     if !quiet {
         message(
-            "Reverse Controller was removed.",
-            "تمت إزالة Reverse Controller.",
+            "Reverse Controller was removed. Locked files, if any, will be deleted after the next restart.",
+            "تمت إزالة Reverse Controller. ستُحذف الملفات المقفلة، إن وجدت، بعد إعادة التشغيل.",
             MB_OK | MB_ICONINFORMATION,
         );
     }
@@ -1019,7 +1078,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("nested")).expect("create a nested folder");
         std::fs::write(dir.join("nested").join("more.txt"), b"y").expect("write a nested file");
         assert!(dir.exists());
-        remove_dir_tree(&dir);
+        remove_dir_tree(&dir).unwrap();
         assert!(!dir.exists(), "the folder should be gone straight away");
     }
 

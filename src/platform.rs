@@ -2226,6 +2226,12 @@ const GAMEPAD_NAV_SUBKEY: &str =
 /// Where the app remembers the value it replaced, so it can be put back.
 const GAMEPAD_NAV_BACKUP_KEY: &str = "Software\\ControllerCompanionRust";
 const GAMEPAD_NAV_BACKUP_VALUE: &str = "GamepadNavigationPrevious";
+static NAVIGATION_CHANGED_HERE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn navigation_changed_here() -> bool {
+    NAVIGATION_CHANGED_HERE.load(std::sync::atomic::Ordering::SeqCst)
+}
 
 /// Open a key in the current user's registry for reading.
 fn reg_open_for_read(subkey: &str) -> Option<HKEY> {
@@ -2239,6 +2245,22 @@ fn reg_open_for_read(subkey: &str) -> Option<HKEY> {
             return None;
         }
         Some(hkey)
+    }
+}
+
+/// Missing registry data is different from inaccessible or malformed data.
+/// Treating either error as "not present" would overwrite a user's setting.
+fn reg_open_for_read_checked(subkey: &str) -> Result<Option<HKEY>, String> {
+    const KEY_READ: DWORD = 0x20019;
+    let mut key: HKEY = std::ptr::null_mut();
+    let path = to_wide(subkey);
+    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut key) };
+    match status {
+        ERROR_SUCCESS if !key.is_null() => Ok(Some(key)),
+        2 | 3 => Ok(None), // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND
+        status => Err(format!(
+            "could not open registry key {subkey}: Windows error {status}"
+        )),
     }
 }
 
@@ -2287,6 +2309,38 @@ fn reg_read_dword(subkey: &str, value: &str) -> Option<u32> {
         }
     }
     Some(data)
+}
+
+fn reg_read_dword_checked(subkey: &str, value: &str) -> Result<Option<u32>, String> {
+    let Some(key) = reg_open_for_read_checked(subkey)? else {
+        return Ok(None);
+    };
+    let mut kind = 0;
+    let mut size = 4;
+    let mut data = 0u32;
+    let name = to_wide(value);
+    let status = unsafe {
+        let status = RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            &mut data as *mut u32 as *mut u8,
+            &mut size,
+        );
+        RegCloseKey(key);
+        status
+    };
+    match status {
+        ERROR_SUCCESS if kind == REG_DWORD && size == 4 => Ok(Some(data)),
+        2 => Ok(None),
+        ERROR_SUCCESS => Err(format!(
+            "registry value {subkey}\\{value} has an unexpected type"
+        )),
+        status => Err(format!(
+            "could not read registry value {subkey}\\{value}: Windows error {status}"
+        )),
+    }
 }
 
 /// Write a DWORD to the current user's registry.
@@ -2366,6 +2420,78 @@ fn reg_read_string(subkey: &str, value: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
+fn reg_read_string_checked(subkey: &str, value: &str) -> Result<Option<String>, String> {
+    let Some(key) = reg_open_for_read_checked(subkey)? else {
+        return Ok(None);
+    };
+    let name = to_wide(value);
+    let mut kind = 0;
+    let mut size: DWORD = 512;
+    let mut buf = [0u8; 512];
+    let status = unsafe {
+        let status = RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            buf.as_mut_ptr(),
+            &mut size,
+        );
+        RegCloseKey(key);
+        status
+    };
+    match status {
+        2 => Ok(None),
+        ERROR_SUCCESS if kind == REG_SZ && size <= 512 && size.is_multiple_of(2) => {
+            let mut words: Vec<u16> = buf[..size as usize]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .collect();
+            words.truncate(words.iter().position(|&c| c == 0).unwrap_or(words.len()));
+            String::from_utf16(&words)
+                .map(Some)
+                .map_err(|error| format!("invalid registry text in {subkey}\\{value}: {error}"))
+        }
+        ERROR_SUCCESS => Err(format!(
+            "registry value {subkey}\\{value} has an unexpected type"
+        )),
+        status => Err(format!(
+            "could not read registry value {subkey}\\{value}: Windows error {status}"
+        )),
+    }
+}
+
+fn reg_delete_value_checked(subkey: &str, value: &str) -> Result<(), String> {
+    const KEY_SET_VALUE: DWORD = 0x0002;
+    let mut key: HKEY = std::ptr::null_mut();
+    let path = to_wide(subkey);
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_SET_VALUE, &mut key) };
+    match status {
+        2 | 3 => return Ok(()),
+        ERROR_SUCCESS if !key.is_null() => {}
+        other => {
+            return Err(format!(
+                "could not open registry key {subkey} for deletion: Windows error {other}"
+            ))
+        }
+    }
+    let name = to_wide(value);
+    let status = unsafe {
+        let status = RegDeleteValueW(key, name.as_ptr());
+        RegCloseKey(key);
+        status
+    };
+    match status {
+        ERROR_SUCCESS | 2 => Ok(()),
+        other => Err(format!(
+            "could not delete registry value {subkey}\\{value}: Windows error {other}"
+        )),
+    }
+}
+
 /// Delete a value from the current user's registry.
 fn reg_delete_value(subkey: &str, value: &str) -> bool {
     let Some(hkey) = reg_open_for_write(subkey) else {
@@ -2395,10 +2521,13 @@ fn encode_nav_backup(backup: NavBackup) -> String {
     }
 }
 
-fn decode_nav_backup(text: &str) -> NavBackup {
-    match text.trim().parse::<u32>() {
-        Ok(value) => NavBackup::Value(value),
-        Err(_) => NavBackup::Absent,
+fn decode_nav_backup(text: &str) -> Result<NavBackup, String> {
+    if text.is_empty() {
+        Ok(NavBackup::Absent)
+    } else {
+        text.parse::<u32>()
+            .map(NavBackup::Value)
+            .map_err(|_| "saved gamepad navigation setting is invalid; preserving it".to_string())
     }
 }
 
@@ -2419,62 +2548,62 @@ fn decode_nav_backup(text: &str) -> NavBackup {
 /// - It remembers the value it replaced and puts it back when the app stops
 ///   or is uninstalled. Leaving a system setting turned off forever is not
 ///   something the user can undo from the app.
-pub fn disable_windows_gamepad_navigation() {
+pub fn disable_windows_gamepad_navigation() -> Result<(), String> {
     // Remember the value that was there before, but only once: a later run
     // must not overwrite the backup with the value this app set itself.
-    if reg_read_string(GAMEPAD_NAV_BACKUP_KEY, GAMEPAD_NAV_BACKUP_VALUE).is_none() {
-        let backup = match reg_read_dword(GAMEPAD_NAV_SUBKEY, "Enabled") {
+    if let Some(previous) =
+        reg_read_string_checked(GAMEPAD_NAV_BACKUP_KEY, GAMEPAD_NAV_BACKUP_VALUE)?
+    {
+        decode_nav_backup(&previous)?;
+    } else {
+        let backup = match reg_read_dword_checked(GAMEPAD_NAV_SUBKEY, "Enabled")? {
             Some(value) => NavBackup::Value(value),
             None => NavBackup::Absent,
         };
-        reg_write_string(
+        if !reg_write_string(
             GAMEPAD_NAV_BACKUP_KEY,
             GAMEPAD_NAV_BACKUP_VALUE,
             &encode_nav_backup(backup),
-        );
-    }
-    reg_write_dword(GAMEPAD_NAV_SUBKEY, "Enabled", 0);
-}
-
-/// Remove the machine-wide gamepad-navigation override.
-///
-/// Earlier versions of the app turned the built-in gamepad navigation off
-/// under HKLM as well as HKCU and never put it back. Uninstalling removes
-/// that leftover, so the machine is left the way Windows shipped it.
-pub fn remove_machine_wide_gamepad_navigation() {
-    const KEY_WRITE: DWORD = 0x20006;
-    unsafe {
-        let mut hkey: HKEY = std::ptr::null_mut();
-        let path = to_wide(GAMEPAD_NAV_SUBKEY);
-        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_WRITE, &mut hkey)
-            == ERROR_SUCCESS
-            && !hkey.is_null()
-        {
-            let name = to_wide("Enabled");
-            RegDeleteValueW(hkey, name.as_ptr());
-            RegCloseKey(hkey);
+        ) {
+            return Err(
+                "could not save original gamepad navigation setting; leaving Windows unchanged"
+                    .into(),
+            );
         }
     }
+    if !reg_write_dword(GAMEPAD_NAV_SUBKEY, "Enabled", 0) {
+        return Err("could not disable Windows gamepad navigation".into());
+    }
+    NAVIGATION_CHANGED_HERE.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
 }
 
 /// Put the gamepad-navigation setting back the way it was found.
 ///
 /// Safe to call when the setting was never changed: without a stored backup
 /// there is nothing to restore.
-pub fn restore_windows_gamepad_navigation() {
-    let Some(previous) = reg_read_string(GAMEPAD_NAV_BACKUP_KEY, GAMEPAD_NAV_BACKUP_VALUE) else {
-        return;
+pub fn restore_windows_gamepad_navigation_checked() -> Result<(), String> {
+    let Some(previous) = reg_read_string_checked(GAMEPAD_NAV_BACKUP_KEY, GAMEPAD_NAV_BACKUP_VALUE)?
+    else {
+        return Ok(());
     };
-    match decode_nav_backup(&previous) {
-        NavBackup::Absent => {
-            // There was no value before; remove the one this app added.
-            reg_delete_value(GAMEPAD_NAV_SUBKEY, "Enabled");
-        }
-        NavBackup::Value(value) => {
-            reg_write_dword(GAMEPAD_NAV_SUBKEY, "Enabled", value);
-        }
+    let restored = match decode_nav_backup(&previous)? {
+        NavBackup::Absent => reg_delete_value_checked(GAMEPAD_NAV_SUBKEY, "Enabled"),
+        NavBackup::Value(value) if reg_write_dword(GAMEPAD_NAV_SUBKEY, "Enabled", value) => Ok(()),
+        NavBackup::Value(_) => Err("could not restore original gamepad navigation value".into()),
+    };
+    restored?; // Keep recovery data after a failed restore.
+    reg_delete_value_checked(GAMEPAD_NAV_BACKUP_KEY, GAMEPAD_NAV_BACKUP_VALUE)?;
+    NAVIGATION_CHANGED_HERE.store(false, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+pub fn restore_windows_gamepad_navigation() {
+    if let Err(error) = restore_windows_gamepad_navigation_checked() {
+        log_debug(&format!(
+            "[gamepad-navigation] restoration deferred: {error}"
+        ));
     }
-    reg_delete_value(GAMEPAD_NAV_BACKUP_KEY, GAMEPAD_NAV_BACKUP_VALUE);
 }
 
 /// Best-effort foreground-process executable file name (lowercased), or None.
@@ -2913,44 +3042,17 @@ pub fn com_uninit_thread() {
     }
 }
 
-/// Release modifier keys and mouse buttons that Windows reports as held.
+/// Release keys injected by this process.
 ///
-/// Used when the app starts and from the panic hook: an injected key-down
-/// whose key-up never arrives (because the app crashed or was killed) leaves
-/// Ctrl, Shift or the left button stuck system-wide. Only keys that are down
-/// get a key-up, so nothing stray reaches the focused app.
+/// Physical input has no reliable owner information in GetAsyncKeyState:
+/// synthesizing a key-up for a physically held Ctrl, Shift or mouse button
+/// would interfere with the user. Only release our own tracked injections.
 pub fn release_stuck_input() {
     // Release any key this process injected and never let go. This covers
     // ordinary keys (W, Space, Enter, ...), not just modifiers, and needs no
     // engine lock, so it works from a panic hook or the stalled-loop watchdog.
     crate::keys::release_held_keys();
-    const KEYS: [u16; 8] = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C]; // L/R Shift, Ctrl, Alt, Win
-    let mut inputs = Vec::new();
-    for vk in KEYS {
-        if crate::win32::async_key_down(vk as i32) {
-            let mut flags = crate::win32::KEYEVENTF_KEYUP;
-            if matches!(vk, 0xA3 | 0xA5 | 0x5B | 0x5C) {
-                flags |= crate::win32::KEYEVENTF_EXTENDEDKEY;
-            }
-            inputs.push(crate::win32::key_input(
-                vk,
-                crate::win32::map_vk_to_scancode(vk),
-                flags,
-            ));
-        }
-    }
-    for (vk, up) in [
-        (0x01, crate::win32::MOUSEEVENTF_LEFTUP),
-        (0x02, crate::win32::MOUSEEVENTF_RIGHTUP),
-        (0x04, crate::win32::MOUSEEVENTF_MIDDLEUP),
-    ] {
-        if crate::win32::async_key_down(vk) {
-            inputs.push(crate::win32::mouse_input(0, 0, 0, up));
-        }
-    }
-    if !inputs.is_empty() {
-        crate::win32::send_inputs(&inputs);
-    }
+    crate::mouse::release_injected_buttons();
     crate::win32::global_stop_all_vibration();
 }
 
@@ -3192,11 +3294,6 @@ pub fn remove_scheduled_task() -> Result<(), String> {
     crate::taskscheduler::remove()
 }
 
-/// Is there a logon task with this name?
-fn scheduled_task_exists() -> bool {
-    crate::taskscheduler::exists()
-}
-
 /// Reconcile the logon entries with the autostart setting.
 ///
 /// The elevated Scheduled Task is the single logon entry, and only when the
@@ -3210,23 +3307,27 @@ pub fn sync_autostart(enable: bool, exe_path: &str, elevated: bool) -> Result<()
     let run_command = format!("\"{exe_path}\" --autostart --no-elevate");
 
     let protected = crate::install::path_is_protected(std::path::Path::new(exe_path));
-    let task_exists = !elevated && protected && scheduled_task_exists();
+    let task_exists = if !elevated && protected {
+        crate::taskscheduler::exists_checked()?
+    } else {
+        false
+    };
     match logon_plan(enable, elevated, protected, task_exists) {
         LogonPlan::Remove => {
-            set_autostart(false, &run_command)?;
-            if let Err(error) = remove_scheduled_task() {
-                log_debug(&format!("[autostart] could not remove logon task: {error}"));
+            // Always try both removals; report any failure so the next pass
+            // retries instead of claiming that startup is disabled.
+            let run = set_autostart(false, &run_command);
+            let task = remove_scheduled_task();
+            match (run, task) {
+                (Ok(()), Ok(())) => Ok(()),
+                (Err(a), Err(b)) => Err(format!("{a}; {b}")),
+                (Err(a), _) | (_, Err(a)) => Err(a),
             }
-            Ok(())
         }
         LogonPlan::Run => {
-            // A portable copy must never be launched with highest rights: the
-            // folder is user-writable. Drop a task left by an older version.
-            if let Err(error) = remove_scheduled_task() {
-                log_debug(&format!(
-                    "[autostart] could not remove stale logon task: {error}"
-                ));
-            }
+            // Never create a per-user Run entry alongside a leftover task.
+            // Failing closed avoids launching two copies at sign-in.
+            remove_scheduled_task()?;
             set_autostart(true, &run_command)
         }
         LogonPlan::KeepTask => {
@@ -3245,12 +3346,27 @@ pub fn sync_autostart(enable: bool, exe_path: &str, elevated: bool) -> Result<()
             Ok(()) => {
                 // The task replaces the Run value, so sign-in starts exactly
                 // one copy, already elevated, without a consent prompt.
-                set_autostart(false, &run_command)
+                if let Err(error) = set_autostart(false, &run_command) {
+                    // A failed Run-value removal would leave two startup
+                    // mechanisms. Undo the new task before reporting failure.
+                    return match remove_scheduled_task() {
+                        Ok(()) => Err(format!(
+                            "could not disable per-user startup; scheduled task was rolled back: {error}"
+                        )),
+                        Err(rollback) => Err(format!(
+                            "could not disable per-user startup: {error}; task rollback also failed: {rollback}"
+                        )),
+                    };
+                }
+                Ok(())
             }
             Err(error) => {
                 log_debug(&format!(
                     "[autostart] scheduled task failed, using a per-user entry instead: {error}"
                 ));
+                // A failed update can leave a previous task behind. Remove it
+                // first; if that fails, let the caller retry and report it.
+                remove_scheduled_task()?;
                 set_autostart(true, &run_command)
             }
         },
@@ -3363,21 +3479,21 @@ mod hotkey_tests {
         // A value that was there is written back unchanged.
         assert_eq!(
             decode_nav_backup(&encode_nav_backup(NavBackup::Value(1))),
-            NavBackup::Value(1)
+            Ok(NavBackup::Value(1))
         );
         assert_eq!(
             decode_nav_backup(&encode_nav_backup(NavBackup::Value(0))),
-            NavBackup::Value(0)
+            Ok(NavBackup::Value(0))
         );
         // A value that was not there is remembered as "not there", so the
         // restore removes it again instead of leaving a 0 behind.
         assert_eq!(
             decode_nav_backup(&encode_nav_backup(NavBackup::Absent)),
-            NavBackup::Absent
+            Ok(NavBackup::Absent)
         );
         assert_eq!(encode_nav_backup(NavBackup::Absent), "");
-        // Anything unreadable is treated as "not there".
-        assert_eq!(decode_nav_backup("not a number"), NavBackup::Absent);
+        // Corruption must not be misinterpreted as an absent original value.
+        assert!(decode_nav_backup("not a number").is_err());
     }
 
     #[test]

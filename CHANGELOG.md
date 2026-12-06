@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [v2.0.3] — 2026-12-06
+
+### Fixed
+- Prevent externally posted Windows command messages from invoking elevated tray commands; retain graceful shutdown and compatibility with the previous updater.
+- Preserve the original per-user Windows gamepad navigation setting if backup creation fails, and retain its recovery record if restoration fails. Avoid modifying an unrelated machine-wide preference.
+- Restore only keys and mouse buttons injected by this process, without releasing physical buttons or modifiers held by the user.
+- Retry failed start-with-Windows reconciliation, distinguish Task Scheduler access failures from absent tasks, and avoid creating duplicate startup entries after task-removal errors.
+- Recover interrupted multi-file installations from journaled previous bytes and recover the previous Start-menu shortcut and uninstall registration too; distinguish committed updates from interrupted ones.
+- Report uninstall failures instead of showing a false success; schedule locked files and their parent folders for deletion in safe order.
+- Correct the Start-menu shortcut icon path and surface installation startup-registration failures.
+
+### Release
+- Publish only the standalone Windows EXE and portable ZIP. The ZIP carries licenses and supporting notices; release notes carry the standalone SHA-256 digests.
+- Automated tests do not replace checks of actual installation/UAC, multi-user Windows accounts, physical controllers and monitors, or renderer behaviour.
+
 ## [v2.0.2] — 2026-12-06
 
 ### Fixed

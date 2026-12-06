@@ -15,7 +15,7 @@
   <p dir="ltr">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange?style=flat-square" alt="PolyForm Noncommercial license"></a>
   </p>
-  <p><strong>Version 2.0.2 · Noncommercial use only</strong></p>
+  <p><strong>Version 2.0.3 · Noncommercial use only</strong></p>
   <p>
     <a href="https://github.com/m7kor/Reverse-Controller/releases/latest"><strong>Download for Windows</strong></a>
     &nbsp;·&nbsp; <a href="CHANGELOG.md">Changelog</a>
@@ -54,9 +54,7 @@ This MSVC build imports `VCRUNTIME140.dll`. Install the **x64 Microsoft Visual C
 | Asset | Contents / purpose |
 | :--- | :--- |
 | `ReverseController.exe` | Standalone Windows x64 application with a built-in install/update/uninstall option |
-| `ReverseController-v2.0.2-windows-x64.zip` | The same EXE, English and Arabic guides, noncommercial license, third-party notices, and changelog |
-| `SHA256SUMS.txt` | SHA256 hashes of all downloadable release files |
-| `LICENSE.txt`, `NOTICE.txt`, `THIRD-PARTY-NOTICES.txt` | Project and dependency licenses, also included in the ZIP; keep these with the standalone EXE |
+| `ReverseController-v2.0.3-windows-x64.zip` | The same EXE, English and Arabic guides, noncommercial license, third-party notices, and changelog |
 
 The EXE and portable ZIP run the same program. There is no separate MSI or setup executable. GitHub's automatic **Source code** archives contain source, not a built Windows application.
 
@@ -75,11 +73,11 @@ A normal manual launch requests administrator rights to control elevated windows
 
 ### Verify a download
 
-Download `SHA256SUMS.txt` from the same release, then compare its entry with:
+Compare the SHA-256 hash of your file with the digest published in the release notes:
 
 ```powershell
 Get-FileHash .\ReverseController.exe -Algorithm SHA256
-Get-FileHash .\ReverseController-v2.0.2-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\ReverseController-v2.0.3-windows-x64.zip -Algorithm SHA256
 ```
 
 Extract the ZIP before running the EXE. The ZIP includes `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES.txt`; keep these when sharing the package for a permitted noncommercial purpose.
