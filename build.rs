@@ -23,8 +23,8 @@ fn main() {
     // Opt-in accessibility distribution: Windows also requires a trusted
     // Authenticode signature and installation in a protected location.
     if std::env::var_os("CARGO_FEATURE_UI_ACCESS").is_some() {
-        println!("cargo:rustc-link-arg-bin=controller-companion=/MANIFEST:EMBED,ID=1");
-        println!("cargo:rustc-link-arg-bin=controller-companion=/MANIFESTUAC:level='asInvoker' uiAccess='true'");
+        println!("cargo:rustc-link-arg-bin=reverse-controller=/MANIFEST:EMBED,ID=1");
+        println!("cargo:rustc-link-arg-bin=reverse-controller=/MANIFESTUAC:level='asInvoker' uiAccess='true'");
     }
     let Some(rc) = find_rc() else {
         println!("cargo:warning=rc.exe (Windows SDK) not found; building without the app icon");
@@ -60,7 +60,7 @@ BEGIN
       VALUE "FileVersion", "{version}"
       VALUE "ProductName", "Reverse Controller"
       VALUE "ProductVersion", "{version}"
-      VALUE "LegalCopyright", "Copyright (c) 2026 Controller Companion Rust Contributors; PolyForm Noncommercial 1.0.0"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Reverse Controller Contributors; PolyForm Noncommercial 1.0.0"
     END
   END
   BLOCK "VarFileInfo"

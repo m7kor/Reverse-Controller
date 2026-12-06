@@ -1455,7 +1455,7 @@ impl Engine {
         }
 
         // --- Hardware Universal Toggle Chord: Back + Start ---
-        // Pressing Back + Start toggles Controller Companion ON and OFF.
+        // Pressing Back + Start toggles Reverse Controller ON and OFF.
         // This is always active, even when disabled, so the user can freely toggle at any time!
         let chord_active = (buttons & (B_BACK | B_START)) == (B_BACK | B_START);
         if chord_active {
@@ -1702,7 +1702,7 @@ impl Engine {
         self.next_mods = produced;
 
         // --- Digital (buttons + triggers) ---
-        // Matches exact ButtonBindingEntries.Update logic from Controller Companion:
+        // Matches exact ButtonBindingEntries.Update logic from the legacy application:
         // Entries are ordered by (input, modifier descending). When a modified binding matches,
         // it consumes that button for the frame so the base binding does not fire.
         let mut consumed_button: Option<Input> = None;
@@ -3491,10 +3491,7 @@ impl Engine {
         match crate::platform::foreground_process_name_cached() {
             Some(exe) => {
                 let lower = exe.to_lowercase();
-                if lower == "reversecontroller.exe"
-                    || lower == "reverse-controller.exe"
-                    || lower == "controller-companion.exe"
-                {
+                if lower == "reversecontroller.exe" || lower == "reverse-controller.exe" {
                     return false;
                 }
                 !self.config.is_fullscreen_exception(&exe)

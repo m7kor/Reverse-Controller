@@ -7,7 +7,7 @@
 //! - Controller Battery Level (Full/Med/Low/Empty) and connection state (Wireless / Wired)
 //! - Active Profile switching (Desktop / Media / Custom)
 //! - Window Snapping Grid assist (Left / Right / Maximize / Minimize)
-//! - Controller Companion Engine Enable / Disable state
+//! - Reverse Controller Engine Enable / Disable state
 //! - Drag-Lock toggling
 //! - Dual-Stick Split Keyboard mode notifications
 

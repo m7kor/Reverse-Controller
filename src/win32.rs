@@ -1,7 +1,7 @@
 //! Raw Win32 FFI surface used by the core engine.
 //!
 //! The functions and struct layouts here mirror the P/Invoke boundary that REA
-//! extracted from `ControllerCompanion.Lib.dll`
+//! implemented for Windows interoperation
 //! (`inspect-managed-native-boundaries`): `SendInput`, `MapVirtualKeyW`,
 //! `GetAsyncKeyState`, `SystemParametersInfoW` from user32, plus the XInput
 //! family loaded dynamically by name (1.4 -> 1.3 -> 9.1.0), matching the probe
@@ -666,7 +666,7 @@ pub fn abandon_vibration() {
     guard.take();
 }
 
-/// Magic signature set on all inputs injected by this controller companion,
+/// Magic signature set on all inputs injected by Reverse Controller,
 /// allowing the mouse hook to distinguish physical mouse clicks from controller clicks.
 pub const CONTROLLER_EXTRA_INFO: usize = 0x5842_4F58; // "XBOX"
 

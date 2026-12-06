@@ -15,7 +15,7 @@
   <p dir="ltr">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange?style=flat-square" alt="PolyForm Noncommercial license"></a>
   </p>
-  <p><strong>Version 2.0.2 candidate (unpublished) · Noncommercial use only</strong></p>
+  <p><strong>Version 2.0.2 · Noncommercial use only</strong></p>
   <p>
     <a href="https://github.com/m7kor/Reverse-Controller/releases/latest"><strong>Download for Windows</strong></a>
     &nbsp;·&nbsp; <a href="CHANGELOG.md">Changelog</a>
@@ -54,7 +54,7 @@ This MSVC build imports `VCRUNTIME140.dll`. Install the **x64 Microsoft Visual C
 | Asset | Contents / purpose |
 | :--- | :--- |
 | `ReverseController.exe` | Standalone Windows x64 application with a built-in install/update/uninstall option |
-| `ReverseController-v2.0.1-windows-x64.zip` | The same EXE, English and Arabic guides, noncommercial license, third-party notices, and changelog |
+| `ReverseController-v2.0.2-windows-x64.zip` | The same EXE, English and Arabic guides, noncommercial license, third-party notices, and changelog |
 | `SHA256SUMS.txt` | SHA256 hashes of all downloadable release files |
 | `LICENSE.txt`, `NOTICE.txt`, `THIRD-PARTY-NOTICES.txt` | Project and dependency licenses, also included in the ZIP; keep these with the standalone EXE |
 
@@ -69,7 +69,7 @@ The EXE and portable ZIP run the same program. There is no separate MSI or setup
 
 A downloaded copy can offer to update an installed copy when its version differs (one administrator prompt). If you previously chose portable mode, use Settings → General or `--install` to install/update explicitly. Quit the app from the tray before replacing a portable EXE. Uninstall through Windows Installed apps or `--uninstall [--quiet]`; user settings are kept.
 
-**Portable means no installation, not no writes.** Settings, profiles, learned words and logs still use `%APPDATA%\ControllerCompanionRust`. The choice to skip installation is remembered there in `portable.flag`. Portable startup uses a per-user Run entry; installed startup uses an elevated logon task pointing at the protected Program Files copy.
+**Portable means no installation, not no writes.** Settings, profiles, learned words and logs still use `%APPDATA%\ReverseController`. The choice to skip installation is remembered there in `portable.flag`. Portable startup uses a per-user Run entry; installed startup uses an elevated logon task pointing at the protected Program Files copy.
 
 A normal manual launch requests administrator rights to control elevated windows. `ReverseController.exe --no-elevate` skips automatic elevation; it does not skip the install offer. Windows features and installed drivers remain necessary. No Steam, .NET runtime or speech model download is required.
 
@@ -79,7 +79,7 @@ Download `SHA256SUMS.txt` from the same release, then compare its entry with:
 
 ```powershell
 Get-FileHash .\ReverseController.exe -Algorithm SHA256
-Get-FileHash .\ReverseController-v2.0.1-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\ReverseController-v2.0.2-windows-x64.zip -Algorithm SHA256
 ```
 
 Extract the ZIP before running the EXE. The ZIP includes `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES.txt`; keep these when sharing the package for a permitted noncommercial purpose.
@@ -88,7 +88,7 @@ Extract the ZIP before running the EXE. The ZIP includes `LICENSE`, `NOTICE` and
 
 ## 📖 Overview
 
-**Reverse Controller** is a source-available, noncommercial native Rust re-engineering of *Controller Companion* for Windows. It provides desktop pointer and keyboard control using devices already exposed by Windows:
+**Reverse Controller** is a source-available, noncommercial native Rust re-engineering of *Reverse Controller* for Windows. It provides desktop pointer and keyboard control using devices already exposed by Windows:
 
 | Controller | How it connects | Notes |
 | :--- | :--- | :--- |
@@ -216,7 +216,7 @@ Opens with **L3**, from the tray, or automatically when you click a text box wit
 
 ## ⚙️ Settings
 
-Left-click the tray icon (or run `controller-companion.exe --settings`). The window has a page per topic and works fully in **English or العربية** — switch from the sidebar or the General page.
+Left-click the tray icon (or run `ReverseController.exe --settings`). The window has a page per topic and works fully in **English or العربية** — switch from the sidebar or the General page.
 
 | Page | Highlights |
 | :--- | :--- |
@@ -238,13 +238,13 @@ The **tray icon** uses the golden gamepad artwork. A green badge means active, b
 
 ## 🗂 Profiles
 
-A profile is a saved set of buttons. Give it program names (e.g. `vlc.exe, chrome.exe`) and it takes over while one of those programs is focused, then hands back to the profile you chose — automatic switches are never saved over your own choice. Profiles live in `%APPDATA%\ControllerCompanionRust\profiles`. AntiMicroX `.amgp` files can be imported from Settings or with `--convert`.
+A profile is a saved set of buttons. Give it program names (e.g. `vlc.exe, chrome.exe`) and it takes over while one of those programs is focused, then hands back to the profile you chose — automatic switches are never saved over your own choice. Profiles live in `%APPDATA%\ReverseController\profiles`. AntiMicroX `.amgp` files can be imported from Settings or with `--convert`.
 
 ---
 
 ## 🩺 Troubleshooting
 
-Run **Diagnostics report** from the tray menu or Settings → General (or `controller-companion.exe --doctor`). It checks the settings file, button conflicts, every profile, XInput and connected controllers, administrator rights, monitors and whether a fullscreen pause is active, then saves `diagnostics.txt` next to your settings.
+Run **Diagnostics report** from the tray menu or Settings → General (or `ReverseController.exe --doctor`). It checks the settings file, button conflicts, every profile, XInput and connected controllers, administrator rights, monitors and whether a fullscreen pause is active, then saves `diagnostics.txt` next to your settings.
 
 | Symptom | Fix |
 | :--- | :--- |
@@ -268,11 +268,11 @@ Requirements:
 git clone https://github.com/m7kor/Reverse-Controller.git
 cd Reverse-Controller
 cargo build --locked --release --target x86_64-pc-windows-msvc
-# target\x86_64-pc-windows-msvc\release\controller-companion.exe
+# target\x86_64-pc-windows-msvc\release\ReverseController.exe
 powershell -File scripts\check.ps1    # tests + strict Clippy, GUI and headless builds
 ```
 
-The Cargo package and build output are named `controller-companion`; release downloads rename the binary to `ReverseController.exe`.
+The Cargo package and build output are named `reverse-controller`; release downloads rename the binary to `ReverseController.exe`.
 
 | Cargo features | Result |
 | :--- | :--- |
@@ -308,7 +308,7 @@ A normal launch asks for administrator rights at start (so it can control elevat
 
 ### Data and diagnostics
 
-The default folder is `%APPDATA%\ControllerCompanionRust`:
+The default folder is `%APPDATA%\ReverseController`:
 
 | File / folder | Purpose |
 | :--- | :--- |
@@ -340,7 +340,7 @@ The default folder is `%APPDATA%\ControllerCompanionRust`:
 
 ## 📜 License
 
-**PolyForm Noncommercial License 1.0.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE), copyright © 2026 Controller Companion Rust Contributors.
+**PolyForm Noncommercial License 1.0.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE), copyright © 2026 Reverse Controller Contributors.
 
 Noncommercial use, modification and redistribution are allowed under the official terms. Selling the application, selling repackaged copies and other commercial exploitation by individuals or businesses are not permitted by this license. The license explicitly permits its listed personal and noncommercial-organization uses. Commercial permission requires a separate agreement with the relevant rightsholders.
 

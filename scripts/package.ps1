@@ -24,7 +24,7 @@ try {
     if (Test-Path -LiteralPath $folder) { throw 'Package folder already exists; choose a fresh Destination' }
     New-Item -ItemType Directory -Force $folder | Out-Null
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
-    Copy-Item -LiteralPath (Join-Path $target 'x86_64-pc-windows-msvc/release/controller-companion.exe') -Destination (Join-Path $folder 'ReverseController.exe')
+    Copy-Item -LiteralPath (Join-Path $target 'x86_64-pc-windows-msvc/release/reverse-controller.exe') -Destination (Join-Path $folder 'ReverseController.exe')
     if ($UiAccess) {
         $executable = Join-Path $folder 'ReverseController.exe'
         & $SignToolPath sign /sha1 $CertificateThumbprint /fd SHA256 /tr $TimestampUrl /td SHA256 $executable

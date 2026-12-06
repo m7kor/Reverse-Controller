@@ -716,10 +716,7 @@ impl Config {
     pub fn is_fullscreen_exception(&self, exe: &str) -> bool {
         let trimmed = exe.trim();
         let lower = trimmed.to_lowercase();
-        if lower == "reversecontroller.exe"
-            || lower == "reverse-controller.exe"
-            || lower == "controller-companion.exe"
-        {
+        if lower == "reversecontroller.exe" || lower == "reverse-controller.exe" {
             return true;
         }
         self.fullscreen_exceptions

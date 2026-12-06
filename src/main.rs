@@ -1,4 +1,4 @@
-//! Controller Companion — native Rust port (core engine).
+//! Reverse Controller — native Rust desktop control engine.
 //!
 //! Steam features are removed by request. See docs/PORT_NOTES.md for the full
 //! feature inventory, what is implemented, and what is best-effort.
@@ -78,11 +78,11 @@ use std::time::{Duration, Instant};
 
 fn print_usage() {
     println!(
-        "controller-companion (Rust port)\n\n\
+        "Reverse Controller\n\n\
          USAGE:\n  \
-         controller-companion [OPTIONS]\n\n\
+         ReverseController.exe [OPTIONS]\n\n\
          OPTIONS:\n  \
-         --config <path>   Path to config.json (default: %APPDATA%\\ControllerCompanionRust\\config.json)\n  \
+         --config <path>   Path to config.json (default: per-user application data directory)\n  \
          --write-default   Write the default config file (with default bindings) and exit\n  \
          --print-default   Print the default binding table as JSON and exit\n  \
          --status          Print XInput controller status and exit\n  \
@@ -155,7 +155,7 @@ fn main() {
     }
     let elevated = platform::is_elevated();
     platform::log_debug(&format!(
-        "[main] Starting Controller Companion PID={} elevated={elevated}",
+        "[main] Starting Reverse Controller PID={} elevated={elevated}",
         std::process::id()
     ));
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -293,7 +293,7 @@ fn main() {
                         Err(e) => eprintln!("[converter] Conversion error: {e}"),
                     }
                 } else {
-                    eprintln!("[converter] Usage: controller-companion.exe --convert <input.amgp> [output.json/ccp]");
+                    eprintln!("[converter] Usage: ReverseController.exe --convert <input.amgp> [output.json/ccp]");
                 }
                 return;
             }
@@ -490,7 +490,7 @@ fn main() {
         }
     };
     if _instance_guard.is_none() {
-        eprintln!("[main] Another instance of Controller Companion is already running. Exiting.");
+        eprintln!("[main] Another instance of Reverse Controller is already running. Exiting.");
         // Starting the app again by hand is a request to see it: open Settings
         // for the running copy rather than exiting silently.
         #[cfg(feature = "gui")]

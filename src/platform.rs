@@ -1058,7 +1058,7 @@ pub fn move_window_at_cursor(dx: i32, dy: i32) {
 }
 
 fn find_target_hwnd(title: &str) -> HWND {
-    let is_overlay_query = title == "CCVKbd" || title == "Controller Companion Keyboard";
+    let is_overlay_query = title == "CCVKbd" || title == "Reverse Controller Keyboard";
     if is_overlay_query {
         let h = overlay_hwnd() as HWND;
         if !h.is_null() && unsafe { IsWindow(h) != 0 } {
@@ -1069,7 +1069,7 @@ fn find_target_hwnd(title: &str) -> HWND {
     let mut hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
     if hwnd.is_null() && is_overlay_query {
         let alt_title = if title == "CCVKbd" {
-            "Controller Companion Keyboard"
+            "Reverse Controller Keyboard"
         } else {
             "CCVKbd"
         };
@@ -1239,7 +1239,6 @@ pub fn is_fullscreen() -> bool {
                 || exe_lower == "lockapp.exe"
                 || exe_lower == "reversecontroller.exe"
                 || exe_lower == "reverse-controller.exe"
-                || exe_lower == "controller-companion.exe"
             {
                 return false;
             }
@@ -3293,7 +3292,7 @@ fn logon_plan(enable: bool, elevated: bool, protected: bool, task_exists: bool) 
     LogonPlan::Task
 }
 
-/// Register an elevated Scheduled Task at logon (matching original Controller Companion TaskRunLevel.Highest)
+/// Register an elevated Scheduled Task at logon (using the requested TaskRunLevel.Highest)
 pub fn install_scheduled_task(exe_path: &str) -> Result<(), String> {
     // The task runs this program with --autostart. The path of the program
     // and the argument are given to the task scheduler as they are, so

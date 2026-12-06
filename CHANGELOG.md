@@ -1,12 +1,12 @@
 # 📜 Changelog
 
-All notable changes to the **Reverse Controller** (Controller Companion — Native Rust Edition) project will be documented in this file.
+All notable changes to the **Reverse Controller** (Reverse Controller — Native Rust Edition) project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [Unreleased — 2.0.2 audit repairs]
+## [v2.0.2] — 2026-12-06
 
 ### Fixed
 - Isolate settings-page widget state and use an opaque window background to mitigate navigation flashes. Actual GPU red-flash resolution still requires on-device confirmation.
@@ -56,7 +56,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 Maintainer clarification: the application was built from scratch in Rust; behavioral compatibility is not source reuse. See docs/PROVENANCE.md.
 
-These changes are a local, unpublished repair candidate. Interactive controller, graphics, multi-monitor and install/reboot acceptance remain necessary.
+Interactive controller, graphics, multi-monitor and install/reboot acceptance remain necessary; see [repair acceptance](docs/REPAIR_ACCEPTANCE.md) for what still needs hardware confirmation.
 
 
 ## [v2.0.1] — 2026-12-06
@@ -297,7 +297,7 @@ Release packaging of the existing main-branch application, with updated English 
 - **0xc0000005 GPF exit crash fix**: resolved access violation popup on process termination by gracefully closing the WGPU/eframe graphics pipeline before exit, uninitializing STA COM threads cleanly, unhooking low-level hooks, and suppressing Windows GPF modal dialogs (`SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX`).
 - **Physical keyboard lockout fix**: replaced low-level `WH_KEYBOARD_LL` hook with native Win32 `RegisterHotKey`, completely preventing system-wide physical keyboard freezes and latency.
 - **Overlay focus stealing fix**: enforced `with_active(false)` and `WS_EX_NOACTIVATE` on virtual keyboard creation so off-screen overlays never steal input focus from active desktop apps.
-- **Window title lookup & controller click bounds**: fixed overlay title mismatch (`CCVKbd` vs `Controller Companion Keyboard`) and bounded controller click tracking so physical mouse clicks properly dismiss the overlay.
+- **Window title lookup & controller click bounds**: fixed overlay title mismatch (`CCVKbd` vs `Reverse Controller Keyboard`) and bounded controller click tracking so physical mouse clicks properly dismiss the overlay.
 - **Trigger threshold drift protection**: added lower bound safety and hysteresis to prevent analog trigger drift from latching held `Ctrl` or `Shift` modifier keys.
 - **Strict fullscreen detection restored**: reverted overly broad `QUNS_APP`/`QUNS_BUSY` states and coordinate tolerance back to strict exclusive D3D (`QUNS_RUNNING_D3D_FULL_SCREEN`) and exact monitor dimensions, preventing windowed apps from pausing controller input.
 - **Text selection & auto-show fix**: removed false-positive `is_cursor_ibeam()` checks and added mouse drag tracking so selecting/highlighting text across documents or web pages behaves like a regular mouse and no longer triggers the on-screen virtual keyboard.
@@ -401,7 +401,7 @@ Release packaging of the existing main-branch application, with updated English 
 ## [v1.1.0] — 2026-10-13
 
 ### 🚀 Highlights
-- **Pure Native Rust Core**: Complete rewrite of Controller Companion in Rust 2021 edition.
+- **Pure Native Rust Core**: Complete rewrite of Reverse Controller in Rust 2021 edition.
 - **125 Hz Real-Time Engine**: Sub-pixel mouse physics with configurable curves, deadzones, and acceleration.
 - **Zero Steam Dependency**: Completely standalone, portable binary without external runtimes.
 - **AltSnap Window Dragging**: Smooth window snapping and movement using gamepad thumbsticks.

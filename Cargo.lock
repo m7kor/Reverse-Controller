@@ -366,7 +366,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "controller-companion"
+name = "reverse-controller"
 version = "2.0.2"
 dependencies = [
  "arabic_reshaper",

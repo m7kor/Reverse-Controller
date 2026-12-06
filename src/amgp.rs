@@ -1,6 +1,6 @@
 //! AntiMicroX (.amgp) XML Profile Parser & Converter.
 //!
-//! Converts `.amgp` profile files directly into Controller Companion bindings
+//! Converts `.amgp` profile files directly into Reverse Controller bindings
 //! and mouse/controller settings.
 
 use crate::actions::{Action, Modifier};
@@ -20,7 +20,7 @@ pub fn load_amgp_file(path: &Path) -> Result<Config, String> {
 /// Write a parsed `.amgp` profile out as a native JSON config.
 ///
 /// Used by the GUI's "convert all" button and the `--convert` CLI flag so an
-/// imported profile becomes a first-class, editable Controller Companion
+/// imported profile becomes a first-class, editable Reverse Controller
 /// profile instead of being re-parsed on every load.
 pub fn convert_amgp_file(input: &Path, output: &Path) -> Result<(), String> {
     let cfg = load_amgp_file(input)?;
@@ -582,7 +582,7 @@ mod tests {
 
     #[test]
     fn parses_amgp_sample_profile() {
-        let sample_path = Path::new("c:/Users/KH/Downloads/Controller-Companion-Desktop-v39-Smooth-Native-Scroll.gamecontroller (2).amgp");
+        let sample_path = Path::new("c:/Users/KH/Downloads/legacy-gamepad-profile.amgp");
         if sample_path.exists() {
             let cfg = load_amgp_file(sample_path).expect("Failed to parse user amgp");
             assert!(

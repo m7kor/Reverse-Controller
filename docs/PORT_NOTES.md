@@ -3,7 +3,7 @@
 > analysis of the reference application, not reuse of its source code or
 > redistribution of its executable. See [PROVENANCE.md](PROVENANCE.md).
 
-# Port Notes — Controller Companion → Rust
+# Port Notes — Reverse Controller → Rust
 
 This documents where the Rust implementation came from, what it covers,
 what was deliberately left out, and what is best-effort.
@@ -11,8 +11,8 @@ what was deliberately left out, and what is best-effort.
 ## 1. How the analysis was done
 
 ### Decompilation
-`ilspycmd` (ILSpy CLI) was used to decompile `ControllerCompanion.exe` and
-`ControllerCompanion.Lib.dll` (a .NET Framework 4.5.1, CIL/anyCPU assembly) into
+`ilspycmd` (ILSpy CLI) was used to decompile `legacy application executable` and
+`legacy .NET library` (a .NET Framework 4.5.1, CIL/anyCPU assembly) into
 C#. Output lives in `../decompiled/`. This recovered the exact per-frame logic:
 `ControllerLoop`, `BindingSet`, `ButtonBindingEntry`, `MouseMovementBinding`,
 `MouseScrollBinding`, `XInput` dead-zone math, `SendInputKeyPresser`,
@@ -25,8 +25,8 @@ used for evidence-backed managed analysis (its `rea-dotnet-static` provider runs
 
 | REA command | Result |
 |-------------|--------|
-| `rea inspect-managed-artifact ControllerCompanion.exe` | PE/CLI identity: format `pe`, arch `x86`, runtime `.NET Framework 2.5/4.0.30319`, entry metadata-token, sha256 digest, section/CLI-header evidence. |
-| `rea inspect-managed-native-boundaries ControllerCompanion.Lib.dll` | **Full P/Invoke inventory with evidence** — 125 `ImplMap` rows, module refs (`user32`, `kernel32`, `shell32`, `winmm`, `setupapi`, `xinput1_4/1_3/9_1_0`), entry points (`SendInput`, `SetWindowsHookEx`, `XInputGetState`, `XInputGetBatteryInformation`, `Shell_NotifyIconGetRect`, …). |
+| `rea inspect-managed-artifact legacy application executable` | PE/CLI identity: format `pe`, arch `x86`, runtime `.NET Framework 2.5/4.0.30319`, entry metadata-token, sha256 digest, section/CLI-header evidence. |
+| `rea inspect-managed-native-boundaries legacy .NET library` | **Full P/Invoke inventory with evidence** — 125 `ImplMap` rows, module refs (`user32`, `kernel32`, `shell32`, `winmm`, `setupapi`, `xinput1_4/1_3/9_1_0`), entry points (`SendInput`, `SetWindowsHookEx`, `XInputGetState`, `XInputGetBatteryInformation`, `Shell_NotifyIconGetRect`, …). |
 | `rea inspect-managed-members *.exe/*.dll` | Type/member inventories (the Lib.dll exceeded a representation budget, so it fell back to the boundary scan). |
 
 REA's extracted P/Invoke surface is mirrored in `src/win32.rs` (raw

@@ -15,7 +15,7 @@
   <p dir="ltr">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange?style=flat-square" alt="PolyForm Noncommercial license"></a>
   </p>
-  <p><strong>نسخة 2.0.2 مرشحة وغير منشورة · للاستخدام غير التجاري</strong></p>
+  <p><strong>الإصدار 2.0.2 · للاستخدام غير التجاري</strong></p>
   <p>
     <a href="https://github.com/m7kor/Reverse-Controller/releases/latest"><strong>تحميل البرنامج</strong></a>
     &nbsp;·&nbsp; <a href="CHANGELOG.md">سجل التغييرات</a>
@@ -41,7 +41,7 @@
 | الملف | المحتوى |
 | :--- | :--- |
 | `ReverseController.exe` | البرنامج المستقل لويندوز x64، مع خيار التثبيت والتحديث والإزالة المدمج |
-| `ReverseController-v2.0.1-windows-x64.zip` | نفس البرنامج مع الدليلين العربي والإنجليزي، والترخيص، وتراخيص المكتبات وسجل التغييرات |
+| `ReverseController-v2.0.2-windows-x64.zip` | نفس البرنامج مع الدليلين العربي والإنجليزي، والترخيص، وتراخيص المكتبات وسجل التغييرات |
 | `SHA256SUMS.txt` | بصمات SHA256 لملفات الإصدار القابلة للتحميل |
 | `LICENSE.txt` و`NOTICE.txt` و`THIRD-PARTY-NOTICES.txt` | تراخيص المشروع والمكتبات، موجودة أيضاً في ZIP؛ احتفظ بها مع EXE المستقل |
 
@@ -56,7 +56,7 @@
 
 قد يُعرض تحديث النسخة المثبتة إذا اختلف رقم النسخة المحمّلة. إذا سبق اختيار التشغيل المحمول، استخدم الإعدادات ← عام أو `--install` للتثبيت أو التحديث صراحةً. أغلق البرنامج من أيقونة النظام قبل استبدال EXE المحمول. الإزالة من تطبيقات ويندوز المثبتة أو `--uninstall [--quiet]` تبقي إعدادات المستخدم.
 
-**المحمول يعني بدون تثبيت، وليس بدون حفظ بيانات.** الإعدادات والبروفايلات والكلمات والسجلات تُحفظ في `%APPDATA%\ControllerCompanionRust`، ويُحفظ اختيار عدم التثبيت في `portable.flag`. التشغيل التلقائي للنسخة المحمولة يستخدم مدخلاً للمستخدم الحالي، وللمثبتة مهمة تسجيل دخول بصلاحيات مرتفعة تشير إلى نسخة Program Files المحمية.
+**المحمول يعني بدون تثبيت، وليس بدون حفظ بيانات.** الإعدادات والبروفايلات والكلمات والسجلات تُحفظ في `%APPDATA%\ReverseController`، ويُحفظ اختيار عدم التثبيت في `portable.flag`. التشغيل التلقائي للنسخة المحمولة يستخدم مدخلاً للمستخدم الحالي، وللمثبتة مهمة تسجيل دخول بصلاحيات مرتفعة تشير إلى نسخة Program Files المحمية.
 
 التشغيل اليدوي المعتاد يطلب صلاحيات المسؤول للتحكم في النوافذ المرتفعة. استخدم `ReverseController.exe --no-elevate` لتجاوز الرفع التلقائي للصلاحيات؛ هذا الخيار لا يتجاوز عرض التثبيت. لا يحتاج البرنامج Steam أو ‎.NET أو تنزيل نموذج صوتي.
 
@@ -66,7 +66,7 @@
 
 ```powershell
 Get-FileHash .\ReverseController.exe -Algorithm SHA256
-Get-FileHash .\ReverseController-v2.0.1-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\ReverseController-v2.0.2-windows-x64.zip -Algorithm SHA256
 ```
 
 فك ضغط ZIP قبل التشغيل، واحتفظ بـ`LICENSE` و`NOTICE` و`THIRD-PARTY-NOTICES.txt` عند مشاركة الحزمة لاستخدام غير تجاري مسموح.
@@ -75,7 +75,7 @@ Get-FileHash .\ReverseController-v2.0.1-windows-x64.zip -Algorithm SHA256
 
 ## 📖 نظرة عامة
 
-**Reverse Controller** إعادة تنفيذ متاحة المصدر للاستخدام غير التجاري بلغة Rust لبرنامج *Controller Companion*. يوفر التحكم في المؤشر والكيبورد باستخدام الأيادي التي يتعرف عليها ويندوز:
+**Reverse Controller** إعادة تنفيذ متاحة المصدر للاستخدام غير التجاري بلغة Rust لبرنامج *Reverse Controller*. يوفر التحكم في المؤشر والكيبورد باستخدام الأيادي التي يتعرف عليها ويندوز:
 
 | يد التحكم | طريقة الاتصال | ملاحظات |
 | :--- | :--- | :--- |
@@ -203,7 +203,7 @@ Get-FileHash .\ReverseController-v2.0.1-windows-x64.zip -Algorithm SHA256
 
 ## ⚙️ الإعدادات
 
-انقر على أيقونة شريط المهام (أو شغّل `controller-companion.exe --settings`). لكل موضوع صفحة، والنافذة تعمل كاملة **بالعربية أو English** — بدّل من الشريط الجانبي أو صفحة «عام».
+انقر على أيقونة شريط المهام (أو شغّل `ReverseController.exe --settings`). لكل موضوع صفحة، والنافذة تعمل كاملة **بالعربية أو English** — بدّل من الشريط الجانبي أو صفحة «عام».
 
 | الصفحة | أبرز ما فيها |
 | :--- | :--- |
@@ -225,13 +225,13 @@ Get-FileHash .\ReverseController-v2.0.1-windows-x64.zip -Algorithm SHA256
 
 ## 🗂 البروفايلات
 
-البروفايل مجموعة أزرار محفوظة. أضف له أسماء برامج (مثل `vlc.exe, chrome.exe`) فيتولى التحكم عند فتح أحدها، ثم يعيد البروفايل الذي اخترته — التبديل التلقائي لا يُحفظ مكان اختيارك أبداً. البروفايلات في `%APPDATA%\ControllerCompanionRust\profiles`، ويمكن استيراد ملفات AntiMicroX ‏`.amgp` من الإعدادات أو بالأمر `--convert`.
+البروفايل مجموعة أزرار محفوظة. أضف له أسماء برامج (مثل `vlc.exe, chrome.exe`) فيتولى التحكم عند فتح أحدها، ثم يعيد البروفايل الذي اخترته — التبديل التلقائي لا يُحفظ مكان اختيارك أبداً. البروفايلات في `%APPDATA%\ReverseController\profiles`، ويمكن استيراد ملفات AntiMicroX ‏`.amgp` من الإعدادات أو بالأمر `--convert`.
 
 ---
 
 ## 🩺 حل المشكلات
 
-شغّل **تقرير التشخيص** من قائمة الأيقونة أو الإعدادات ← عام (أو `controller-companion.exe --doctor`). يفحص ملف الإعدادات وتعارض الأزرار وكل البروفايلات وXInput والأيادي المتصلة وصلاحيات المسؤول والشاشات وحالة الإيقاف في ملء الشاشة، ثم يحفظ `diagnostics.txt` بجانب إعداداتك.
+شغّل **تقرير التشخيص** من قائمة الأيقونة أو الإعدادات ← عام (أو `ReverseController.exe --doctor`). يفحص ملف الإعدادات وتعارض الأزرار وكل البروفايلات وXInput والأيادي المتصلة وصلاحيات المسؤول والشاشات وحالة الإيقاف في ملء الشاشة، ثم يحفظ `diagnostics.txt` بجانب إعداداتك.
 
 | المشكلة | الحل |
 | :--- | :--- |
@@ -246,7 +246,7 @@ Get-FileHash .\ReverseController-v2.0.1-windows-x64.zip -Algorithm SHA256
 
 ثبّت rustup وVisual Studio 2022 Build Tools مع **Desktop development with C++** وأدوات x64 MSVC وWindows 10/11 SDK. الملف `rust-toolchain.toml` يثبت Rust **1.98.1** مع Clippy وrustfmt. يحتاج تنزيل الأدوات والمكتبات للمرة الأولى إنترنت. غياب `rc.exe` ينتج تحذيراً وبناءً بدون أيقونة ومعلومات إصدار مدمجة.
 
-اسم حزمة Cargo ومخرج البناء `controller-companion`، ويُعاد تسمية EXE في الإصدار إلى `ReverseController.exe`. ميزة `gui` الافتراضية تتضمن الإعدادات والكيبورد والعربية؛ بدون الميزات الافتراضية يبقى المحرك وأيقونة النظام بدون واجهة الإعدادات والكيبورد. لا توجد ميزة Cargo باسم `voice`: الكتابة الصوتية `Win+H` والإيموجي `Win+.` تفتحان ميزات ويندوز، وليستا محركاً صوتياً محلياً أو متصفح إيموجي مدمجاً.
+اسم حزمة Cargo ومخرج البناء `reverse-controller`، ويُعاد تسمية EXE في الإصدار إلى `ReverseController.exe`. ميزة `gui` الافتراضية تتضمن الإعدادات والكيبورد والعربية؛ بدون الميزات الافتراضية يبقى المحرك وأيقونة النظام بدون واجهة الإعدادات والكيبورد. لا توجد ميزة Cargo باسم `voice`: الكتابة الصوتية `Win+H` والإيموجي `Win+.` تفتحان ميزات ويندوز، وليستا محركاً صوتياً محلياً أو متصفح إيموجي مدمجاً.
 
 مسار CI في `.github/workflows/ci.yml` يشغّل الاختبارات وClippy على ويندوز عند الدفع وطلبات الدمج أو يدوياً، ولا ينشر إصداراً تلقائياً.
 
@@ -257,7 +257,7 @@ Get-FileHash .\ReverseController-v2.0.1-windows-x64.zip -Algorithm SHA256
 ```powershell
 git clone https://github.com/m7kor/Reverse-Controller.git
 cd Reverse-Controller
-cargo build --locked --release --target x86_64-pc-windows-msvc                 # target\x86_64-pc-windows-msvc\release\controller-companion.exe
+cargo build --locked --release --target x86_64-pc-windows-msvc                 # target\x86_64-pc-windows-msvc\release\ReverseController.exe
 powershell -File scripts\check.ps1    # الاختبارات وClippy الصارم للنسختين
 ```
 
@@ -265,13 +265,13 @@ powershell -File scripts\check.ps1    # الاختبارات وClippy الصار
 
 يطلب البرنامج صلاحيات المسؤول عند التشغيل (للتحكم بالنوافذ التي تعمل كمسؤول)؛ استخدم `--no-elevate` لتخطي ذلك. قائمة الأوامر الكاملة في [README.md](README.md#%EF%B8%8F-building-from-source).
 
-الإعدادات: `%APPDATA%\ControllerCompanionRust\config.json` · سجل التصحيح: `debug.log` في نفس المجلد.
+الإعدادات: `%APPDATA%\ReverseController\config.json` · سجل التصحيح: `debug.log` في نفس المجلد.
 
 ---
 
 ## البيانات وحدود الدعم
 
-المجلد الافتراضي هو `%APPDATA%\ControllerCompanionRust`:
+المجلد الافتراضي هو `%APPDATA%\ReverseController`:
 
 | الملف أو المجلد | الاستخدام |
 | :--- | :--- |
@@ -301,7 +301,7 @@ powershell -File scripts\check.ps1    # الاختبارات وClippy الصار
 
 ## 📜 الرخصة
 
-**PolyForm Noncommercial License 1.0.0** — النص الرسمي في [LICENSE](LICENSE)، والإشعارات في [NOTICE](NOTICE). حقوق النشر © 2026 Controller Companion Rust Contributors.
+**PolyForm Noncommercial License 1.0.0** — النص الرسمي في [LICENSE](LICENSE)، والإشعارات في [NOTICE](NOTICE). حقوق النشر © 2026 Reverse Controller Contributors.
 
 تسمح الرخصة بالاستخدام والتعديل والتوزيع غير التجاري وفق شروطها. لا تمنح إذناً ببيع البرنامج أو إعادة تغليفه وبيعه أو الاستغلال التجاري للأفراد والشركات. وتسمح بالاستخدامات الشخصية واستخدامات المؤسسات غير التجارية المحددة صراحةً في نصها؛ أي إذن تجاري يحتاج اتفاقاً مستقلاً من أصحاب الحقوق.
 

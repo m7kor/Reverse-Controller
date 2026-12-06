@@ -850,8 +850,8 @@ pub fn install_command() {
 pub fn uninstall_command(quiet: bool) {
     if !quiet {
         let answer = message(
-            "Remove Reverse Controller from this PC?\n\nWindows will ask for administrator approval once.\n\nYour settings stay in %APPDATA%\\ControllerCompanionRust in case you install it again.",
-            "إزالة Reverse Controller من هذا الجهاز؟\n\nسيطلب ويندوز موافقة المسؤول مرة واحدة.\n\nستبقى إعداداتك في %APPDATA%\\ControllerCompanionRust إذا ثبّته مرة أخرى.",
+            "Remove Reverse Controller from this PC?\n\nWindows will ask for administrator approval once.\n\nYour existing settings are retained in your application data folder.",
+            "إزالة Reverse Controller من هذا الجهاز؟\n\nسيطلب ويندوز موافقة المسؤول مرة واحدة.\n\nستبقى إعداداتك محفوظة في مجلد بيانات التطبيق إذا ثبّته مرة أخرى.",
             MB_YESNO | MB_ICONQUESTION,
         );
         if answer != IDYES {
