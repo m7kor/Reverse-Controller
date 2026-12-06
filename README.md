@@ -1,19 +1,26 @@
 <div align="center">
-
-# 🎮 Reverse Controller
-
-<img src="assets/icon.png" alt="Reverse Controller golden gamepad icon" width="128" height="128">
-### *Use your game controller as a mouse and keyboard for Windows — native Rust, Arabic and English*
-
-[![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://microsoft.com/windows)
-[![Release](https://img.shields.io/github/v/release/m7kor/Reverse-Controller?style=for-the-badge&color=2ea44f&logo=github)](https://github.com/m7kor/Reverse-Controller/releases/latest)
-[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange?style=for-the-badge)](LICENSE)
-
-**Version 2.0.1 · Noncommercial use only**
-
-**[🇸🇦 العربية](README.ar.md)** • **English** • **[📥 Download](https://github.com/m7kor/Reverse-Controller/releases/latest)** • **[📜 Changelog](CHANGELOG.md)**
-
+  <p>
+    <img src="assets/icon.png" alt="Reverse Controller" width="128" height="128">
+  </p>
+  <h1>Reverse Controller</h1>
+  <p>
+    <strong>Control your Windows desktop with a gamepad</strong><br>
+    Native Rust · Arabic and English keyboard · Window management
+  </p>
+  <p dir="ltr">
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2021-DEA584?style=flat-square&amp;logo=rust&amp;logoColor=white" alt="Rust 2021"></a>
+    <a href="https://microsoft.com/windows"><img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=flat-square&amp;logo=windows&amp;logoColor=white" alt="Windows 10 / 11 x64"></a>
+    <a href="https://github.com/m7kor/Reverse-Controller/releases/latest"><img src="https://img.shields.io/github/v/release/m7kor/Reverse-Controller?style=flat-square&amp;color=2ea44f" alt="Latest release"></a>
+  </p>
+  <p dir="ltr">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange?style=flat-square" alt="PolyForm Noncommercial license"></a>
+  </p>
+  <p><strong>Version 2.0.1 · Noncommercial use only</strong></p>
+  <p>
+    <a href="https://github.com/m7kor/Reverse-Controller/releases/latest"><strong>Download for Windows</strong></a>
+    &nbsp;·&nbsp; <a href="CHANGELOG.md">Changelog</a>
+  </p>
+  <p><a href="README.ar.md">العربية</a> &nbsp;·&nbsp; <strong>English</strong></p>
 </div>
 
 > [!TIP]
@@ -49,7 +56,7 @@ This MSVC build imports `VCRUNTIME140.dll`. Install the **x64 Microsoft Visual C
 | `ReverseController.exe` | Standalone Windows x64 application with a built-in install/update/uninstall option |
 | `ReverseController-v2.0.1-windows-x64.zip` | The same EXE, English and Arabic guides, noncommercial license, third-party notices, and changelog |
 | `SHA256SUMS.txt` | SHA256 hashes of all downloadable release files |
-| `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt` | Project and dependency licenses, also included in the ZIP; keep these with the standalone EXE |
+| `LICENSE.txt`, `NOTICE.txt`, `THIRD-PARTY-NOTICES.txt` | Project and dependency licenses, also included in the ZIP; keep these with the standalone EXE |
 
 The EXE and portable ZIP run the same program. There is no separate MSI or setup executable. GitHub's automatic **Source code** archives contain source, not a built Windows application.
 
