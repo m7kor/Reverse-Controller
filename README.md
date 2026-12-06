@@ -1,12 +1,16 @@
 <div align="center">
 
 # 🎮 Reverse Controller
+
+<img src="assets/icon.png" alt="Reverse Controller golden gamepad icon" width="128" height="128">
 ### *Use your game controller as a mouse and keyboard for Windows — native Rust, Arabic and English*
 
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://microsoft.com/windows)
 [![Release](https://img.shields.io/github/v/release/m7kor/Reverse-Controller?style=for-the-badge&color=2ea44f&logo=github)](https://github.com/m7kor/Reverse-Controller/releases/latest)
-[![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
+[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange?style=for-the-badge)](LICENSE)
+
+**Version 2.0.1 · Noncommercial use only**
 
 **[🇸🇦 العربية](README.ar.md)** • **English** • **[📥 Download](https://github.com/m7kor/Reverse-Controller/releases/latest)** • **[📜 Changelog](CHANGELOG.md)**
 
@@ -43,7 +47,7 @@ This MSVC build imports `VCRUNTIME140.dll`. Install the **x64 Microsoft Visual C
 | Asset | Contents / purpose |
 | :--- | :--- |
 | `ReverseController.exe` | Standalone Windows x64 application with a built-in install/update/uninstall option |
-| `ReverseController-v2.0.0-windows-x64.zip` | The same EXE, English and Arabic guides, MIT license, third-party notices, and changelog |
+| `ReverseController-v2.0.1-windows-x64.zip` | The same EXE, English and Arabic guides, noncommercial license, third-party notices, and changelog |
 | `SHA256SUMS.txt` | SHA256 hashes of all downloadable release files |
 | `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt` | Project and dependency licenses, also included in the ZIP; keep these with the standalone EXE |
 
@@ -68,16 +72,16 @@ Download `SHA256SUMS.txt` from the same release, then compare its entry with:
 
 ```powershell
 Get-FileHash .\ReverseController.exe -Algorithm SHA256
-Get-FileHash .\ReverseController-v2.0.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\ReverseController-v2.0.1-windows-x64.zip -Algorithm SHA256
 ```
 
-Extract the ZIP before running the EXE. The ZIP includes `LICENSE` and `THIRD-PARTY-NOTICES.txt`; keep them when redistributing the package.
+Extract the ZIP before running the EXE. The ZIP includes `LICENSE`, `NOTICE`, historical license information and `THIRD-PARTY-NOTICES.txt`; keep these when sharing the package for a permitted noncommercial purpose.
 
 ---
 
 ## 📖 Overview
 
-**Reverse Controller** is an open-source, native Rust re-engineering of *Controller Companion* for Windows. It provides desktop pointer and keyboard control using devices already exposed by Windows:
+**Reverse Controller** is a source-available, noncommercial native Rust re-engineering of *Controller Companion* for Windows. It provides desktop pointer and keyboard control using devices already exposed by Windows:
 
 | Controller | How it connects | Notes |
 | :--- | :--- | :--- |
@@ -221,7 +225,7 @@ Left-click the tray icon (or run `controller-companion.exe --settings`). The win
 
 Edits are saved with **Save changes** (or Ctrl+S); closing with unsaved changes asks first. The background app picks up saved changes immediately, including a new desktop-control toggle shortcut. **About** shows version and privacy information.
 
-The **tray icon** is a gamepad that changes colour with the state (active, paused for a game, off, no controller); its tooltip shows the mode, profile and battery.
+The **tray icon** uses the golden gamepad artwork. A green badge means active, blue means paused for fullscreen, and red means desktop control is off. Disabled/disconnected states desaturate the artwork; the tooltip shows mode, profile and battery.
 
 ---
 
@@ -323,10 +327,16 @@ The default folder is `%APPDATA%\ControllerCompanionRust`:
 
 `src/engine.rs` handles input and modes; `gamepads.rs` supplies generic controller layouts; `gui.rs` provides settings; `src/vkeyboard/` contains the keyboard; `install.rs`, `taskscheduler.rs` and `displayconfig.rs` integrate with Windows. `scripts/check.ps1` is the verification gate. Historical design/review documents live in `docs/` and may describe older versions.
 
-`assets/icon.ico` and `assets/icon.png` are application icons. No application screenshots are currently tracked in this repository.
+`assets/icon-source.png` is the golden controller artwork prepared from the supplied reference, with transparent exterior corners. `assets/make_icon.py` encodes ten ICO sizes (16–256 px), a 256 px PNG and the 32 px tray asset. The EXE, settings window and tray share this identity. Run `python assets/make_icon.py` with Pillow installed to regenerate the encoded assets. The image above is the application icon; no application screenshots are currently tracked.
 
 ---
 
 ## 📜 License
 
-MIT — see [LICENSE](LICENSE), copyright © 2026 Controller Companion Rust Contributors. Bundled dependencies retain their own licenses; see `THIRD-PARTY-NOTICES.txt` in the release ZIP. This is an independent reimplementation, with no Steam integration; see [port notes](docs/PORT_NOTES.md) for origins and scope.
+**PolyForm Noncommercial License 1.0.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE), copyright © 2026 Controller Companion Rust Contributors.
+
+Noncommercial use, modification and redistribution are allowed under the official terms. Selling the application, selling repackaged copies and other commercial exploitation by individuals or businesses are not permitted by this license. The license explicitly permits its listed personal and noncommercial-organization uses. Commercial permission requires a separate agreement with the relevant rightsholders.
+
+This is source-available software with a noncommercial restriction. **Earlier MIT releases retain their previously granted permissions**; deleting their GitHub downloads does not revoke those rights. Third-party dependencies and bundled fonts retain their own licenses, reproduced in `THIRD-PARTY-NOTICES.txt`. See [licensing and transition](docs/LICENSING.md) and the [historical MIT notice](LICENSES/MIT-previous.txt).
+
+This is an independent reimplementation without Steam integration; see [port notes](docs/PORT_NOTES.md) for origins and scope.

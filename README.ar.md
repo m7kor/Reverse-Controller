@@ -1,12 +1,16 @@
 <div align="center" dir="rtl">
 
 # 🎮 Reverse Controller
+
+<img src="assets/icon.png" alt="Reverse Controller golden gamepad icon" width="128" height="128">
 ### *استخدم يد الألعاب كماوس وكيبورد لويندوز — بلغة Rust الأصلية، بالعربية والإنجليزية*
 
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://microsoft.com/windows)
 [![Release](https://img.shields.io/github/v/release/m7kor/Reverse-Controller?style=for-the-badge&color=2ea44f&logo=github)](https://github.com/m7kor/Reverse-Controller/releases/latest)
-[![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
+[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange?style=for-the-badge)](LICENSE)
+
+**الإصدار 2.0.1 · للاستخدام غير التجاري**
 
 **العربية** • **[English](README.md)** • **[📥 التحميل](https://github.com/m7kor/Reverse-Controller/releases/latest)** • **[📜 سجل التغييرات](CHANGELOG.md)**
 
@@ -30,7 +34,7 @@
 | الملف | المحتوى |
 | :--- | :--- |
 | `ReverseController.exe` | البرنامج المستقل لويندوز x64، مع خيار التثبيت والتحديث والإزالة المدمج |
-| `ReverseController-v2.0.0-windows-x64.zip` | نفس البرنامج مع الدليلين العربي والإنجليزي، والترخيص، وتراخيص المكتبات وسجل التغييرات |
+| `ReverseController-v2.0.1-windows-x64.zip` | نفس البرنامج مع الدليلين العربي والإنجليزي، والترخيص، وتراخيص المكتبات وسجل التغييرات |
 | `SHA256SUMS.txt` | بصمات SHA256 لملفات الإصدار القابلة للتحميل |
 | `LICENSE.txt` و`THIRD-PARTY-NOTICES.txt` | تراخيص المشروع والمكتبات، موجودة أيضاً في ZIP؛ احتفظ بها مع EXE المستقل |
 
@@ -55,16 +59,16 @@
 
 ```powershell
 Get-FileHash .\ReverseController.exe -Algorithm SHA256
-Get-FileHash .\ReverseController-v2.0.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\ReverseController-v2.0.1-windows-x64.zip -Algorithm SHA256
 ```
 
-فك ضغط ZIP قبل تشغيل البرنامج، واحتفظ بملفي `LICENSE` و`THIRD-PARTY-NOTICES.txt` عند إعادة توزيع الحزمة.
+فك ضغط ZIP قبل التشغيل، واحتفظ بـ`LICENSE` و`NOTICE` والتراخيص التاريخية و`THIRD-PARTY-NOTICES.txt` عند مشاركة الحزمة لاستخدام غير تجاري مسموح.
 
 ---
 
 ## 📖 نظرة عامة
 
-**Reverse Controller** إعادة هندسة مفتوحة المصدر بلغة Rust لبرنامج *Controller Companion*. يوفر التحكم في المؤشر والكيبورد باستخدام الأيادي التي يتعرف عليها ويندوز:
+**Reverse Controller** إعادة تنفيذ متاحة المصدر للاستخدام غير التجاري بلغة Rust لبرنامج *Controller Companion*. يوفر التحكم في المؤشر والكيبورد باستخدام الأيادي التي يتعرف عليها ويندوز:
 
 | يد التحكم | طريقة الاتصال | ملاحظات |
 | :--- | :--- | :--- |
@@ -208,7 +212,7 @@ Get-FileHash .\ReverseController-v2.0.0-windows-x64.zip -Algorithm SHA256
 
 تُحفظ التعديلات بزر **حفظ التغييرات** (أو Ctrl+S)، وعند الإغلاق مع تغييرات غير محفوظة يسألك البرنامج أولاً. يطبّق البرنامج في الخلفية الإعدادات المحفوظة فوراً، بما فيها اختصار التشغيل الجديد.
 
-**أيقونة شريط المهام** يد تحكم يتغير لونها حسب الحالة (نشط، متوقف للعبة، مطفأ، بدون يد)، وتلميحها يعرض الوضع والبروفايل والبطارية.
+**أيقونة شريط النظام** تستخدم الهوية الذهبية: شارة خضراء للنشاط، وزرقاء للإيقاف بسبب ملء الشاشة، وحمراء لإيقاف التحكم. تصبح الأيقونة رمادية عند الإيقاف أو انقطاع اليد، ويعرض تلميحها الوضع والبروفايل والبطارية.
 
 ---
 
@@ -286,10 +290,16 @@ powershell -File scripts\check.ps1    # الاختبارات وClippy الصار
 
 `src/engine.rs` لمحرك الإدخال، و`gamepads.rs` لتخطيطات الأيادي العامة، و`gui.rs` للإعدادات، و`src/vkeyboard/` للكيبورد. ملفات `install.rs` و`taskscheduler.rs` و`displayconfig.rs` للتكامل مع ويندوز، و`scripts/check.ps1` للتحقق. مستندات `docs/` تضم مراجعات تاريخية قد تصف نسخاً أقدم.
 
-الموجود في `assets/icon.ico` و`assets/icon.png` أيقونة البرنامج. لا توجد حالياً لقطات شاشة للتطبيق محفوظة في المستودع.
+الأيقونة الذهبية في `assets/icon-source.png` جُهّزت من الصورة المرجعية مع زوايا خارجية شفافة. يشفرها `assets/make_icon.py` إلى عشرة مقاسات ICO من 16 إلى 256 بكسل، وPNG بحجم 256، وأصل لأيقونة النظام بحجم 32. يستخدم EXE ونافذة الإعدادات وأيقونة النظام الهوية نفسها. لإعادة توليد الملفات شغّل `python assets/make_icon.py` مع تثبيت Pillow. الصورة أعلاه أيقونة البرنامج، ولا توجد حالياً لقطات شاشة للتطبيق في المستودع.
 
 ## 📜 الرخصة
 
-MIT — راجع [LICENSE](LICENSE). حقوق النشر © 2026 Controller Companion Rust Contributors. تراخيص المكتبات تبقى لأصحابها، وتوجد في `THIRD-PARTY-NOTICES.txt` داخل ZIP. المشروع إعادة تنفيذ مستقلة بدون تكامل Steam؛ راجع [ملاحظات النقل](docs/PORT_NOTES.md).
+**PolyForm Noncommercial License 1.0.0** — النص الرسمي في [LICENSE](LICENSE)، والإشعارات في [NOTICE](NOTICE). حقوق النشر © 2026 Controller Companion Rust Contributors.
+
+تسمح الرخصة بالاستخدام والتعديل والتوزيع غير التجاري وفق شروطها. لا تمنح إذناً ببيع البرنامج أو إعادة تغليفه وبيعه أو الاستغلال التجاري للأفراد والشركات. وتسمح بالاستخدامات الشخصية واستخدامات المؤسسات غير التجارية المحددة صراحةً في نصها؛ أي إذن تجاري يحتاج اتفاقاً مستقلاً من أصحاب الحقوق.
+
+المشروع متاح المصدر بشروط غير تجارية. **صلاحيات MIT للنسخ المنشورة سابقاً تبقى سارية**، ولا يسحبها حذف روابط الإصدارات. تراخيص المكتبات والخطوط الخارجية تبقى كما هي في `THIRD-PARTY-NOTICES.txt`. راجع [تفاصيل الانتقال](docs/LICENSING.md) و[نص MIT التاريخي](LICENSES/MIT-previous.txt).
+
+المشروع إعادة تنفيذ مستقلة دون تكامل Steam؛ راجع [ملاحظات النقل](docs/PORT_NOTES.md).
 
 </div>

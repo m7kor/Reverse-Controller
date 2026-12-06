@@ -8,6 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [v2.0.1] — 2026-12-06
+
+### Licensing and identity
+- Adopt the unmodified PolyForm Noncommercial License 1.0.0 for the current release, following the owner's confirmation of relicensing authority. Prior MIT permissions and independent dependency licenses remain in effect.
+- Replace the executable, settings-window and tray artwork with the supplied golden controller identity; preserve the tray's existing status indicators.
+- Provide a reproducible icon encoder with ten ICO resolutions and transparent PNG/RGBA assets.
+- Update both README guides, About/license labels, executable copyright metadata, and licensing-transition documentation.
+- Withdraw previous GitHub release entries/downloads after verified replacement packaging. Git tags and source history are retained.
+
+Controller input, bindings, keyboard behavior and installation logic are unchanged.
+
+
 ## [v2.0.0] — 2026-12-06
 
 Release packaging of the existing main-branch application, with updated English and Arabic installation/build documentation. No application behavior changes were introduced during release preparation. The changes below were already present on main since v1.3.7.

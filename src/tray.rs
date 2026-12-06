@@ -219,52 +219,35 @@ extern "system" {
 
 const ICON_SIZE: usize = 32;
 
-/// Coverage (0..=1) of the gamepad silhouette at a point, in a 32×32 grid.
-fn gamepad_coverage(x: f32, y: f32) -> bool {
-    let rounded_rect = |x0: f32, y0: f32, x1: f32, y1: f32, r: f32| {
-        let cx = x.clamp(x0 + r, x1 - r);
-        let cy = y.clamp(y0 + r, y1 - r);
-        (x - cx).powi(2) + (y - cy).powi(2) <= r * r
-    };
-    let circle = |cx: f32, cy: f32, r: f32| (x - cx).powi(2) + (y - cy).powi(2) <= r * r;
-    let body = rounded_rect(3.0, 9.0, 29.0, 21.0, 5.5) || circle(8.5, 21.0, 5.0) || circle(23.5, 21.0, 5.0);
-    // D-pad and two face buttons are cut out so the shape reads as a pad.
-    let dpad = (x - 9.5).abs() <= 1.0 && (y - 15.5).abs() <= 3.5 || (y - 15.5).abs() <= 1.0 && (x - 9.5).abs() <= 3.5;
-    let buttons = circle(21.0, 14.0, 1.7) || circle(24.5, 17.0, 1.7);
-    body && !dpad && !buttons
-}
+/// The golden application artwork, encoded as RGBA at the tray's native size.
+const ICON_RGBA: &[u8; ICON_SIZE * ICON_SIZE * 4] = include_bytes!("../assets/tray-icon.rgba");
 
-/// Premultiplied BGRA pixels (top row first) for a gamepad in `rgb`, with an
-/// optional status dot in the top-right corner.
-fn icon_pixels(rgb: (u8, u8, u8), dot: Option<(u8, u8, u8)>) -> Vec<u32> {
-    const SS: usize = 4; // 4×4 supersampling for smooth edges
-    let mut px = vec![0u32; ICON_SIZE * ICON_SIZE];
-    for row in 0..ICON_SIZE {
-        for col in 0..ICON_SIZE {
-            let mut hits = 0usize;
-            for sy in 0..SS {
-                for sx in 0..SS {
-                    let x = col as f32 + (sx as f32 + 0.5) / SS as f32;
-                    let y = row as f32 + (sy as f32 + 0.5) / SS as f32;
-                    hits += gamepad_coverage(x, y) as usize;
-                }
-            }
-            let mut a = (hits * 255 / (SS * SS)) as u32;
-            let (mut r, mut g, mut b) = (rgb.0 as u32, rgb.1 as u32, rgb.2 as u32);
-            if let Some(d) = dot {
-                let (dx, dy) = (col as f32 + 0.5 - 26.0, row as f32 + 0.5 - 6.0);
-                let dist = (dx * dx + dy * dy).sqrt();
-                if dist <= 5.5 {
-                    // A dark ring keeps the dot readable on light taskbars.
-                    let (cr, cg, cb) = if dist <= 4.0 { (d.0, d.1, d.2) } else { (20, 20, 24) };
-                    r = cr as u32;
-                    g = cg as u32;
-                    b = cb as u32;
-                    a = 255;
-                }
-            }
-            px[row * ICON_SIZE + col] = (a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255);
+/// Premultiplied BGRA pixels with the existing state badge. Inactive states
+/// desaturate the artwork so the status remains visible without the tooltip.
+fn icon_pixels(dimmed: bool, dot: Option<(u8, u8, u8)>) -> Vec<u32> {
+    let mut px = Vec::with_capacity(ICON_SIZE * ICON_SIZE);
+    for (index, rgba) in ICON_RGBA.as_chunks::<4>().0.iter().enumerate() {
+        let (mut r, mut g, mut b, mut a) = (rgba[0] as u32, rgba[1] as u32, rgba[2] as u32, rgba[3] as u32);
+        if dimmed {
+            let grey = (r * 54 + g * 183 + b * 19) / 256;
+            r = grey;
+            g = grey;
+            b = grey;
         }
+        if let Some(d) = dot {
+            let x = index % ICON_SIZE;
+            let y = index / ICON_SIZE;
+            let (dx, dy) = (x as f32 + 0.5 - 26.0, y as f32 + 0.5 - 6.0);
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist <= 5.5 {
+                let (cr, cg, cb) = if dist <= 4.0 { d } else { (20, 20, 24) };
+                r = cr as u32;
+                g = cg as u32;
+                b = cb as u32;
+                a = 255;
+            }
+        }
+        px.push((a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255));
     }
     px
 }
@@ -314,18 +297,18 @@ fn status_icon(mode: Option<crate::runtime_status::RuntimeMode>) -> HICON {
         AtomicPtr::new(std::ptr::null_mut()),
         AtomicPtr::new(std::ptr::null_mut()),
     ];
-    let (slot, body, dot) = match mode {
-        Some(M::Active) => (0, (255, 170, 0), Some((46, 204, 113))),
-        Some(M::PausedFullscreen) => (1, (255, 170, 0), Some((52, 152, 219))),
-        Some(M::Disabled) => (2, (150, 155, 165), Some((231, 76, 60))),
-        Some(M::Disconnected) => (3, (150, 155, 165), None),
-        None => (4, (255, 170, 0), None),
+    let (slot, dimmed, dot) = match mode {
+        Some(M::Active) => (0, false, Some((46, 204, 113))),
+        Some(M::PausedFullscreen) => (1, false, Some((52, 152, 219))),
+        Some(M::Disabled) => (2, true, Some((231, 76, 60))),
+        Some(M::Disconnected) => (3, true, None),
+        None => (4, false, None),
     };
     let cached = ICONS[slot].load(Ordering::Relaxed);
     if !cached.is_null() {
         return cached;
     }
-    let icon = create_icon(&icon_pixels(body, dot));
+    let icon = create_icon(&icon_pixels(dimmed, dot));
     ICONS[slot].store(icon, Ordering::Relaxed);
     icon
 }
@@ -762,15 +745,21 @@ mod tests {
     use crate::runtime_status::{RuntimeMode, RuntimeStatus};
 
     #[test]
-    fn icon_has_a_soft_gamepad_shape_with_transparent_corners() {
-        let px = icon_pixels((255, 170, 0), None);
+    fn golden_icon_keeps_transparency_and_distinguishes_inactive_status() {
+        let px = icon_pixels(false, None);
         assert_eq!(px.len(), ICON_SIZE * ICON_SIZE);
         let alpha = |x: usize, y: usize| px[y * ICON_SIZE + x] >> 24;
         assert_eq!(alpha(0, 0), 0, "corners stay transparent");
-        assert_eq!(alpha(16, 12), 255, "centre of the body is solid");
-        assert_eq!(alpha(9, 15), 0, "the d-pad is cut out");
+        assert!(alpha(16, 12) >= 250, "centre of the body stays opaque");
+        let dimmed = icon_pixels(true, None);
+        assert_ne!(px, dimmed, "inactive artwork is desaturated");
+        for pixel in dimmed {
+            let r = (pixel >> 16) & 255;
+            assert_eq!(r, (pixel >> 8) & 255);
+            assert_eq!(r, pixel & 255);
+        }
         assert!((0..ICON_SIZE * ICON_SIZE).any(|i| (1..255).contains(&(px[i] >> 24))), "edges are anti-aliased");
-        let dotted = icon_pixels((255, 170, 0), Some((46, 204, 113)));
+        let dotted = icon_pixels(false, Some((46, 204, 113)));
         assert_eq!(dotted[6 * ICON_SIZE + 26] & 0x00FF_FFFF, (46 << 16) | (204 << 8) | 113);
     }
 

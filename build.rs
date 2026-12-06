@@ -49,7 +49,7 @@ BEGIN
       VALUE "FileVersion", "{version}"
       VALUE "ProductName", "Reverse Controller"
       VALUE "ProductVersion", "{version}"
-      VALUE "LegalCopyright", "MIT License"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Controller Companion Rust Contributors; PolyForm Noncommercial 1.0.0"
     END
   END
   BLOCK "VarFileInfo"

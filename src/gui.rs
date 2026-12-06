@@ -5044,7 +5044,7 @@ impl SettingsApp {
                 if ui.button(t("🌐 Project page", "🌐 صفحة المشروع", lang)).clicked() {
                     crate::platform::shell_open(crate::install::PROJECT_URL);
                 }
-                ui.label(egui::RichText::new(t("MIT License", "رخصة MIT", lang)).color(C_DIM));
+                ui.label(egui::RichText::new(t("PolyForm Noncommercial 1.0.0", "رخصة PolyForm للاستخدام غير التجاري 1.0.0", lang)).color(C_DIM));
             });
         });
     }
@@ -5221,7 +5221,8 @@ pub fn run_settings_standalone(
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 740.0])
             .with_min_inner_size([780.0, 560.0])
-            .with_title(SETTINGS_TITLE),
+            .with_title(SETTINGS_TITLE)
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()),
         ..Default::default()
     };
     let eng = engine.clone();
