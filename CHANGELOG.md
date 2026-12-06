@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [v2.0.0] — 2026-12-06
+
+Release packaging of the existing main-branch application, with updated English and Arabic installation/build documentation. No application behavior changes were introduced during release preparation. The changes below were already present on main since v1.3.7.
+
+
 ### A live Buttons page
 - **The Buttons page is now an exploded blueprint.** Every physical control sits in a callout around a drawn controller: leader lines tie each card to its button, a press glows on the pad, and both sticks show their live position. The three layers have their own tabs and a badge that names the layer the pad is physically in right now.
 - **Click any control to open Action Studio.** Buttons and triggers get a press-to-bind keyboard recorder that accepts single keys and chords, a **Repeat while held** switch, and a searchable two-column shortcut library with category filters. Sticks get role cards with invert and flip toggles. The studio stays open while the role is adjusted, and every change lands in the page immediately.
