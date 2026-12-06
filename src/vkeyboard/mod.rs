@@ -55,6 +55,26 @@ pub fn request_vkeyboard_repaint() {
 }
 
 /// The latest keyboard preferences, for code outside the overlay thread.
+static CURRENT_LAYOUT_SIZE: Mutex<(f32, f32)> = Mutex::new((BASE_W, BASE_H));
+fn keyboard_window_size() -> (f32, f32) {
+    CURRENT_LAYOUT_SIZE
+        .lock()
+        .map(|size| *size)
+        .unwrap_or((BASE_W, BASE_H))
+}
+fn natural_window_size(rows: &[Vec<KDef>]) -> (f32, f32) {
+    let (w, h) = layout_px(rows);
+    (w + PAD * 2.0, h + PAD * 2.0)
+}
+
+fn fitting_zoom(requested: f32, native_area: (f32, f32), size: (f32, f32)) -> f32 {
+    requested
+        .clamp(crate::config::KB_SCALE_MIN, crate::config::KB_SCALE_MAX)
+        .min((native_area.0 - 16.0).max(1.0) / size.0)
+        .min((native_area.1 - 16.0).max(1.0) / size.1)
+        .max(0.05)
+}
+
 static CURRENT_PREFS: Mutex<Option<crate::config::KeyboardPrefs>> = Mutex::new(None);
 /// Where the user last dragged or moved the keyboard, in **physical**
 /// virtual-desktop pixels, saved on exit.
@@ -67,7 +87,11 @@ static CURRENT_PREFS: Mutex<Option<crate::config::KeyboardPrefs>> = Mutex::new(N
 static LAST_POSITION: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
 fn current_prefs() -> crate::config::KeyboardPrefs {
-    CURRENT_PREFS.lock().ok().and_then(|g| g.clone()).unwrap_or_default()
+    CURRENT_PREFS
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_default()
 }
 
 /// The position the user last moved the keyboard to in this session.
@@ -126,7 +150,7 @@ pub fn show_keyboard(flag: &Arc<AtomicBool>) {
     let prefs = current_prefs();
     let remembered = last_position().or(prefs.last_position);
     let ((x, y), scale) = opening_origin(&prefs, remembered);
-    let (w, h) = prefs.window_size();
+    let (w, h) = keyboard_window_size();
     let _ = platform::enforce_overlay_style(WINDOW_TITLE, true);
     // Show first, then place: Windows re-evaluates a window's DPI when a
     // *visible* window is moved, and that is what tells winit the display
@@ -135,7 +159,14 @@ pub fn show_keyboard(flag: &Arc<AtomicBool>) {
     // Windows scaling changed drew oversized keys until it was moved again.
     // The window is parked off-screen, so it is never visible at the old spot.
     platform::set_window_visible(WINDOW_TITLE, true);
-    platform::place_window_logical(WINDOW_TITLE, scale, x, y, w.round() as i32, h.round() as i32);
+    platform::place_window_logical(
+        WINDOW_TITLE,
+        scale,
+        x,
+        y,
+        w.round() as i32,
+        h.round() as i32,
+    );
     platform::bring_to_top(WINDOW_TITLE);
     request_vkeyboard_repaint();
 }
@@ -181,7 +212,14 @@ pub fn toggle_radial_menu(flag: Option<Arc<AtomicBool>>) {
                 (wy as f32 + (wh as f32 - want.1) / 2.0).round() as i32,
             );
             platform::set_window_visible(WINDOW_TITLE, true);
-            platform::place_window_logical(WINDOW_TITLE, scale, origin.0, origin.1, want.0 as i32, want.1 as i32);
+            platform::place_window_logical(
+                WINDOW_TITLE,
+                scale,
+                origin.0,
+                origin.1,
+                want.0 as i32,
+                want.1 as i32,
+            );
             let _ = platform::enforce_overlay_style(WINDOW_TITLE, false);
             platform::bring_to_top(WINDOW_TITLE);
         }
@@ -299,6 +337,8 @@ pub struct VKbdApp {
     radial_selected_slice: Option<usize>,
     window_pos: Option<(i32, i32)>,
     typing_target: usize,
+    text_focus: Option<platform::TextFocus>,
+    public_text: bool,
     typed_buffer: String,
     typed_word: String,
     toolbar_focused: bool,
@@ -332,12 +372,28 @@ impl VKbdApp {
     ) -> Self {
         let (screen_w, screen_h) = platform::screen_size();
         let rows = build_layout(lang, Layer::Abc);
-        let goal_x = if rows.len() > 1 { key_center(&rows[1], 0) } else { 0.0 };
+        let goal_x = if rows.len() > 1 {
+            key_center(&rows[1], 0)
+        } else {
+            0.0
+        };
         let left_cursor = (1, 0);
-        let right_col = if rows.len() > 1 && rows[1].len() > 7 { 7 } else { 0 };
+        let right_col = if rows.len() > 1 && rows[1].len() > 7 {
+            7
+        } else {
+            0
+        };
         let right_cursor = (1, right_col);
-        let goal_x_left = if rows.len() > 1 { key_center(&rows[1], left_cursor.1) } else { 0.0 };
-        let goal_x_right = if rows.len() > 1 { key_center(&rows[1], right_cursor.1) } else { 0.0 };
+        let goal_x_left = if rows.len() > 1 {
+            key_center(&rows[1], left_cursor.1)
+        } else {
+            0.0
+        };
+        let goal_x_right = if rows.len() > 1 {
+            key_center(&rows[1], right_cursor.1)
+        } else {
+            0.0
+        };
         let split_mode = prefs.split_mode;
         let window_pos = prefs.last_position.filter(|_| prefs.remember_position);
         Self {
@@ -346,7 +402,7 @@ impl VKbdApp {
             demo,
             prefs,
             lang,
-            last_sys_hkl: 0,
+            last_sys_hkl: platform::active_input_hkl(),
             layer: Layer::Abc,
             shift: ShiftState::Off,
             last_shift_tap: None,
@@ -378,6 +434,8 @@ impl VKbdApp {
             radial_selected_slice: None,
             window_pos,
             typing_target: 0,
+            text_focus: None,
+            public_text: false,
             typed_buffer: String::new(),
             typed_word: String::new(),
             toolbar_focused: false,
@@ -401,6 +459,10 @@ impl VKbdApp {
 
     fn rebuild(&mut self) {
         self.rows = build_layout(self.lang, self.layer);
+        if let Ok(mut size) = CURRENT_LAYOUT_SIZE.lock() {
+            *size = natural_window_size(&self.rows);
+        }
+        self.sized = (0.0, 0.0);
         self.dirty = false;
         self.clamp_cursor();
     }
@@ -423,6 +485,16 @@ impl VKbdApp {
             self.typed_buffer.clear();
             self.typed_word.clear();
         }
+    }
+
+    fn sync_text_focus(&mut self, focus: Option<platform::TextFocus>) {
+        let allowed = focus.as_ref().is_some_and(|f| f.public_text);
+        if focus != self.text_focus || !allowed {
+            self.typed_buffer.clear();
+            self.typed_word.clear();
+        }
+        self.public_text = allowed;
+        self.text_focus = focus;
     }
 
     fn set_cursor(&mut self, r: usize, c: usize) {
@@ -454,9 +526,66 @@ impl VKbdApp {
         self.cursor = (2, 4);
         self.radial_selected_slice = None;
         self.key.release_all();
+        if let Ok(mut nav) = self.nav.lock() {
+            nav.clear_pending_input();
+        }
+        self.typed_buffer.clear();
+        self.typed_word.clear();
         if self.layer != Layer::Abc {
             self.layer = Layer::Abc;
             self.dirty = true;
+        }
+    }
+
+    fn apply_live_prefs(&mut self, prefs: crate::config::KeyboardPrefs) {
+        if self.split_mode != prefs.split_mode {
+            self.split_mode = prefs.split_mode;
+            self.toolbar_focused = false;
+            self.repeat = None;
+            if let Ok(mut nav) = self.nav.lock() {
+                nav.clear_pending_input();
+                nav.split_mode = self.split_mode;
+            }
+        }
+        self.prefs = prefs;
+        self.dirty = true;
+        self.sized = (0.0, 0.0);
+    }
+
+    /// eframe's logic callback also runs while its native window is hidden.
+    /// Keep cancellation, preferences and shutdown independent of painting.
+    fn background_tick(&mut self, ctx: &egui::Context) {
+        if !self.running.load(Ordering::Relaxed) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let prefs = LIVE_PREFS.lock().ok().and_then(|mut prefs| prefs.take());
+        if let Some(prefs) = prefs {
+            self.apply_live_prefs(prefs);
+            let zoom = self
+                .prefs
+                .scale
+                .clamp(crate::config::KB_SCALE_MIN, crate::config::KB_SCALE_MAX);
+            if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+                ctx.set_zoom_factor(zoom);
+                platform::set_overlay_fit_zoom(zoom);
+                self.invalidate_open_geometry();
+            }
+            ctx.request_repaint();
+        }
+        if !self.visible.load(Ordering::SeqCst) {
+            if self.shown || !self.parked {
+                self.reset_transient();
+                self.shown = false;
+                self.parked = true;
+                self.sized = (0.0, 0.0);
+            }
+            if let Ok(mut nav) = self.nav.lock() {
+                nav.split_mode = false;
+                nav.radial_active = false;
+                nav.grid_nav_active = false;
+            }
+            ctx.request_repaint_after(IDLE_REPAINT);
         }
     }
 
@@ -475,7 +604,7 @@ impl VKbdApp {
     fn tap_key(&mut self, k: NavKey) {
         crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
         crate::engine::trigger_haptic(7500, 9500, 0.022);
-        let mods = self.armed_mods();
+        let mods = self.physical_mods();
         for m in &mods {
             self.key.down(*m);
         }
@@ -493,6 +622,7 @@ impl VKbdApp {
         let mods = self.armed_mods();
         if !mods.is_empty() {
             if let Some(vk) = layout::char_to_nav_key(ch) {
+                let mods = self.physical_mods();
                 for m in &mods {
                     self.key.down(*m);
                 }
@@ -517,12 +647,15 @@ impl VKbdApp {
 
     /// Remember the word just finished, if the user allows learning.
     fn commit_word(&mut self) {
-        if self.prefs.learn_words && !self.typed_word.is_empty() {
+        if self.public_text && self.prefs.learn_words && !self.typed_word.is_empty() {
             crate::predict::learn(&self.typed_word);
         }
     }
 
     pub fn execute_action(&mut self, act: Act) {
+        if !self.public_text && matches!(act, Act::ClearTyped | Act::AcceptPrediction(_)) {
+            return;
+        }
         let ends_word = match act {
             Act::Space | Act::Enter | Act::ShiftEnter | Act::Tab => true,
             Act::Char(c, _) => !c.is_alphabetic() && c != '\'',
@@ -546,7 +679,10 @@ impl VKbdApp {
                 | Act::ShowDesktop
                 | Act::CloseActiveWindow
         ) || ((self.ctrl || self.alt || self.altgr)
-            && matches!(act, Act::Char(..) | Act::CharOrStr(..) | Act::Backspace | Act::Space | Act::Str(_)))
+            && matches!(
+                act,
+                Act::Char(..) | Act::CharOrStr(..) | Act::Backspace | Act::Space | Act::Str(_)
+            ))
         {
             self.typed_word.clear();
             self.typed_buffer.clear();
@@ -579,7 +715,11 @@ impl VKbdApp {
                 if !mods.is_empty() && (s == "لا" || s == "لآ") {
                     self.tap_key(NavKey::B);
                 } else {
-                    let out = if self.shift.on() && s == "لا" { "لآ" } else { s };
+                    let out = if self.shift.on() && s == "لا" {
+                        "لآ"
+                    } else {
+                        s
+                    };
                     self.key.send_str(out);
                     self.release_oneshots();
                     self.typed_buffer.push_str(out);
@@ -618,7 +758,7 @@ impl VKbdApp {
             }
             Act::Tab => {
                 self.tap_key(NavKey::Tab);
-                self.typed_buffer.push('\t');
+                self.typed_buffer.clear();
                 self.typed_word.clear();
             }
             Act::Space => {
@@ -689,11 +829,19 @@ impl VKbdApp {
                 self.press_with(NavKey::LControl, NavKey::Z);
             }
             Act::Redo | Act::DeleteWord => {
-                let key = if act == Act::Redo { NavKey::Y } else { NavKey::Backspace };
+                let key = if act == Act::Redo {
+                    NavKey::Y
+                } else {
+                    NavKey::Backspace
+                };
                 self.press_with(NavKey::LControl, key);
             }
             Act::EditTools => {
-                self.layer = if self.layer == Layer::Edit { Layer::Abc } else { Layer::Edit };
+                self.layer = if self.layer == Layer::Edit {
+                    Layer::Abc
+                } else {
+                    Layer::Edit
+                };
                 self.dirty = true;
             }
             Act::SelectAll => {
@@ -726,15 +874,20 @@ impl VKbdApp {
                 self.typed_buffer.clear();
                 self.typed_word.clear();
             }
-            Act::AcceptPrediction(word) => {
-                if self.typed_word.is_empty()
-                    || !crate::predict::predict(&self.typed_word, self.lang == Lang::Ar, 3).contains(&word)
-                {
+            Act::AcceptPrediction(token) => {
+                if self.typed_word.is_empty() {
                     return;
                 }
+                let Some(word) = crate::predict::resolve_prediction(
+                    &self.typed_word,
+                    self.lang == Lang::Ar,
+                    token,
+                ) else {
+                    return;
+                };
                 self.release_oneshots();
                 if self.prefs.learn_words {
-                    crate::predict::learn(word);
+                    crate::predict::learn(&word);
                 }
                 let count = self.typed_word.chars().count();
                 if count > 0 {
@@ -742,11 +895,11 @@ impl VKbdApp {
                     crate::engine::trigger_haptic(7500, 9500, 0.022);
                     self.key.tap_repeated(NavKey::Backspace, count);
                 }
-                self.key.send_str(word);
+                self.key.send_str(&word);
                 for _ in 0..count {
                     self.typed_buffer.pop();
                 }
-                self.typed_buffer.push_str(word);
+                self.typed_buffer.push_str(&word);
                 self.typed_word.clear();
             }
             Act::ToggleSplitMode => {
@@ -756,6 +909,10 @@ impl VKbdApp {
                 crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
                 crate::engine::trigger_haptic(10000, 14000, 0.04);
             }
+        }
+        if !self.public_text || self.typed_buffer.len() > 16384 {
+            self.typed_buffer.clear();
+            self.typed_word.clear();
         }
     }
 
@@ -794,6 +951,24 @@ impl VKbdApp {
     }
 
     fn perform_in_context(&mut self, act: Act) {
+        // Check again immediately before a key: focus may change between frames.
+        #[cfg(not(test))]
+        self.sync_text_focus(platform::focused_text_context());
+        #[cfg(not(test))]
+        {
+            let expected = match act {
+                Act::ClearTyped => Some(self.typed_buffer.as_str()),
+                Act::AcceptPrediction(_) => Some(self.typed_word.as_str()),
+                _ => None,
+            };
+            if let Some(text) = expected {
+                if !platform::can_erase_before_caret(text) {
+                    self.typed_buffer.clear();
+                    self.typed_word.clear();
+                    return;
+                }
+            }
+        }
         let sends_input = matches!(
             act,
             Act::Char(_, _)
@@ -823,13 +998,19 @@ impl VKbdApp {
         if sends_input {
             let cur = platform::foreground_hwnd();
             let ov = platform::overlay_hwnd();
-            if cur == 0 || (ov != 0 && cur == ov) || (self.typing_target != 0 && cur != self.typing_target) {
+            if cur == 0
+                || (ov != 0 && cur == ov)
+                || (self.typing_target != 0 && cur != self.typing_target)
+            {
                 platform::restore_foreground();
             }
         }
         self.execute_action(act);
         if TRACE.load(Ordering::Relaxed) {
-            eprintln!("[vkeyboard] key {act:?} -> fg={}", platform::foreground_hwnd());
+            eprintln!(
+                "[vkeyboard] input dispatched -> fg={}",
+                platform::foreground_hwnd()
+            );
         }
     }
 
@@ -840,6 +1021,14 @@ impl VKbdApp {
         self.ctrl = false;
         self.alt = false;
         self.altgr = false;
+    }
+
+    fn physical_mods(&self) -> Vec<NavKey> {
+        let mut mods = self.armed_mods();
+        if self.shift.on() {
+            mods.push(NavKey::LShift);
+        }
+        mods
     }
 
     fn armed_mods(&self) -> Vec<NavKey> {
@@ -895,26 +1084,46 @@ impl VKbdApp {
             let is_ar = self.lang == Lang::Ar;
             let preds = crate::predict::predict(&self.typed_word, is_ar, 1);
             if let Some(top) = preds.first() {
-                let leaked = intern(top);
-                self.perform_in_context(Act::AcceptPrediction(leaked));
+                self.perform_in_context(Act::AcceptPrediction(crate::predict::prediction_token(
+                    top,
+                )));
                 self.perform_in_context(Act::Space);
             }
         }
+    }
+
+    fn invalidate_open_geometry(&mut self) {
+        self.parked = false;
+        self.shown = false;
+        self.sized = (0.0, 0.0);
+        self.last_placed_pos = None;
     }
 
     fn switch_to_keyboard(&mut self, ctx: &egui::Context) {
         OVERLAY_MODE.store(0, Ordering::SeqCst);
         self.mode = OverlayMode::Keyboard;
         self.dirty = true;
-        let (w, h) = self.prefs.window_size();
+        if self.dirty {
+            self.rebuild();
+        }
+        let (w, h) = natural_window_size(&self.rows);
         let remembered = self.window_pos.or(self.prefs.last_position);
         let ((ox, oy), scale) = opening_origin(&self.prefs, remembered);
         self.sized = (w, h);
-        platform::place_window_logical(WINDOW_TITLE, scale, ox, oy, w.round() as i32, h.round() as i32);
+        platform::place_window_logical(
+            WINDOW_TITLE,
+            scale,
+            ox,
+            oy,
+            w.round() as i32,
+            h.round() as i32,
+        );
         let _ = platform::enforce_overlay_style(WINDOW_TITLE, true);
         platform::bring_to_top(WINDOW_TITLE);
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
-        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(ox as f32, oy as f32)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+            ox as f32, oy as f32,
+        )));
         self.shown = true;
         self.parked = false;
         if let Ok(mut g) = self.nav.lock() {
@@ -1048,7 +1257,23 @@ impl VKbdApp {
         }
         let (mut r, mut c) = self.cursor;
 
-        if n.reposition_toggle > 0 {
+        if n.close > 0 || n.hide > 0 {
+            self.hide();
+            return true;
+        }
+        if n.toggle_split > 0 {
+            if n.toggle_split % 2 == 1 {
+                self.execute_action(Act::ToggleSplitMode);
+            }
+            self.toolbar_focused = false;
+            self.repositioning = false;
+            if let Ok(mut nav) = self.nav.lock() {
+                nav.is_repositioning = false;
+                nav.split_mode = self.split_mode;
+            }
+        }
+
+        if n.reposition_toggle % 2 == 1 && n.toggle_split == 0 {
             self.repositioning = !self.repositioning;
             crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
             crate::engine::trigger_haptic(8000, 11000, 0.03);
@@ -1101,21 +1326,16 @@ impl VKbdApp {
             if max_cols == 0 {
                 self.toolbar_focused = false;
             } else {
-                let wanted = if !self.typed_word.is_empty()
-                    && !self.typed_buffer.is_empty()
-                    && max_cols > 1
-                {
-                    1
-                } else {
-                    0
-                };
+                let wanted =
+                    if !self.typed_word.is_empty() && !self.typed_buffer.is_empty() && max_cols > 1
+                    {
+                        1
+                    } else {
+                        0
+                    };
                 self.toolbar_col = wanted.min(max_cols - 1);
             }
         } else {
-            if n.toggle_split > 0 {
-                self.execute_action(Act::ToggleSplitMode);
-            }
-
             if self.split_mode {
                 let (mut lr, mut lc) = self.left_cursor;
                 let (mut rr, mut rc) = self.right_cursor;
@@ -1152,23 +1372,40 @@ impl VKbdApp {
                 if n.ry != 0 {
                     rr = wrap(rr as i32 + n.ry, nrows) as usize;
                     let mid = self.rows[rr].len() / 2;
-                    rc = nearest_col_clamped(&self.rows[rr], self.goal_x_right, mid, self.rows[rr].len());
+                    rc = nearest_col_clamped(
+                        &self.rows[rr],
+                        self.goal_x_right,
+                        mid,
+                        self.rows[rr].len(),
+                    );
                     self.last_cursor_moved = 1;
                 }
 
                 self.left_cursor = (lr, lc);
                 self.right_cursor = (rr, rc);
 
-                let select_left = n.select_left > 0 || (n.select > 0 && self.last_cursor_moved == 0);
-                let select_right = n.select_right > 0 || (n.select > 0 && self.last_cursor_moved == 1);
-                if select_left {
+                let select_left = n
+                    .select_left
+                    .saturating_add(if self.last_cursor_moved == 0 {
+                        n.select
+                    } else {
+                        0
+                    });
+                let select_right = n
+                    .select_right
+                    .saturating_add(if self.last_cursor_moved == 1 {
+                        n.select
+                    } else {
+                        0
+                    });
+                for _ in 0..select_left {
                     if let Some(kd) = self.rows.get(lr).and_then(|row| row.get(lc)) {
                         let a = kd.act;
                         self.flash = Some(((lr, lc), Instant::now()));
                         self.perform_in_context(a);
                     }
                 }
-                if select_right {
+                for _ in 0..select_right {
                     if let Some(kd) = self.rows.get(rr).and_then(|row| row.get(rc)) {
                         let a = kd.act;
                         self.flash = Some(((rr, rc), Instant::now()));
@@ -1196,7 +1433,11 @@ impl VKbdApp {
                         // them types a character. Holding down a modifier
                         // must not latch it on and off once per queued press,
                         // though: only keys that repeat on the grid do.
-                        let presses = if repeatable(a) { n.select } else { n.select.min(1) };
+                        let presses = if repeatable(a) {
+                            n.select
+                        } else {
+                            n.select.min(1)
+                        };
                         for _ in 0..presses {
                             self.flash = Some(((fr, fc), Instant::now()));
                             self.perform_in_context(a);
@@ -1207,7 +1448,7 @@ impl VKbdApp {
         }
 
         // Global controller shortcuts — active everywhere on the keyboard:
-        if n.layer > 0 {
+        for _ in 0..n.layer {
             crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
             crate::engine::trigger_haptic(8000, 11000, 0.03);
             self.layer = match self.layer {
@@ -1222,7 +1463,7 @@ impl VKbdApp {
             crate::engine::trigger_haptic(7500, 9500, 0.025);
             self.tap_shift();
         }
-        if n.lang > 0 {
+        for _ in 0..n.lang {
             self.perform_in_context(Act::Lang);
             crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
             crate::engine::trigger_haptic(10000, 14000, 0.04);
@@ -1233,26 +1474,26 @@ impl VKbdApp {
             self.typed_buffer.clear();
             self.typed_word.clear();
         }
-        for _ in 0..n.caret_left.min(4) {
+        for _ in 0..n.caret_left {
             crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
             crate::engine::trigger_haptic(6000, 8000, 0.02);
             self.perform_in_context(Act::Key(NavKey::Left));
         }
-        for _ in 0..n.caret_right.min(4) {
+        for _ in 0..n.caret_right {
             crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
             crate::engine::trigger_haptic(6000, 8000, 0.02);
             self.perform_in_context(Act::Key(NavKey::Right));
         }
-        for _ in 0..n.backspace.min(2) {
+        for _ in 0..n.backspace {
             self.perform_in_context(Act::Backspace);
         }
-        for _ in 0..n.delete_word.min(2) {
+        for _ in 0..n.delete_word {
             self.perform_in_context(Act::DeleteWord);
         }
-        for _ in 0..n.space.min(2) {
+        for _ in 0..n.space {
             self.perform_in_context(Act::Space);
         }
-        for _ in 0..n.accept_prediction.min(2) {
+        for _ in 0..n.accept_prediction {
             self.accept_top_prediction();
         }
         for _ in 0..n.enter {
@@ -1270,20 +1511,39 @@ impl VKbdApp {
 }
 
 impl eframe::App for VKbdApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.background_tick(ctx);
+    }
+
     /// Fully transparent, so only the painted panel or circle is visible
     /// (eframe's default is a translucent dark grey that fills the window).
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &root_ui.ctx().clone();
         if !self.running.load(Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
         self.sync_typing_target(platform::foreground_hwnd());
+        if self.visible.load(Ordering::SeqCst) {
+            self.sync_text_focus(platform::focused_text_context());
+        } else {
+            self.sync_text_focus(None);
+        }
         let pointer_delta = ctx.input(|i| i.pointer.delta().length());
-        let pointer_down = ctx.input(|i| i.pointer.primary_pressed() || i.pointer.primary_down() || i.pointer.any_pressed() || i.pointer.any_down());
+        let pointer_down = ctx.input(|i| {
+            i.pointer.primary_pressed()
+                || i.pointer.primary_down()
+                || i.pointer.any_pressed()
+                || i.pointer.any_down()
+        });
+        if platform::is_physical_mouse_button_down() {
+            self.typed_buffer.clear();
+            self.typed_word.clear();
+        }
         if pointer_delta > 0.2 || pointer_down {
             self.grid_nav_active = false;
             if let Ok(mut g) = self.nav.lock() {
@@ -1313,30 +1573,6 @@ impl eframe::App for VKbdApp {
             }
         }
 
-        if let Ok(mut lock) = LIVE_PREFS.lock() {
-            if let Some(new_prefs) = lock.take() {
-                self.prefs = new_prefs;
-                self.dirty = true;
-                self.sized = (0.0, 0.0);
-                // The new prefs may carry a different UI zoom. Egui lays the
-                // frame out with the current point-to-pixel factor but applies
-                // a zoom change to the window commands at the end of it, so
-                // resizing now would disagree with what is drawn. Park the
-                // change until the next frame instead; `sized` was cleared so
-                // that frame places and resizes with the new zoom.
-                let zoom = self
-                    .prefs
-                    .scale
-                    .clamp(crate::config::KB_SCALE_MIN, crate::config::KB_SCALE_MAX);
-                if (ctx.zoom_factor() - zoom).abs() > 0.001 {
-                    ctx.set_zoom_factor(zoom);
-                    crate::platform::set_overlay_zoom(zoom);
-                    ctx.request_repaint();
-                    return;
-                }
-            }
-        }
-
         if self.dirty {
             self.rebuild();
         }
@@ -1356,7 +1592,7 @@ impl eframe::App for VKbdApp {
         let generation = SHOW_GENERATION.load(Ordering::SeqCst);
         if generation != self.show_generation {
             self.show_generation = generation;
-            self.parked = false;
+            self.invalidate_open_geometry();
         }
 
         let vis = self.visible.load(Ordering::SeqCst);
@@ -1406,6 +1642,28 @@ impl eframe::App for VKbdApp {
             Some((x, y)) => platform::logical_area_at_physical(x, y),
             None => platform::logical_area_active(),
         };
+        // A saved size can be larger than this monitor (or become too large
+        // after a DPI change). Fit the complete layout, keeping the saved
+        // preference so it can be restored on a larger monitor.
+        let current_zoom = ctx.zoom_factor();
+        let area_zoom = platform::overlay_zoom();
+        let desired_size = if self.mode == OverlayMode::Keyboard {
+            natural_window_size(&self.rows)
+        } else {
+            (430.0, 430.0)
+        };
+        let zoom = fitting_zoom(
+            self.prefs.scale,
+            (ww as f32 * area_zoom, wh as f32 * area_zoom),
+            desired_size,
+        );
+        if (zoom - current_zoom).abs() > 0.001 || (zoom - area_zoom).abs() > 0.001 {
+            platform::set_overlay_fit_zoom(zoom);
+            ctx.set_zoom_factor(zoom);
+            self.invalidate_open_geometry();
+            ctx.request_repaint();
+            return;
+        }
         let (sw, sh) = (ww as f32, wh as f32);
         if (sw, sh) != self.screen {
             self.screen = (sw, sh);
@@ -1449,7 +1707,10 @@ impl eframe::App for VKbdApp {
             {
                 self.sized = want;
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(want.0, want.1)));
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(origin.0 as f32, origin.1 as f32)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                    origin.0 as f32,
+                    origin.1 as f32,
+                )));
             }
             self.shown = true;
             platform::bring_to_top(WINDOW_TITLE);
@@ -1457,11 +1718,11 @@ impl eframe::App for VKbdApp {
             let mut radial_choice = None;
             egui::CentralPanel::default()
                 .frame(
-                    egui::Frame::none()
+                    egui::Frame::NONE
                         .fill(egui::Color32::TRANSPARENT)
-                        .inner_margin(egui::Margin::same(0.0)),
+                        .inner_margin(egui::Margin::same(0)),
                 )
-                .show(ctx, |ui| {
+                .show_inside(root_ui, |ui| {
                     radial_choice =
                         paint_radial_menu(ui, ui.max_rect(), self.radial_selected_slice);
                 });
@@ -1489,9 +1750,7 @@ impl eframe::App for VKbdApp {
             return;
         }
 
-        let (content_w, content_h) = layout_px(&self.rows);
-        let win_w = content_w + PAD * 2.0;
-        let win_h = content_h + PAD * 2.0;
+        let (win_w, win_h) = natural_window_size(&self.rows);
         // The window is sized in points. `scale` is applied as a UI zoom by
         // egui, so the layout must stay at its natural size here; multiplying
         // it again would make a larger window that still draws small keys.
@@ -1577,7 +1836,8 @@ impl eframe::App for VKbdApp {
         }
 
         let pos_changed = self.last_placed_pos != Some(origin);
-        if self.drag_anchor.is_none() && !self.repositioning
+        if self.drag_anchor.is_none()
+            && !self.repositioning
             && (!self.shown || self.sized != want || pos_changed || self.frame.is_multiple_of(90))
         {
             let ok = platform::place_window_logical(
@@ -1592,7 +1852,10 @@ impl eframe::App for VKbdApp {
                 self.sized = want;
                 self.last_placed_pos = Some(origin);
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(want.0, want.1)));
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(origin.0 as f32, origin.1 as f32)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                    origin.0 as f32,
+                    origin.1 as f32,
+                )));
             }
         }
 
@@ -1622,20 +1885,18 @@ impl eframe::App for VKbdApp {
 
         egui::CentralPanel::default()
             .frame(
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(C_PANEL)
                     .stroke(egui::Stroke::new(1.0_f32, C_PANEL_BORDER))
-                    .rounding(egui::Rounding::same(14.0))
-                    .inner_margin(egui::Margin::same(PAD)),
+                    .corner_radius(egui::CornerRadius::same(14))
+                    .inner_margin(egui::Margin::same(PAD as i8)),
             )
-            .show(ctx, |ui| {
+            .show_inside(root_ui, |ui| {
                 let area = ui.max_rect();
                 let chrome = paint_chrome(
                     ui,
                     area,
                     &ChromeStatus {
-                        lang: self.lang,
-                        layer: self.layer,
                         shift: self.shift,
                         caps: self.caps,
                         ctrl: self.ctrl,
@@ -1698,11 +1959,16 @@ impl eframe::App for VKbdApp {
                     let mut x = area.left();
                     for (ci, kd) in row.iter().enumerate() {
                         let w = key_px_w(kd.w);
-                        let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, KEY_H));
+                        let rect =
+                            egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, KEY_H));
                         let (active, locked) = self.key_state(kd.act);
-                        let is_cursor = self.grid_nav_active && !self.split_mode && self.cursor == (ri, ci);
-                        let split_left = self.grid_nav_active && self.split_mode && self.left_cursor == (ri, ci);
-                        let split_right = self.grid_nav_active && self.split_mode && self.right_cursor == (ri, ci);
+                        let is_cursor =
+                            self.grid_nav_active && !self.split_mode && self.cursor == (ri, ci);
+                        let split_left =
+                            self.grid_nav_active && self.split_mode && self.left_cursor == (ri, ci);
+                        let split_right = self.grid_nav_active
+                            && self.split_mode
+                            && self.right_cursor == (ri, ci);
 
                         let kv = KeyView {
                             label: shown_label(kd, self.shift.on(), self.caps),
@@ -1750,11 +2016,21 @@ impl eframe::App for VKbdApp {
                 (wx as f32 + (ww as f32 - want.0) / 2.0).round() as i32,
                 (wy as f32 + (wh as f32 - want.1) / 2.0).round() as i32,
             );
-            platform::place_window_logical(WINDOW_TITLE, scale, origin.0, origin.1, want.0 as i32, want.1 as i32);
+            platform::place_window_logical(
+                WINDOW_TITLE,
+                scale,
+                origin.0,
+                origin.1,
+                want.0 as i32,
+                want.1 as i32,
+            );
             let _ = platform::enforce_overlay_style(WINDOW_TITLE, false);
             platform::bring_to_top(WINDOW_TITLE);
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(want.0, want.1)));
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(origin.0 as f32, origin.1 as f32)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                origin.0 as f32,
+                origin.1 as f32,
+            )));
             if let Ok(mut g) = self.nav.lock() {
                 g.radial_active = true;
                 g.grid_nav_active = false;
@@ -1794,7 +2070,11 @@ impl eframe::App for VKbdApp {
             self.flash = Some(((r, c), now));
             pending = Some(act);
             self.repeat = if repeatable(act) && mouse_down {
-                Some(Repeat { pos: (r, c), act, next: now + REPEAT_DELAY })
+                Some(Repeat {
+                    pos: (r, c),
+                    act,
+                    next: now + REPEAT_DELAY,
+                })
             } else {
                 None
             };
@@ -1839,22 +2119,13 @@ impl eframe::App for VKbdApp {
             }
             if drag.dragged() {
                 if let (Some(a), Some(p)) = (self.drag_anchor, ptr) {
-                    let cur = (
-                        win_origin.0 + p.x * ppp,
-                        win_origin.1 + p.y * ppp,
-                    );
+                    let cur = (win_origin.0 + p.x * ppp, win_origin.1 + p.y * ppp);
                     // Clamp against the monitor under the pointer, in physical
                     // pixels: that is the screen the window is being taken to.
-                    let (ax, ay, aw, ah) =
-                        platform::work_area_at(cur.0 as i32, cur.1 as i32);
+                    let (ax, ay, aw, ah) = platform::work_area_at(cur.0 as i32, cur.1 as i32);
                     let max_px = (ax as f32 + aw as f32 - want.0 * ppp).max(ax as f32);
                     let max_py = (ay as f32 + ah as f32 - want.1 * ppp).max(ay as f32);
-                    let (nx, ny) = dragged_origin(
-                        a,
-                        cur,
-                        (ax as f32, ay as f32),
-                        (max_px, max_py),
-                    );
+                    let (nx, ny) = dragged_origin(a, cur, (ax as f32, ay as f32), (max_px, max_py));
                     if self.window_pos != Some((nx, ny)) {
                         self.window_pos = Some((nx, ny));
                         // A click on the title bar without movement is not a
@@ -1871,7 +2142,10 @@ impl eframe::App for VKbdApp {
             self.drag_anchor = None;
         }
 
-        let busy = self.repeat.is_some() || flash_pos.is_some() || self.drag_anchor.is_some() || self.repositioning;
+        let busy = self.repeat.is_some()
+            || flash_pos.is_some()
+            || self.drag_anchor.is_some()
+            || self.repositioning;
         ctx.request_repaint_after(Duration::from_millis(if busy { 16 } else { 33 }));
     }
 }
@@ -1885,12 +2159,17 @@ pub fn spawn(
 ) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>) {
     let flag = Arc::new(AtomicBool::new(start_visible));
     let arabic = prefs.start_arabic;
+    let opening_size = natural_window_size(&build_layout(lang_of(arabic), Layer::Abc));
+    if let Ok(mut size) = CURRENT_LAYOUT_SIZE.lock() {
+        *size = opening_size;
+    }
     crate::platform::set_overlay_zoom(prefs.scale);
     if let Ok(mut g) = CURRENT_PREFS.lock() {
         *g = Some(prefs.clone());
     }
     crate::platform::log_debug(&format!(
-        "[vkeyboard] spawn() called: start_visible={start_visible} demo={demo}"
+        "[vkeyboard] spawn() called: start_visible={start_visible} demo={demo} ui_access={}",
+        crate::file_security::has_ui_access()
     ));
     let handle = {
         let flag = flag.clone();
@@ -1899,10 +2178,10 @@ pub fn spawn(
             crate::platform::attach_to_interactive_desktop();
             crate::platform::log_debug("[vkeyboard] thread started, configuring eframe...");
             let options = eframe::NativeOptions {
-                renderer: eframe::Renderer::Wgpu,
+                renderer: crate::gui::graphics_renderer(),
                 viewport: egui::ViewportBuilder::default()
                     .with_title(WINDOW_TITLE)
-                    .with_inner_size([BASE_W, BASE_H])
+                    .with_inner_size([opening_size.0, opening_size.1])
                     .with_position([-4000.0, -4000.0])
                     .with_always_on_top()
                     .with_visible(start_visible)
@@ -1934,17 +2213,19 @@ pub fn spawn(
                             .clamp(crate::config::KB_SCALE_MIN, crate::config::KB_SCALE_MAX),
                     );
                     let _ = crate::platform::enforce_overlay_style(WINDOW_TITLE, false);
-                    Box::new(VKbdApp::new(
+                    Ok(Box::new(VKbdApp::new(
                         flag.clone(),
                         nav.clone(),
                         lang_of(arabic),
                         demo,
                         prefs.clone(),
                         run_clone,
-                    ))
+                    )))
                 }),
             );
-            crate::platform::log_debug(&format!("[vkeyboard] eframe::run_native finished: {res:?}"));
+            crate::platform::log_debug(&format!(
+                "[vkeyboard] eframe::run_native finished: {res:?}"
+            ));
             if let Err(e) = res {
                 eprintln!("[vkeyboard] eframe error: {e}");
             }
@@ -1957,7 +2238,7 @@ fn lang_of(arabic: bool) -> Lang {
     if arabic {
         Lang::Ar
     } else {
-        Lang::En
+        platform::active_input_language().unwrap_or(Lang::En)
     }
 }
 
@@ -1973,7 +2254,7 @@ pub fn install_fonts(ctx: &egui::Context) {
         if let Ok(data) = std::fs::read(path) {
             fonts
                 .font_data
-                .insert(name.to_string(), egui::FontData::from_owned(data));
+                .insert(name.to_string(), egui::FontData::from_owned(data).into());
             loaded.push(name.to_string());
         }
     }
@@ -1999,7 +2280,10 @@ mod tests {
         // move the window 10 pixels. The earlier code mixed in the display
         // scale, so on a scaled display the window jumped by its own origin on
         // the first frame and then ran away from the pointer.
-        let anchor = DragAnchor { cursor: (140.0, 300.0), origin: (100.0, 600.0) };
+        let anchor = DragAnchor {
+            cursor: (140.0, 300.0),
+            origin: (100.0, 600.0),
+        };
         assert_eq!(
             dragged_origin(anchor, (150.0, 290.0), (0.0, 0.0), (1530.0, 1000.0)),
             (110, 590)
@@ -2025,10 +2309,20 @@ mod tests {
         // The distance covered in a second must not depend on the frame rate:
         // one second of 100 Hz frames and one second of 50 Hz frames end at
         // the same place.
-        let fast: f32 = (0..100).map(|_| reposition_delta(32767.0, 0.0, zone, 0.01).0).sum();
-        let slow: f32 = (0..50).map(|_| reposition_delta(32767.0, 0.0, zone, 0.02).0).sum();
-        assert!((fast - slow).abs() < 1.0, "frame rate changed the speed: {fast} vs {slow}");
-        assert!((fast - 900.0).abs() < 5.0, "full push should be ~900 points/s, got {fast}");
+        let fast: f32 = (0..100)
+            .map(|_| reposition_delta(32767.0, 0.0, zone, 0.01).0)
+            .sum();
+        let slow: f32 = (0..50)
+            .map(|_| reposition_delta(32767.0, 0.0, zone, 0.02).0)
+            .sum();
+        assert!(
+            (fast - slow).abs() < 1.0,
+            "frame rate changed the speed: {fast} vs {slow}"
+        );
+        assert!(
+            (fast - 900.0).abs() < 5.0,
+            "full push should be ~900 points/s, got {fast}"
+        );
 
         // A long stall must not teleport the keyboard across the screen.
         assert_eq!(
@@ -2051,7 +2345,8 @@ mod tests {
     fn toolbar_columns_match_the_actions_the_controller_runs() {
         // The painter and the controller build the same list; a mismatch here
         // means the highlighted button and the executed button differ.
-        for (buffer, word) in [("", ""), ("hel", "hel"), ("hello ", ""), ("مرحبا", "مرحبا")] {
+        for (buffer, word) in [("", ""), ("hel", "hel"), ("hello ", ""), ("مرحبا", "مرحبا")]
+        {
             for lang in [Lang::En, Lang::Ar] {
                 let (has_clear, items) = action_items(buffer, word, lang);
                 let mut app = VKbdApp::new(
@@ -2101,8 +2396,7 @@ mod tests {
         // frame draws, and the Abc layer is what opens first, so the default
         // layout must match it exactly or the window visibly resizes on open.
         // Key widths are fractions of a pixel, so allow the rounding the
-        // drawing code also sees. The Arabic layout is wider than `BASE` and
-        // is sized from the layout on the first frame.
+        // drawing code also sees. Both languages now use the same canvas.
         for layer in [Layer::Abc, Layer::Num, Layer::Edit] {
             let (w, h) = layout_px(&build_layout(Lang::En, layer));
             let (w, h) = (w + PAD * 2.0, h + PAD * 2.0);
@@ -2111,8 +2405,14 @@ mod tests {
                 "English {layer:?} is {w}x{h}, larger than {BASE_W}x{BASE_H}"
             );
             if layer == Layer::Abc {
-                assert!((w - BASE_W).abs() < 0.1, "width {w} does not match {BASE_W}");
-                assert!((h - BASE_H).abs() < 0.1, "height {h} does not match {BASE_H}");
+                assert!(
+                    (w - BASE_W).abs() < 0.1,
+                    "width {w} does not match {BASE_W}"
+                );
+                assert!(
+                    (h - BASE_H).abs() < 0.1,
+                    "height {h} does not match {BASE_H}"
+                );
             }
         }
     }
@@ -2123,7 +2423,16 @@ mod tests {
             let rows = build_layout(lang, Layer::Edit);
             assert_eq!(rows.len(), 5);
             let actions: Vec<_> = rows.iter().flatten().map(|key| key.act).collect();
-            for act in [Act::Copy, Act::Paste, Act::Cut, Act::Undo, Act::Redo, Act::DeleteWord, Act::SelectAll, Act::EditTools] {
+            for act in [
+                Act::Copy,
+                Act::Paste,
+                Act::Cut,
+                Act::Undo,
+                Act::Redo,
+                Act::DeleteWord,
+                Act::SelectAll,
+                Act::EditTools,
+            ] {
                 assert!(actions.contains(&act), "missing {act:?}");
             }
             let (width, height) = layout_px(&rows);
@@ -2172,7 +2481,10 @@ mod tests {
             let w = layout::widths(&rows);
             let first = w[0];
             for x in w {
-                assert!((x - first).abs() < 0.001, "{lang:?}/{layer:?}: row width {x} != {first}");
+                assert!(
+                    (x - first).abs() < 0.001,
+                    "{lang:?}/{layer:?}: row width {x} != {first}"
+                );
             }
         }
     }
@@ -2183,7 +2495,10 @@ mod tests {
             let rows = build_layout(lang, layer);
             let first = row_px(&rows[0]);
             for r in &rows {
-                assert!((row_px(r) - first).abs() < 0.01, "{lang:?}/{layer:?} px width mismatch");
+                assert!(
+                    (row_px(r) - first).abs() < 0.01,
+                    "{lang:?}/{layer:?} px width mismatch"
+                );
             }
             assert!((layout_px(&rows).0 - first).abs() < 0.01);
         }
@@ -2197,7 +2512,10 @@ mod tests {
         // stay on the layout.
         let editing = layout::editing_layer(Lang::En);
         assert!(
-            editing.iter().flatten().any(|k| matches!(k.act, Act::Hints)),
+            editing
+                .iter()
+                .flatten()
+                .any(|k| matches!(k.act, Act::Hints)),
             "the editing layer must keep a key that shows the cheat sheet"
         );
         let bottom = layout::bottom_row(Lang::En, false);
@@ -2233,17 +2551,41 @@ mod tests {
         // Number row: ذ is the leftmost key of the row (OEM_3), left of "1".
         ("\u{0630}", "`"),
         // Row 2.
-        ("\u{0636}", "q"), ("\u{0635}", "w"), ("\u{062B}", "e"), ("\u{0642}", "r"),
-        ("\u{0641}", "t"), ("\u{063A}", "y"), ("\u{0639}", "u"), ("\u{0647}", "i"),
-        ("\u{062E}", "o"), ("\u{062D}", "p"), ("\u{062C}", "["), ("\u{062F}", "]"),
+        ("\u{0636}", "q"),
+        ("\u{0635}", "w"),
+        ("\u{062B}", "e"),
+        ("\u{0642}", "r"),
+        ("\u{0641}", "t"),
+        ("\u{063A}", "y"),
+        ("\u{0639}", "u"),
+        ("\u{0647}", "i"),
+        ("\u{062E}", "o"),
+        ("\u{062D}", "p"),
+        ("\u{062C}", "["),
+        ("\u{062F}", "]"),
         // Row 3.
-        ("\u{0634}", "a"), ("\u{0633}", "s"), ("\u{064A}", "d"), ("\u{0628}", "f"),
-        ("\u{0644}", "g"), ("\u{0627}", "h"), ("\u{062A}", "j"), ("\u{0646}", "k"),
-        ("\u{0645}", "l"), ("\u{0643}", ";"), ("\u{0637}", "'"),
+        ("\u{0634}", "a"),
+        ("\u{0633}", "s"),
+        ("\u{064A}", "d"),
+        ("\u{0628}", "f"),
+        ("\u{0644}", "g"),
+        ("\u{0627}", "h"),
+        ("\u{062A}", "j"),
+        ("\u{0646}", "k"),
+        ("\u{0645}", "l"),
+        ("\u{0643}", ";"),
+        ("\u{0637}", "'"),
         // Row 4.
-        ("\u{0626}", "z"), ("\u{0621}", "x"), ("\u{0624}", "c"), ("\u{0631}", "v"),
-        ("\u{0644}\u{0627}", "b"), ("\u{0649}", "n"), ("\u{0629}", "m"),
-        ("\u{0648}", ","), ("\u{0632}", "."), ("\u{0638}", "/"),
+        ("\u{0626}", "z"),
+        ("\u{0621}", "x"),
+        ("\u{0624}", "c"),
+        ("\u{0631}", "v"),
+        ("\u{0644}\u{0627}", "b"),
+        ("\u{0649}", "n"),
+        ("\u{0629}", "m"),
+        ("\u{0648}", ","),
+        ("\u{0632}", "."),
+        ("\u{0638}", "/"),
     ];
 
     /// The Arabic letter keys of a layout, in reading order.
@@ -2251,7 +2593,11 @@ mod tests {
         rows.iter()
             .flatten()
             .filter(|k| matches!(k.act, Act::Char(..) | Act::CharOrStr(..) | Act::Str(..)))
-            .filter(|k| k.label.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)))
+            .filter(|k| {
+                k.label
+                    .chars()
+                    .any(|c| ('\u{0600}'..='\u{06FF}').contains(&c))
+            })
             .map(|k| (k.label, k.alt))
             .collect()
     }
@@ -2259,8 +2605,10 @@ mod tests {
     #[test]
     fn arabic_layout_matches_the_windows_arabic_101_letter_positions() {
         let rows = layout::ar_abc();
-        let expected: Vec<(&str, Option<&str>)> =
-            ARABIC_101.iter().map(|(letter, hint)| (*letter, Some(*hint))).collect();
+        let expected: Vec<(&str, Option<&str>)> = ARABIC_101
+            .iter()
+            .map(|(letter, hint)| (*letter, Some(*hint)))
+            .collect();
         assert_eq!(
             arabic_letter_keys(&rows),
             expected,
@@ -2277,11 +2625,15 @@ mod tests {
             // The lam-alef ligature is emitted as a string, so it never goes
             // through the virtual-key map; only single letters do.
             let mut chars = letter.chars();
-            let (Some(ch), None) = (chars.next(), chars.next()) else { continue };
+            let (Some(ch), None) = (chars.next(), chars.next()) else {
+                continue;
+            };
             let Some(expected) = layout::char_to_nav_key(hint.chars().next().unwrap()) else {
                 continue;
             };
-            let Some(actual) = layout::char_to_nav_key(ch) else { continue };
+            let Some(actual) = layout::char_to_nav_key(ch) else {
+                continue;
+            };
             assert_eq!(
                 actual, expected,
                 "{letter} is drawn on the {hint} key but maps to a different virtual key"
@@ -2320,7 +2672,14 @@ mod tests {
         let rows = layout::en_abc();
         let bottom = rows.last().unwrap();
         let acts: Vec<Act> = bottom.iter().map(|k| k.act).collect();
-        for needed in [Act::Lang, Act::ToggleLayer, Act::Space, Act::Ctrl, Act::WinKey, Act::AltGr] {
+        for needed in [
+            Act::Lang,
+            Act::ToggleLayer,
+            Act::Space,
+            Act::Ctrl,
+            Act::WinKey,
+            Act::AltGr,
+        ] {
             assert!(acts.contains(&needed), "bottom row is missing {needed:?}");
         }
     }
@@ -2363,8 +2722,14 @@ mod tests {
     fn every_layout_fits_a_reasonable_screen() {
         let (w, h) = layout_px(&build_layout(Lang::En, Layer::Abc));
         let (sw, sh) = platform::screen_size();
-        assert!(w + PAD * 2.0 <= sw as f32, "keyboard {w} wider than screen {sw}");
-        assert!(h + PAD * 2.0 <= sh as f32, "keyboard {h} taller than screen {sh}");
+        assert!(
+            w + PAD * 2.0 <= sw as f32,
+            "keyboard {w} wider than screen {sw}"
+        );
+        assert!(
+            h + PAD * 2.0 <= sh as f32,
+            "keyboard {h} taller than screen {sh}"
+        );
     }
 
     #[test]
@@ -2372,7 +2737,11 @@ mod tests {
         let abc = build_layout(Lang::En, Layer::Abc);
         let num = build_layout(Lang::En, Layer::Num);
         let label = |rows: &Vec<Vec<KDef>>| {
-            rows[4].iter().find(|k| k.act == Act::ToggleLayer).unwrap().label
+            rows[4]
+                .iter()
+                .find(|k| k.act == Act::ToggleLayer)
+                .unwrap()
+                .label
         };
         assert_eq!(label(&abc), "?123");
         assert_eq!(label(&num), "abc");
@@ -2398,14 +2767,24 @@ mod tests {
     #[test]
     fn arabic_shift_lam_alef_sends_real_letters_not_presentation_forms() {
         let rows = layout::ar_abc();
-        for (base, want) in [('\u{0641}', "\u{0644}\u{0625}"), ('\u{0644}', "\u{0644}\u{0623}")] {
-            let k = rows.iter().flatten().find(|k| matches!(k.act, Act::CharOrStr(c, _) if c == base)).unwrap();
+        for (base, want) in [
+            ('\u{0641}', "\u{0644}\u{0625}"),
+            ('\u{0644}', "\u{0644}\u{0623}"),
+        ] {
+            let k = rows
+                .iter()
+                .flatten()
+                .find(|k| matches!(k.act, Act::CharOrStr(c, _) if c == base))
+                .unwrap();
             assert_eq!(k.act, Act::CharOrStr(base, want));
             assert_eq!(k.shifted, Some(want));
         }
         for k in rows.iter().flatten() {
             for s in [k.label].into_iter().chain(k.shifted) {
-                assert!(!s.chars().any(|c| ('\u{FB50}'..='\u{FEFF}').contains(&c)), "presentation form in {s:?}");
+                assert!(
+                    !s.chars().any(|c| ('\u{FB50}'..='\u{FEFF}').contains(&c)),
+                    "presentation form in {s:?}"
+                );
             }
         }
     }
@@ -2431,7 +2810,10 @@ mod tests {
         for lang in [Lang::En, Lang::Ar] {
             for layer in [Layer::Abc, Layer::Num] {
                 let rows = build_layout(lang, layer);
-                assert!(rows.iter().flatten().any(|k| k.act == Act::EditTools), "{lang:?}/{layer:?} has no Edit key");
+                assert!(
+                    rows.iter().flatten().any(|k| k.act == Act::EditTools),
+                    "{lang:?}/{layer:?} has no Edit key"
+                );
             }
         }
     }
@@ -2440,7 +2822,9 @@ mod tests {
     fn arabic_ligature_is_a_string_action() {
         let rows = layout::ar_abc();
         assert!(
-            rows.iter().flatten().any(|k| matches!(k.act, Act::Str("لا"))),
+            rows.iter()
+                .flatten()
+                .any(|k| matches!(k.act, Act::Str("لا"))),
             "the لا ligature should be emitted as a string"
         );
     }
@@ -2451,7 +2835,10 @@ mod tests {
         let mut seen = HashSet::new();
         for k in rows.iter().flatten() {
             if let Act::Char(c, _) | Act::CharOrStr(c, _) = k.act {
-                assert!(seen.insert(c), "duplicate key for {c:?} in the Arabic layout");
+                assert!(
+                    seen.insert(c),
+                    "duplicate key for {c:?} in the Arabic layout"
+                );
             }
         }
         for c in "ضصثقفغعهخحجدشسيبلاتنمكطذئءؤرىةوزظ".chars() {
@@ -2474,7 +2861,11 @@ mod tests {
         let rows = layout::en_abc();
         let k = rows[1].iter().find(|k| k.label == "[").unwrap();
         assert_eq!(shown_label(k, true, false), "{");
-        assert_eq!(shown_label(k, false, true), "[", "Caps must not affect punctuation");
+        assert_eq!(
+            shown_label(k, false, true),
+            "[",
+            "Caps must not affect punctuation"
+        );
     }
 
     #[test]
@@ -2482,7 +2873,9 @@ mod tests {
         for (lang, layer) in ALL {
             for k in build_layout(lang, layer).iter().flatten() {
                 if let Act::Char(c, s) = k.act {
-                    for (shift, caps) in [(false, false), (true, false), (false, true), (true, true)] {
+                    for (shift, caps) in
+                        [(false, false), (true, false), (false, true), (true, true)]
+                    {
                         let out = resolve_char(c, s, shift, caps);
                         if k.shifted.is_some() {
                             assert_eq!(shown_label(k, shift, caps), out.to_string());
@@ -2565,7 +2958,10 @@ mod tests {
     #[test]
     fn align_rows_gives_a_synthetic_deficit_to_the_space_bar() {
         let mut rows = vec![
-            vec![KDef::new("a", Act::Char('a', None)), KDef::new("b", Act::Char('b', None))],
+            vec![
+                KDef::new("a", Act::Char('a', None)),
+                KDef::new("b", Act::Char('b', None)),
+            ],
             vec![
                 KDef::spec("Ctrl", Act::Ctrl, 1.0),
                 KDef::spec("Space", Act::Space, 2.0),
@@ -2591,7 +2987,11 @@ mod tests {
                 "{lang:?}/{layer:?}: Space {:?} is not the widest key ({widest})",
                 space.w
             );
-            assert!(space.w >= 4.0, "{lang:?}/{layer:?}: Space got squeezed to {}", space.w);
+            assert!(
+                space.w >= 4.0,
+                "{lang:?}/{layer:?}: Space got squeezed to {}",
+                space.w
+            );
         }
     }
 
@@ -2599,7 +2999,10 @@ mod tests {
     fn interning_does_not_leak_on_rebuild() {
         let a = intern("unique-test-label");
         let b = intern("unique-test-label");
-        assert!(std::ptr::eq(a, b), "same text must reuse the same allocation");
+        assert!(
+            std::ptr::eq(a, b),
+            "same text must reuse the same allocation"
+        );
         let first = build_layout(Lang::En, Layer::Abc)[1][1].label;
         for _ in 0..50 {
             let again = build_layout(Lang::En, Layer::Abc)[1][1].label;
@@ -2670,10 +3073,354 @@ mod tests {
             crate::config::KeyboardPrefs::default(),
             Arc::new(AtomicBool::new(true)),
         );
+        app.public_text = true;
         app.typed_word = "hel".to_string();
         app.accept_top_prediction();
         assert!(app.typed_word.is_empty());
         assert!(app.typed_buffer.starts_with("help"));
         assert!(app.typed_buffer.ends_with(' '));
+    }
+}
+
+#[cfg(test)]
+mod audit_regressions {
+    use super::*;
+
+    fn app() -> VKbdApp {
+        VKbdApp::new(
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(VkNav::default())),
+            Lang::En,
+            true,
+            crate::config::KeyboardPrefs {
+                learn_words: false,
+                ..Default::default()
+            },
+            Arc::new(AtomicBool::new(true)),
+        )
+    }
+    fn focus(id: i32, public_text: bool) -> Option<platform::TextFocus> {
+        Some(platform::TextFocus {
+            runtime_id: vec![id],
+            public_text,
+        })
+    }
+    #[test]
+    fn reopening_before_a_hidden_frame_forces_the_arabic_geometry_again() {
+        let mut a = app();
+        a.lang = Lang::Ar;
+        a.rebuild();
+        let want = natural_window_size(&a.rows);
+        a.shown = true;
+        a.sized = want;
+        a.last_placed_pos = Some((100, 100));
+        // An external hide/show can happen without update observing the hidden
+        // frame. A cached natural size does not prove the native window has it.
+        a.invalidate_open_geometry();
+        assert!(!a.shown);
+        assert_eq!(a.sized, (0.0, 0.0));
+        assert_eq!(a.last_placed_pos, None);
+        assert_eq!(keyboard_window_size(), want);
+        assert!((want.0 - BASE_W).abs() < 0.1);
+    }
+    #[test]
+    fn password_and_unknown_fields_never_retain_a_preview() {
+        let mut a = app();
+        for state in [focus(1, false), None] {
+            a.sync_text_focus(state);
+            for c in "Secretword".chars() {
+                a.execute_action(Act::Char(c, None));
+            }
+            assert!(a.typed_buffer.is_empty());
+            assert!(a.typed_word.is_empty());
+            a.execute_action(Act::Enter);
+        }
+    }
+    #[test]
+    fn moving_between_fields_in_one_window_discards_old_text() {
+        let mut a = app();
+        a.sync_text_focus(focus(1, true));
+        a.execute_action(Act::Char('a', None));
+        assert_eq!(a.typed_buffer, "a");
+        a.sync_text_focus(focus(2, true));
+        assert!(a.typed_buffer.is_empty());
+        a.execute_action(Act::Char('b', None));
+        a.execute_action(Act::Tab);
+        assert!(a.typed_buffer.is_empty());
+    }
+    #[test]
+    fn closing_the_keyboard_forgets_sensitive_context() {
+        let mut a = app();
+        a.sync_text_focus(focus(1, true));
+        a.execute_action(Act::Char('a', None));
+        a.reset_transient();
+        assert!(a.typed_buffer.is_empty());
+        assert!(a.typed_word.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod reopening_geometry_tests {
+    use super::*;
+    #[test]
+    fn large_saved_zoom_fits_the_entire_arabic_layout_on_small_monitors() {
+        let size = natural_window_size(&build_layout(Lang::Ar, Layer::Abc));
+        for area in [(1280.0, 720.0), (1920.0, 1040.0), (960.0, 520.0)] {
+            let zoom = fitting_zoom(3.0, area, size);
+            assert!(size.0 * zoom <= area.0);
+            assert!(size.1 * zoom <= area.1);
+        }
+        assert_eq!(fitting_zoom(1.0, (2560.0, 1392.0), size), 1.0);
+    }
+    #[test]
+    fn all_layouts_include_every_keys_right_and_bottom_edges() {
+        for lang in [Lang::En, Lang::Ar] {
+            for layer in [Layer::Abc, Layer::Num, Layer::Edit] {
+                let rows = build_layout(lang, layer);
+                let (w, h) = natural_window_size(&rows);
+                for row in &rows {
+                    assert!(row_px(row) + 2.0 * PAD <= w + 0.01);
+                }
+                assert!(
+                    CHROME_H
+                        + TOOLBAR_H
+                        + 6.0
+                        + rows.len() as f32 * KEY_H
+                        + (rows.len() - 1) as f32 * ROW_GAP
+                        + 2.0 * PAD
+                        <= h
+                );
+            }
+        }
+        assert!((natural_window_size(&build_layout(Lang::Ar, Layer::Abc)).0 - BASE_W).abs() < 0.1);
+    }
+}
+
+#[cfg(test)]
+mod keyboard_repairs {
+
+    use super::*;
+    #[test]
+    fn shift_is_applied_to_arrows_and_ctrl_shortcuts_but_not_unicode_twice() {
+        let mut a = app();
+        let _ = crate::win32::take_test_key_events();
+        a.shift = ShiftState::Once;
+        a.execute_action(Act::Key(NavKey::Left));
+        let arrow = crate::win32::take_test_key_events();
+        assert!(arrow
+            .iter()
+            .any(|&(vk, flags)| vk == NavKey::LShift.vk()
+                && flags & crate::win32::KEYEVENTF_KEYUP == 0));
+        assert_eq!(a.shift, ShiftState::Off);
+        a.shift = ShiftState::Once;
+        a.ctrl = true;
+        a.execute_action(Act::Char('c', Some('C')));
+        let shortcut = crate::win32::take_test_key_events();
+        for key in [NavKey::LShift, NavKey::LControl, NavKey::C] {
+            assert!(shortcut
+                .iter()
+                .any(|&(vk, flags)| vk == key.vk() && flags & crate::win32::KEYEVENTF_KEYUP == 0));
+        }
+        a.shift = ShiftState::Once;
+        a.execute_action(Act::Char('a', Some('A')));
+        let unicode = crate::win32::take_test_key_events();
+        assert!(!unicode.iter().any(|&(vk, _)| vk == NavKey::LShift.vk()));
+        assert!(a.typed_buffer.ends_with('A'));
+    }
+    #[test]
+    fn cancel_clears_queued_typing_before_the_next_opening() {
+        let mut a = app();
+        {
+            let mut nav = a.nav.lock().unwrap();
+            nav.select = 80;
+            nav.grid_nav_active = true;
+            nav.close = 1;
+        }
+        assert!(a.consume_controller_nav());
+        assert!(a.typed_buffer.is_empty());
+        assert_eq!(a.nav.lock().unwrap().drain().select, 0);
+    }
+    fn app() -> VKbdApp {
+        let mut a = VKbdApp::new(
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(Mutex::new(VkNav::default())),
+            Lang::En,
+            false,
+            crate::config::KeyboardPrefs {
+                learn_words: false,
+                ..Default::default()
+            },
+            Arc::new(AtomicBool::new(true)),
+        );
+        a.public_text = true;
+        a
+    }
+    #[test]
+    fn kb_probe_shift_tab_must_send_shift() {
+        let mut a = app();
+        let _ = crate::win32::take_test_key_events();
+        a.execute_action(Act::Shift);
+        a.execute_action(Act::Tab);
+        let events = crate::win32::take_test_key_events();
+        println!("Shift+Tab events={events:?}");
+        assert!(events
+            .iter()
+            .any(|(vk, flags)| *vk == NavKey::LShift.vk()
+                && flags & crate::win32::KEYEVENTF_KEYUP == 0));
+    }
+    #[test]
+    fn kb_probe_split_preserves_three_queued_presses() {
+        let mut a = app();
+        a.split_mode = true;
+        a.left_cursor = (1, 1);
+        {
+            let mut n = a.nav.lock().unwrap();
+            n.split_mode = true;
+            n.select_left = 3;
+        }
+        a.consume_controller_nav();
+        println!("3 split presses yielded {:?}", a.typed_buffer);
+        assert_eq!(a.typed_buffer.chars().count(), 3);
+    }
+    #[test]
+    fn kb_probe_backspace_preserves_five_queued_presses() {
+        let mut a = app();
+        a.typed_buffer = "abcdef".into();
+        a.nav.lock().unwrap().backspace = 5;
+        a.consume_controller_nav();
+        println!("5 backspaces on abcdef yielded {:?}", a.typed_buffer);
+        assert_eq!(a.typed_buffer, "a");
+    }
+    #[test]
+    fn kb_probe_split_shortcut_works_on_toolbar() {
+        let mut a = app();
+        a.toolbar_focused = true;
+        a.nav.lock().unwrap().toggle_split = 1;
+        a.consume_controller_nav();
+        assert!(a.split_mode, "Split shortcut was discarded on toolbar");
+    }
+    #[test]
+    fn kb_probe_control_normal_grid_preserves_three_presses() {
+        let mut a = app();
+        a.cursor = (1, 1);
+        {
+            let mut n = a.nav.lock().unwrap();
+            n.grid_nav_active = true;
+            n.select = 3;
+        }
+        a.consume_controller_nav();
+        assert_eq!(a.typed_buffer.chars().count(), 3);
+    }
+    #[test]
+    fn kb_probe_control_split_shortcut_works_on_grid() {
+        let mut a = app();
+        a.nav.lock().unwrap().toggle_split = 1;
+        a.consume_controller_nav();
+        assert!(a.split_mode);
+    }
+    #[test]
+    fn kb_probe_control_shift_enter_really_emits_shift() {
+        let mut a = app();
+        let _ = crate::win32::take_test_key_events();
+        a.execute_action(Act::ShiftEnter);
+        assert!(crate::win32::take_test_key_events()
+            .iter()
+            .any(|(vk, flags)| *vk == NavKey::LShift.vk()
+                && flags & crate::win32::KEYEVENTF_KEYUP == 0));
+    }
+    #[test]
+    fn kb_probe_control_typical_monitor_fits() {
+        let size = natural_window_size(&build_layout(Lang::Ar, Layer::Abc));
+        let area = (1920.0, 1040.0);
+        let zoom = fitting_zoom(3.0, area, size);
+        assert!(size.0 * zoom <= area.0 && size.1 * zoom <= area.1);
+    }
+    #[test]
+    fn kb_probe_keyboard_fits_high_dpi_small_work_area() {
+        let size = natural_window_size(&build_layout(Lang::Ar, Layer::Abc));
+        let area = (1280.0 / 3.0, 680.0 / 3.0);
+        let zoom = fitting_zoom(3.0, area, size);
+        println!("native logical work area={area:?}, layout={size:?}, chosen zoom={zoom}, drawn width={}",size.0*zoom);
+        assert!(size.0 * zoom <= area.0 && size.1 * zoom <= area.1);
+    }
+}
+
+#[cfg(test)]
+mod fixed_language_geometry_tests {
+    use super::*;
+    #[test]
+    fn languages_and_presets_keep_the_same_keyboard_geometry() {
+        for layer in [Layer::Abc, Layer::Num, Layer::Edit] {
+            let en = natural_window_size(&build_layout(Lang::En, layer));
+            let ar = natural_window_size(&build_layout(Lang::Ar, layer));
+            assert!((en.0 - ar.0).abs() < 0.1 && (en.1 - ar.1).abs() < 0.1);
+            for scale in [0.75, 1.0, 1.25, 1.5] {
+                assert!((en.0 * scale - ar.0 * scale).abs() < 0.1);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod live_split_regressions {
+    use super::*;
+    #[test]
+    fn settings_switch_split_mode_both_ways_and_cancel_pending_keys() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let nav = Arc::new(Mutex::new(VkNav::default()));
+        let mut a = VKbdApp::new(
+            flag,
+            nav.clone(),
+            Lang::En,
+            false,
+            crate::config::KeyboardPrefs::default(),
+            Arc::new(AtomicBool::new(true)),
+        );
+        for on in [true, false, true] {
+            nav.lock().unwrap().select = 3;
+            a.apply_live_prefs(crate::config::KeyboardPrefs {
+                split_mode: on,
+                ..a.prefs.clone()
+            });
+            assert_eq!(a.split_mode, on);
+            let n = nav.lock().unwrap();
+            assert_eq!(n.split_mode, on);
+            assert_eq!(n.select, 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod hidden_lifecycle_regressions {
+    use super::*;
+    #[test]
+    fn hidden_frames_clear_transients_and_receive_live_preferences() {
+        let visible = Arc::new(AtomicBool::new(false));
+        let nav = Arc::new(Mutex::new(VkNav::default()));
+        let mut app = VKbdApp::new(
+            visible,
+            nav.clone(),
+            Lang::En,
+            false,
+            crate::config::KeyboardPrefs::default(),
+            Arc::new(AtomicBool::new(true)),
+        );
+        app.shown = true;
+        app.parked = false;
+        app.ctrl = true;
+        app.typed_buffer = "test".into();
+        nav.lock().unwrap().select = 4;
+        update_prefs(crate::config::KeyboardPrefs {
+            split_mode: true,
+            ..app.prefs.clone()
+        });
+        app.background_tick(&egui::Context::default());
+        assert!(app.split_mode);
+        assert!(!app.ctrl);
+        assert!(app.typed_buffer.is_empty());
+        assert_eq!(nav.lock().unwrap().select, 0);
+        assert!(!nav.lock().unwrap().split_mode);
+        assert!(app.parked);
+        assert!(!app.shown);
     }
 }

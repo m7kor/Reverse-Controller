@@ -50,7 +50,9 @@ fn check_config(b: &mut Builder, path: &Path, loaded: Result<Config, String>) ->
             config
         }
         Err(error) if !path.exists() => {
-            b.info(format!("No settings file yet; built-in defaults are used ({error})"));
+            b.info(format!(
+                "No settings file yet; built-in defaults are used ({error})"
+            ));
             Config::default()
         }
         Err(error) => {
@@ -63,12 +65,21 @@ fn check_config(b: &mut Builder, path: &Path, loaded: Result<Config, String>) ->
     } else {
         b.warn("Desktop control is off — press Back + Start on the controller to turn it on");
     }
-    let profile = if config.active_profile.is_empty() { crate::profiles::DEFAULT_NAME } else { &config.active_profile };
+    let profile = if config.active_profile.is_empty() {
+        crate::profiles::DEFAULT_NAME
+    } else {
+        &config.active_profile
+    };
     b.info(format!("Active profile: {profile}"));
-    b.info(format!("Controller slot: {}", config.controller.controller_index));
+    b.info(format!(
+        "Controller slot: {}",
+        config.controller.controller_index
+    ));
     b.info(format!(
         "Dead zones: left {} · right {} · trigger threshold {}",
-        config.controller.left_stick_dead_zone, config.controller.right_stick_dead_zone, config.controller.trigger_threshold
+        config.controller.left_stick_dead_zone,
+        config.controller.right_stick_dead_zone,
+        config.controller.trigger_threshold
     ));
     if config.controller.left_stick_dead_zone < 1500 {
         b.warn("Left stick dead zone is very small; a worn stick may drift the pointer");
@@ -76,7 +87,10 @@ fn check_config(b: &mut Builder, path: &Path, loaded: Result<Config, String>) ->
     if config.toggle_hotkey.trim().is_empty() {
         b.info("Keyboard toggle shortcut: off");
     } else {
-        b.info(format!("Keyboard toggle shortcut: {}", config.toggle_hotkey));
+        b.info(format!(
+            "Keyboard toggle shortcut: {}",
+            config.toggle_hotkey
+        ));
     }
     let conflicts = crate::config::binding_conflicts(&config.bindings);
     if conflicts.is_empty() {
@@ -84,7 +98,9 @@ fn check_config(b: &mut Builder, path: &Path, loaded: Result<Config, String>) ->
     } else {
         for (input, modifier) in conflicts {
             let layer = if modifier.is_some() { "Back + " } else { "" };
-            b.problem(format!("{layer}{input:?} is bound more than once; only the first binding works"));
+            b.problem(format!(
+                "{layer}{input:?} is bound more than once; only the first binding works"
+            ));
         }
     }
     let has_pointer = config
@@ -116,7 +132,10 @@ fn check_profiles(b: &mut Builder, dir: &Path) {
                 if conflicts == 0 {
                     b.ok(format!("{} — {rules}", entry.name));
                 } else {
-                    b.problem(format!("{} — {conflicts} conflicting binding(s)", entry.name));
+                    b.problem(format!(
+                        "{} — {conflicts} conflicting binding(s)",
+                        entry.name
+                    ));
                 }
             }
             Err(error) => b.problem(format!("{} cannot be loaded: {error}", entry.name)),
@@ -133,15 +152,23 @@ fn check_system(b: &mut Builder, config: Option<&Config>) {
             for slot in 0..4 {
                 if xinput.get_state(slot).is_some() {
                     found = true;
-                    let battery = xinput.battery(slot).map(|bat| match (bat.BatteryType, bat.BatteryLevel) {
-                        (0x01, _) => "wired".to_string(),
-                        (kind, _) if !matches!(kind, 0x02 | 0x03) => "battery level not reported".to_string(),
-                        (_, 0) => "battery empty".to_string(),
-                        (_, 1) => "battery low".to_string(),
-                        (_, 2) => "battery medium".to_string(),
-                        _ => "battery full".to_string(),
-                    });
-                    b.ok(format!("Slot {slot}: connected{}", battery.map(|s| format!(" ({s})")).unwrap_or_default()));
+                    let battery =
+                        xinput
+                            .battery(slot)
+                            .map(|bat| match (bat.BatteryType, bat.BatteryLevel) {
+                                (0x01, _) => "wired".to_string(),
+                                (kind, _) if !matches!(kind, 0x02 | 0x03) => {
+                                    "battery level not reported".to_string()
+                                }
+                                (_, 0) => "battery empty".to_string(),
+                                (_, 1) => "battery low".to_string(),
+                                (_, 2) => "battery medium".to_string(),
+                                _ => "battery full".to_string(),
+                            });
+                    b.ok(format!(
+                        "Slot {slot}: connected{}",
+                        battery.map(|s| format!(" ({s})")).unwrap_or_default()
+                    ));
                 }
             }
             let others = crate::gamepads::list_devices();
@@ -175,7 +202,14 @@ fn check_system(b: &mut Builder, config: Option<&Config>) {
     }
 
     b.section("Windows");
-    b.info(format!("Running as administrator: {}", if crate::platform::is_elevated() { "yes" } else { "no" }));
+    b.info(format!(
+        "Running as administrator: {}",
+        if crate::platform::is_elevated() {
+            "yes"
+        } else {
+            "no"
+        }
+    ));
     if !crate::platform::is_elevated() {
         b.info("Without administrator rights, the pointer cannot control windows that run as administrator");
     }
@@ -192,11 +226,18 @@ fn check_system(b: &mut Builder, config: Option<&Config>) {
                 b.warn("Focused program is fullscreen, so desktop control is paused for it");
             }
         }
-        b.info(format!("Start with Windows: {}", if config.autostart { "on" } else { "off" }));
+        b.info(format!(
+            "Start with Windows: {}",
+            if config.autostart { "on" } else { "off" }
+        ));
     }
     let log = log_path();
     if let Ok(meta) = std::fs::metadata(&log) {
-        b.info(format!("Debug log: {} ({} KB)", log.display(), meta.len() / 1024));
+        b.info(format!(
+            "Debug log: {} ({} KB)",
+            log.display(),
+            meta.len() / 1024
+        ));
     }
 }
 
@@ -209,7 +250,10 @@ fn log_path() -> PathBuf {
 
 /// Build the full report.
 pub fn run(config_path: &Path) -> Report {
-    let mut b = Builder { text: String::new(), problems: 0 };
+    let mut b = Builder {
+        text: String::new(),
+        problems: 0,
+    };
     let _ = writeln!(
         b.text,
         "Reverse Controller {} — diagnostics report",
@@ -230,7 +274,10 @@ pub fn run(config_path: &Path) -> Report {
         let n = b.problems;
         let _ = writeln!(b.text, "  {n} problem(s) found — see the ✗ lines above");
     }
-    Report { text: b.text, problems: b.problems }
+    Report {
+        text: b.text,
+        problems: b.problems,
+    }
 }
 
 /// Save the report next to the settings file and return its path.
@@ -253,7 +300,9 @@ pub fn open_report(config_path: &Path) {
         Ok(path) => {
             crate::platform::shell_open_file(&path);
         }
-        Err(error) => crate::platform::log_debug(&format!("[doctor] could not save report: {error}")),
+        Err(error) => {
+            crate::platform::log_debug(&format!("[doctor] could not save report: {error}"))
+        }
     }
 }
 
@@ -264,7 +313,10 @@ mod tests {
     use crate::bindings::{Input, PadBindingDef};
 
     fn builder() -> Builder {
-        Builder { text: String::new(), problems: 0 }
+        Builder {
+            text: String::new(),
+            problems: 0,
+        }
     }
 
     #[test]
@@ -279,8 +331,13 @@ mod tests {
     #[test]
     fn conflicts_missing_pointer_and_broken_files_are_problems() {
         let mut cfg = Config::default();
-        cfg.bindings.retain(|x| !matches!(x.action, Action::MouseMove { .. }));
-        cfg.bindings.push(PadBindingDef { input: Input::A, modifier: None, action: Action::DoNothing });
+        cfg.bindings
+            .retain(|x| !matches!(x.action, Action::MouseMove { .. }));
+        cfg.bindings.push(PadBindingDef {
+            input: Input::A,
+            modifier: None,
+            action: Action::DoNothing,
+        });
         let mut b = builder();
         check_config(&mut b, Path::new("config.json"), Ok(cfg));
         assert_eq!(b.problems, 2, "{}", b.text);

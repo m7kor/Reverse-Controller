@@ -81,7 +81,6 @@ const MAX_JOYSTICKS: u32 = 16;
 /// How often to look for a newly plugged-in controller while none is in use.
 const RESCAN_SECS: f64 = 2.0;
 
-const VENDOR_MICROSOFT: u16 = 0x045E;
 const VENDOR_SONY: u16 = 0x054C;
 const VENDOR_NINTENDO: u16 = 0x057E;
 
@@ -150,7 +149,11 @@ impl Layout {
     pub fn is_valid(&self) -> bool {
         let ok = |n: u8| (1..=32).contains(&n);
         self.face.iter().all(|n| ok(*n))
-            && [self.lb, self.rb, self.lt, self.rt, self.back, self.start, self.l3, self.r3].iter().all(|n| ok(*n))
+            && [
+                self.lb, self.rb, self.lt, self.rt, self.back, self.start, self.l3, self.r3,
+            ]
+            .iter()
+            .all(|n| ok(*n))
             && self.guide.is_none_or(ok)
     }
 
@@ -356,38 +359,134 @@ pub fn read_raw(id: u32) -> Option<RawState> {
         return None;
     }
     Some(RawState {
-        axes: [info.dw_xpos, info.dw_ypos, info.dw_zpos, info.dw_rpos, info.dw_upos, info.dw_vpos],
+        axes: [
+            info.dw_xpos,
+            info.dw_ypos,
+            info.dw_zpos,
+            info.dw_rpos,
+            info.dw_upos,
+            info.dw_vpos,
+        ],
         buttons: info.dw_buttons,
         pov: info.dw_pov,
     })
 }
 
+// JOYCAPS.wMid/wPid are multimedia IDs, not guaranteed USB VID/PID.
+fn parse_hardware_ids(oem: &str) -> Option<(u16, u16)> {
+    let upper = oem.to_ascii_uppercase();
+    let field = |prefix: &str| -> Option<u16> {
+        let start = upper.find(prefix)? + prefix.len();
+        u16::from_str_radix(upper.get(start..start + 4)?, 16).ok()
+    };
+    Some((field("VID_")?, field("PID_")?))
+}
+fn registry_hardware_ids(id: u32, driver_key: &str) -> Option<(u16, u16)> {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            key: *mut std::ffi::c_void,
+            sub: *const u16,
+            value: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut std::ffi::c_void,
+            len: *mut u32,
+        ) -> i32;
+    }
+    // Registry names are the REGSTR_PATH_JOYCONFIG/KEY_JOYCURR/VAL_JOYNOEMNAME
+    // constants from the Windows SDK's RegStr.h.
+    let key = format!(
+        r"System\CurrentControlSet\Control\MediaResources\Joystick\{}\CurrentJoystickSettings",
+        driver_key
+    );
+    let value = format!("Joystick{}OEMName", id + 1);
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let (key, value) = (wide(&key), wide(&value));
+    for root in [0x8000_0001u32, 0x8000_0002u32] {
+        let mut data = [0u16; 512];
+        let mut bytes = (data.len() * 2) as u32;
+        let result = unsafe {
+            RegGetValueW(
+                root as usize as *mut _,
+                key.as_ptr(),
+                value.as_ptr(),
+                2,
+                std::ptr::null_mut(),
+                data.as_mut_ptr() as _,
+                &mut bytes,
+            )
+        };
+        if result == 0 {
+            let n = data.iter().position(|c| *c == 0).unwrap_or(data.len());
+            if let Some(ids) = parse_hardware_ids(&String::from_utf16_lossy(&data[..n])) {
+                return Some(ids);
+            }
+        }
+    }
+    None
+}
+
 fn read_device(id: u32) -> Option<Device> {
     let mut caps: JOYCAPSW = unsafe { std::mem::zeroed() };
-    if unsafe { joyGetDevCapsW(id as usize, &mut caps, std::mem::size_of::<JOYCAPSW>() as u32) } != JOYERR_NOERROR {
+    if unsafe {
+        joyGetDevCapsW(
+            id as usize,
+            &mut caps,
+            std::mem::size_of::<JOYCAPSW>() as u32,
+        )
+    } != JOYERR_NOERROR
+    {
         return None;
     }
     // XInput devices are read through XInput, never twice.
-    if caps.w_mid == VENDOR_MICROSOFT {
-        return None;
-    }
     // Present in the registry is not plugged in: it must answer a read.
     read_raw(id)?;
-    let len = caps.sz_pname.iter().position(|&c| c == 0).unwrap_or(caps.sz_pname.len());
-    let name = String::from_utf16_lossy(&caps.sz_pname[..len]).trim().to_string();
+    let len = caps
+        .sz_pname
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(caps.sz_pname.len());
+    let name = String::from_utf16_lossy(&caps.sz_pname[..len])
+        .trim()
+        .to_string();
     if name.to_ascii_lowercase().contains("xinput") {
         return None;
     }
-    let family = Family::from_ids(caps.w_mid, caps.w_pid);
+    let key_len = caps
+        .sz_reg_key
+        .iter()
+        .position(|c| *c == 0)
+        .unwrap_or(caps.sz_reg_key.len());
+    let driver_key = String::from_utf16_lossy(&caps.sz_reg_key[..key_len]);
+    let hardware_ids = registry_hardware_ids(id, &driver_key);
+    let (vendor, product) = hardware_ids.unwrap_or((caps.w_mid, caps.w_pid));
+    let family = hardware_ids
+        .map(|(v, p)| Family::from_ids(v, p))
+        .unwrap_or(Family::Generic);
     Some(Device {
         id,
         name,
-        vendor: caps.w_mid,
-        product: caps.w_pid,
+        vendor,
+        product,
         family,
         ranges: Ranges {
-            min: [caps.w_xmin, caps.w_ymin, caps.w_zmin, caps.w_rmin, caps.w_umin, caps.w_vmin],
-            max: [caps.w_xmax, caps.w_ymax, caps.w_zmax, caps.w_rmax, caps.w_umax, caps.w_vmax],
+            min: [
+                caps.w_xmin,
+                caps.w_ymin,
+                caps.w_zmin,
+                caps.w_rmin,
+                caps.w_umin,
+                caps.w_vmin,
+            ],
+            max: [
+                caps.w_xmax,
+                caps.w_ymax,
+                caps.w_zmax,
+                caps.w_rmax,
+                caps.w_umax,
+                caps.w_vmax,
+            ],
         },
         layout: Layout::for_family(family),
     })
@@ -404,7 +503,10 @@ pub fn list_devices() -> Vec<Device> {
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn list_models() -> Vec<Device> {
     let mut seen = std::collections::HashSet::new();
-    list_devices().into_iter().filter(|d| seen.insert((d.vendor, d.product))).collect()
+    list_devices()
+        .into_iter()
+        .filter(|d| seen.insert((d.vendor, d.product)))
+        .collect()
 }
 
 /// Polls the first connected non-XInput controller.
@@ -427,7 +529,10 @@ impl GenericPads {
             match read_raw(dev.id) {
                 Some(raw) => return Some(to_gamepad(&raw, &dev.ranges, &dev.layout)),
                 None => {
-                    crate::platform::log_debug(&format!("[gamepads] {} disconnected", dev.display_name()));
+                    crate::platform::log_debug(&format!(
+                        "[gamepads] {} disconnected",
+                        dev.display_name()
+                    ));
                     self.active = None;
                     self.next_scan = now + 0.5;
                     return None;
@@ -491,7 +596,6 @@ impl GenericPads {
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // Mapping wizard: teach the app an unknown controller's layout.
 // ---------------------------------------------------------------------------
@@ -539,21 +643,57 @@ impl WizardStep {
     /// The instruction, in English and Arabic.
     pub fn prompt(self) -> (&'static str, &'static str) {
         match self {
-            WizardStep::A => ("Press the BOTTOM face button (A · Cross · Nintendo B)", "اضغط زر الوجه السفلي (A · ✕ · B في نينتندو)"),
-            WizardStep::B => ("Press the RIGHT face button (B · Circle · Nintendo A)", "اضغط زر الوجه الأيمن (B · ◯ · A في نينتندو)"),
-            WizardStep::X => ("Press the LEFT face button (X · Square · Nintendo Y)", "اضغط زر الوجه الأيسر (X · ▢ · Y في نينتندو)"),
-            WizardStep::Y => ("Press the TOP face button (Y · Triangle · Nintendo X)", "اضغط زر الوجه العلوي (Y · △ · X في نينتندو)"),
-            WizardStep::Lb => ("Press the left bumper (LB · L1 · L)", "اضغط زر الكتف الأيسر (LB · L1 · L)"),
-            WizardStep::Rb => ("Press the right bumper (RB · R1 · R)", "اضغط زر الكتف الأيمن (RB · R1 · R)"),
-            WizardStep::Lt => ("Pull the left trigger (LT · L2 · ZL)", "اضغط الزناد الأيسر (LT · L2 · ZL)"),
-            WizardStep::Rt => ("Pull the right trigger (RT · R2 · ZR)", "اضغط الزناد الأيمن (RT · R2 · ZR)"),
-            WizardStep::Back => ("Press Back · Select · Share · Minus", "اضغط Back · Select · Share · −"),
+            WizardStep::A => (
+                "Press the BOTTOM face button (A · Cross · Nintendo B)",
+                "اضغط زر الوجه السفلي (A · ✕ · B في نينتندو)",
+            ),
+            WizardStep::B => (
+                "Press the RIGHT face button (B · Circle · Nintendo A)",
+                "اضغط زر الوجه الأيمن (B · ◯ · A في نينتندو)",
+            ),
+            WizardStep::X => (
+                "Press the LEFT face button (X · Square · Nintendo Y)",
+                "اضغط زر الوجه الأيسر (X · ▢ · Y في نينتندو)",
+            ),
+            WizardStep::Y => (
+                "Press the TOP face button (Y · Triangle · Nintendo X)",
+                "اضغط زر الوجه العلوي (Y · △ · X في نينتندو)",
+            ),
+            WizardStep::Lb => (
+                "Press the left bumper (LB · L1 · L)",
+                "اضغط زر الكتف الأيسر (LB · L1 · L)",
+            ),
+            WizardStep::Rb => (
+                "Press the right bumper (RB · R1 · R)",
+                "اضغط زر الكتف الأيمن (RB · R1 · R)",
+            ),
+            WizardStep::Lt => (
+                "Pull the left trigger (LT · L2 · ZL)",
+                "اضغط الزناد الأيسر (LT · L2 · ZL)",
+            ),
+            WizardStep::Rt => (
+                "Pull the right trigger (RT · R2 · ZR)",
+                "اضغط الزناد الأيمن (RT · R2 · ZR)",
+            ),
+            WizardStep::Back => (
+                "Press Back · Select · Share · Minus",
+                "اضغط Back · Select · Share · −",
+            ),
             WizardStep::Start => ("Press Start · Options · Plus", "اضغط Start · Options · +"),
             WizardStep::L3 => ("Click the left stick (L3)", "اضغط على العصا اليسرى (L3)"),
             WizardStep::R3 => ("Click the right stick (R3)", "اضغط على العصا اليمنى (R3)"),
-            WizardStep::Guide => ("Press the home button (Guide · PS · Home), or Skip", "اضغط زر الرئيسية (Guide · PS · Home) أو تخطَّ"),
-            WizardStep::RightStickRight => ("Push the right stick to the RIGHT and hold", "ادفع العصا اليمنى إلى اليمين وثبّتها"),
-            WizardStep::RightStickDown => ("Push the right stick DOWN and hold", "ادفع العصا اليمنى إلى الأسفل وثبّتها"),
+            WizardStep::Guide => (
+                "Press the home button (Guide · PS · Home), or Skip",
+                "اضغط زر الرئيسية (Guide · PS · Home) أو تخطَّ",
+            ),
+            WizardStep::RightStickRight => (
+                "Push the right stick to the RIGHT and hold",
+                "ادفع العصا اليمنى إلى اليمين وثبّتها",
+            ),
+            WizardStep::RightStickDown => (
+                "Push the right stick DOWN and hold",
+                "ادفع العصا اليمنى إلى الأسفل وثبّتها",
+            ),
         }
     }
 }
@@ -628,7 +768,14 @@ impl MapWizard {
 
     /// The axis (among `candidates`, minus `except`) that moved furthest from
     /// rest, if it moved more than `threshold` of its range.
-    fn moved_axis(&self, raw: &RawState, rest: &RawState, candidates: &[Axis], except: &[Axis], threshold: f32) -> Option<Axis> {
+    fn moved_axis(
+        &self,
+        raw: &RawState,
+        rest: &RawState,
+        candidates: &[Axis],
+        except: &[Axis],
+        threshold: f32,
+    ) -> Option<Axis> {
         candidates
             .iter()
             .copied()
@@ -683,7 +830,8 @@ impl MapWizard {
                 }
             }
             WizardStep::RightStickDown => {
-                let mut used: Vec<Axis> = [self.lt_axis, self.rt_axis].into_iter().flatten().collect();
+                let mut used: Vec<Axis> =
+                    [self.lt_axis, self.rt_axis].into_iter().flatten().collect();
                 used.push(self.layout.right_stick.0);
                 if let Some(a) = self.moved_axis(raw, &rest, &STICK_AXES, &used, 0.35) {
                     self.layout.right_stick.1 = a;
@@ -760,14 +908,17 @@ mod tests {
     }
 
     fn press(buttons: u32) -> RawState {
-        RawState { buttons, ..centred() }
+        RawState {
+            buttons,
+            ..centred()
+        }
     }
 
     #[test]
     fn wizard_learns_every_button_and_the_right_stick() {
         let mut w = MapWizard::new(&test_device());
         w.observe(&centred()); // rest reading
-        // An unusual pad: buttons numbered 13..1 for the 13 button steps.
+                               // An unusual pad: buttons numbered 13..1 for the 13 button steps.
         for (i, step) in WizardStep::ALL.iter().take(13).enumerate() {
             assert_eq!(w.current(), Some(*step));
             let n = 13 - i as u32;
@@ -789,7 +940,10 @@ mod tests {
         let l = w.layout();
         assert_eq!(l.face, [13, 12, 11, 10]);
         assert_eq!((l.lb, l.rb, l.lt, l.rt), (9, 8, 7, 6));
-        assert_eq!((l.back, l.start, l.l3, l.r3, l.guide), (5, 4, 3, 2, Some(1)));
+        assert_eq!(
+            (l.back, l.start, l.l3, l.r3, l.guide),
+            (5, 4, 3, 2, Some(1))
+        );
         assert_eq!(l.right_stick, (Axis::U, Axis::V));
         assert_eq!(l.triggers, None, "digital triggers");
         assert!(l.is_valid());
@@ -813,7 +967,11 @@ mod tests {
         w.observe(&rt);
         w.observe(&centred());
         assert_eq!(w.layout().triggers, Some((Axis::U, Axis::V)));
-        assert_eq!(w.layout().face, Layout::for_family(Family::Generic).face, "skipped steps keep the defaults");
+        assert_eq!(
+            w.layout().face,
+            Layout::for_family(Family::Generic).face,
+            "skipped steps keep the defaults"
+        );
     }
 
     #[test]
@@ -825,7 +983,11 @@ mod tests {
         let mut jitter = stuck;
         jitter.axes[2] = 34000;
         w.observe(&jitter);
-        assert_eq!(w.current(), Some(WizardStep::A), "neither counts as a press");
+        assert_eq!(
+            w.current(),
+            Some(WizardStep::A),
+            "neither counts as a press"
+        );
         let mut both = stuck;
         both.buttons |= 1 << 2;
         w.observe(&both);
@@ -843,13 +1005,24 @@ mod tests {
         let mut broken = custom;
         broken.lb = 0;
         pads.set_overrides(vec![(0x1234, 0x5678, broken)]);
-        assert_eq!(pads.override_for(0x1234, 0x5678), None, "an invalid layout is ignored");
+        assert_eq!(
+            pads.override_for(0x1234, 0x5678),
+            None,
+            "an invalid layout is ignored"
+        );
     }
 
-    const FULL: Ranges = Ranges { min: [0; 6], max: [65535; 6] };
+    const FULL: Ranges = Ranges {
+        min: [0; 6],
+        max: [65535; 6],
+    };
 
     fn centred() -> RawState {
-        RawState { axes: [32767, 32767, 32767, 32767, 0, 0], buttons: 0, pov: JOY_POVCENTERED }
+        RawState {
+            axes: [32767, 32767, 32767, 32767, 0, 0],
+            buttons: 0,
+            pov: JOY_POVCENTERED,
+        }
     }
 
     #[test]
@@ -867,17 +1040,41 @@ mod tests {
         let layout = Layout::for_family(Family::PlayStation5);
         let mut raw = centred();
         raw.buttons = 1 << 1; // Cross
-        assert_eq!(to_gamepad(&raw, &FULL, &layout).wButtons, 0x1000, "Cross = A");
+        assert_eq!(
+            to_gamepad(&raw, &FULL, &layout).wButtons,
+            0x1000,
+            "Cross = A"
+        );
         raw.buttons = 1 << 2; // Circle
-        assert_eq!(to_gamepad(&raw, &FULL, &layout).wButtons, 0x2000, "Circle = B");
+        assert_eq!(
+            to_gamepad(&raw, &FULL, &layout).wButtons,
+            0x2000,
+            "Circle = B"
+        );
         raw.buttons = 1; // Square
-        assert_eq!(to_gamepad(&raw, &FULL, &layout).wButtons, 0x4000, "Square = X");
+        assert_eq!(
+            to_gamepad(&raw, &FULL, &layout).wButtons,
+            0x4000,
+            "Square = X"
+        );
         raw.buttons = 1 << 3; // Triangle
-        assert_eq!(to_gamepad(&raw, &FULL, &layout).wButtons, 0x8000, "Triangle = Y");
+        assert_eq!(
+            to_gamepad(&raw, &FULL, &layout).wButtons,
+            0x8000,
+            "Triangle = Y"
+        );
         raw.buttons = 1 << 12; // PS
-        assert_eq!(to_gamepad(&raw, &FULL, &layout).wButtons, 0x0400, "PS = Guide");
+        assert_eq!(
+            to_gamepad(&raw, &FULL, &layout).wButtons,
+            0x0400,
+            "PS = Guide"
+        );
         raw.buttons = (1 << 8) | (1 << 9); // Share + Options
-        assert_eq!(to_gamepad(&raw, &FULL, &layout).wButtons, 0x0030, "Back + Start");
+        assert_eq!(
+            to_gamepad(&raw, &FULL, &layout).wButtons,
+            0x0030,
+            "Back + Start"
+        );
     }
 
     #[test]
@@ -885,9 +1082,17 @@ mod tests {
         let layout = Layout::for_family(Family::SwitchPro);
         let mut raw = centred();
         raw.buttons = 1; // Nintendo B, the bottom button
-        assert_eq!(to_gamepad(&raw, &FULL, &layout).wButtons, 0x1000, "bottom = A");
+        assert_eq!(
+            to_gamepad(&raw, &FULL, &layout).wButtons,
+            0x1000,
+            "bottom = A"
+        );
         raw.buttons = 1 << 1; // Nintendo A, the right button
-        assert_eq!(to_gamepad(&raw, &FULL, &layout).wButtons, 0x2000, "right = B");
+        assert_eq!(
+            to_gamepad(&raw, &FULL, &layout).wButtons,
+            0x2000,
+            "right = B"
+        );
         raw.buttons = 1 << 6; // ZL: digital trigger
         assert_eq!(to_gamepad(&raw, &FULL, &layout).bLeftTrigger, 255);
     }
@@ -896,27 +1101,50 @@ mod tests {
     fn sticks_are_centred_scaled_and_y_points_up() {
         let layout = Layout::for_family(Family::Generic);
         let gp = to_gamepad(&centred(), &FULL, &layout);
-        assert!(gp.sThumbLX.abs() <= 1 && gp.sThumbLY.abs() <= 1, "centre reads as zero");
+        assert!(
+            gp.sThumbLX.abs() <= 1 && gp.sThumbLY.abs() <= 1,
+            "centre reads as zero"
+        );
         let mut raw = centred();
         raw.axes[0] = 65535; // full right
         raw.axes[1] = 0; // full up (winmm Y grows downwards)
         raw.axes[3] = 65535; // right stick full down
         let gp = to_gamepad(&raw, &FULL, &layout);
         assert_eq!(gp.sThumbLX, 32767);
-        assert_eq!(gp.sThumbLY, 32767, "pushing up must be positive, like XInput");
+        assert_eq!(
+            gp.sThumbLY, 32767,
+            "pushing up must be positive, like XInput"
+        );
         assert!(gp.sThumbRY <= -32767);
     }
 
     #[test]
     fn small_axis_ranges_still_reach_the_rails() {
-        let ranges = Ranges { min: [0; 6], max: [255; 6] };
-        let mut raw = RawState { axes: [255, 0, 128, 128, 0, 0], buttons: 0, pov: JOY_POVCENTERED };
+        let ranges = Ranges {
+            min: [0; 6],
+            max: [255; 6],
+        };
+        let mut raw = RawState {
+            axes: [255, 0, 128, 128, 0, 0],
+            buttons: 0,
+            pov: JOY_POVCENTERED,
+        };
         let gp = to_gamepad(&raw, &ranges, &Layout::for_family(Family::Generic));
         assert_eq!(gp.sThumbLX, 32767);
         raw.axes[0] = 0;
-        assert_eq!(to_gamepad(&raw, &ranges, &Layout::for_family(Family::Generic)).sThumbLX, -32768);
-        let broken = Ranges { min: [5; 6], max: [5; 6] };
-        assert_eq!(to_gamepad(&raw, &broken, &Layout::for_family(Family::Generic)).sThumbLX, 0, "no divide by zero");
+        assert_eq!(
+            to_gamepad(&raw, &ranges, &Layout::for_family(Family::Generic)).sThumbLX,
+            -32768
+        );
+        let broken = Ranges {
+            min: [5; 6],
+            max: [5; 6],
+        };
+        assert_eq!(
+            to_gamepad(&raw, &broken, &Layout::for_family(Family::Generic)).sThumbLX,
+            0,
+            "no divide by zero"
+        );
     }
 
     #[test]
@@ -934,9 +1162,20 @@ mod tests {
     fn hat_switch_becomes_the_dpad_including_diagonals() {
         let layout = Layout::for_family(Family::Generic);
         let mut raw = centred();
-        for (pov, want) in [(0, 0x0001), (9000, 0x0008), (18000, 0x0002), (27000, 0x0004), (4500, 0x0009), (22500, 0x0006)] {
+        for (pov, want) in [
+            (0, 0x0001),
+            (9000, 0x0008),
+            (18000, 0x0002),
+            (27000, 0x0004),
+            (4500, 0x0009),
+            (22500, 0x0006),
+        ] {
             raw.pov = pov;
-            assert_eq!(to_gamepad(&raw, &FULL, &layout).wButtons & 0x000F, want, "pov {pov}");
+            assert_eq!(
+                to_gamepad(&raw, &FULL, &layout).wButtons & 0x000F,
+                want,
+                "pov {pov}"
+            );
         }
         raw.pov = JOY_POVCENTERED;
         assert_eq!(to_gamepad(&raw, &FULL, &layout).wButtons, 0);
@@ -944,14 +1183,46 @@ mod tests {
 
     #[test]
     fn names_hide_the_windows_driver_name() {
-        assert_eq!(display_name(Family::Generic, "Microsoft PC-joystick driver", 0x3537, 0x1040), "Gamepad (3537:1040)");
-        assert_eq!(display_name(Family::Generic, "8BitDo Pro 2", 0x2DC8, 0x6003), "8BitDo Pro 2");
-        assert_eq!(display_name(Family::PlayStation5, "Wireless Controller", 0x054C, 0x0CE6), "PlayStation 5 (DualSense)");
+        assert_eq!(
+            display_name(
+                Family::Generic,
+                "Microsoft PC-joystick driver",
+                0x3537,
+                0x1040
+            ),
+            "Gamepad (3537:1040)"
+        );
+        assert_eq!(
+            display_name(Family::Generic, "8BitDo Pro 2", 0x2DC8, 0x6003),
+            "8BitDo Pro 2"
+        );
+        assert_eq!(
+            display_name(Family::PlayStation5, "Wireless Controller", 0x054C, 0x0CE6),
+            "PlayStation 5 (DualSense)"
+        );
     }
 
     #[test]
     fn listing_devices_never_fails_without_controllers() {
         // Runs on any machine: an empty list is fine, a crash is not.
         let _ = list_devices();
+    }
+}
+
+#[cfg(test)]
+mod hardware_identity_tests {
+    use super::*;
+    #[test]
+    fn usb_ids_are_read_from_the_oem_identity_not_multimedia_ids() {
+        assert_eq!(
+            parse_hardware_ids("VID_054C&PID_0CE6"),
+            Some((0x054c, 0x0ce6))
+        );
+        assert_eq!(
+            parse_hardware_ids("vid_057e&pid_2009"),
+            Some((0x057e, 0x2009))
+        );
+        assert_eq!(parse_hardware_ids("Microsoft PC-joystick driver"), None);
+        assert_eq!(parse_hardware_ids("VID_BAD&PID_2009"), None);
     }
 }

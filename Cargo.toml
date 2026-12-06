@@ -1,12 +1,13 @@
 [package]
 name = "controller-companion"
-version = "2.0.1"
+version = "2.0.2"
 edition = "2021"
 description = "Native Rust reimplementation of Controller Companion core (XInput -> mouse+keyboard). Steam features removed."
 license = "PolyForm-Noncommercial-1.0.0"
 
 [features]
 default = ["gui"]
+ui-access = ["gui"]
 gui = ["eframe", "dep:winit", "dep:arabic_reshaper", "dep:unicode-bidi"]
 
 [dependencies]
@@ -19,13 +20,16 @@ libloading = "0.8"
 windows = { version = "0.58", features = [
     "Win32_Devices_Display",
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_TaskScheduler",
     "Win32_UI_Shell",
+    "Win32_UI_Accessibility",
+    "Win32_System_Ole",
 ] }
-eframe = { version = "0.27", optional = true, default-features = false, features = ["wgpu", "glow", "default_fonts"] }
-winit = { version = "0.29", optional = true }
+eframe = { version = "0.34", optional = true, default-features = false, features = ["wgpu", "glow", "default_fonts"] }
+winit = { version = "0.30", optional = true }
 arabic_reshaper = { version = "0.4.2", optional = true }
 unicode-bidi = { version = "0.3.18", optional = true }
 

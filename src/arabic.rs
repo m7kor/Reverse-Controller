@@ -6,7 +6,12 @@
 //! and reorders RTL runs so they render correctly in egui.
 
 pub fn reshape_ar(text: &str) -> String {
-    if !text.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c) || ('\u{0750}'..='\u{077F}').contains(&c) || ('\u{FB50}'..='\u{FDFF}').contains(&c) || ('\u{FE70}'..='\u{FEFF}').contains(&c)) {
+    if !text.chars().any(|c| {
+        ('\u{0600}'..='\u{06FF}').contains(&c)
+            || ('\u{0750}'..='\u{077F}').contains(&c)
+            || ('\u{FB50}'..='\u{FDFF}').contains(&c)
+            || ('\u{FE70}'..='\u{FEFF}').contains(&c)
+    }) {
         return text.to_string();
     }
 
@@ -34,6 +39,9 @@ mod tests {
         let res = reshape_ar("النقر الأيسر");
         assert!(!res.is_empty());
         // Verify that Arabic characters were transformed to connected Presentation Forms
-        assert!(res.chars().any(|c| ('\u{FB50}'..='\u{FDFF}').contains(&c) || ('\u{FE70}'..='\u{FEFF}').contains(&c)));
+        assert!(res
+            .chars()
+            .any(|c| ('\u{FB50}'..='\u{FDFF}').contains(&c)
+                || ('\u{FE70}'..='\u{FEFF}').contains(&c)));
     }
 }

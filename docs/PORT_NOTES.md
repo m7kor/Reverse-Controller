@@ -1,3 +1,8 @@
+> Maintainer clarification (2026-12-06): the application was implemented from
+> scratch in Rust. References below to decompilation describe behavioral
+> analysis of the reference application, not reuse of its source code or
+> redistribution of its executable. See [PROVENANCE.md](PROVENANCE.md).
+
 # Port Notes — Controller Companion → Rust
 
 This documents where the Rust implementation came from, what it covers,

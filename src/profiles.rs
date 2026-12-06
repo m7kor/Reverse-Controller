@@ -19,6 +19,9 @@ use std::path::{Path, PathBuf};
 /// One saved profile: its bindings plus the processes that select it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Profile {
+    /// Persistent order of automatic rule registration, independent of names.
+    #[serde(default)]
+    pub rule_order: u64,
     /// Optional display name; the file stem is used when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -33,13 +36,19 @@ pub struct Profile {
 
 impl Profile {
     pub fn from_bindings(bindings: Vec<crate::bindings::PadBindingDef>) -> Self {
-        Profile { name: None, processes: Vec::new(), bindings }
+        Profile {
+            rule_order: 0,
+            name: None,
+            processes: Vec::new(),
+            bindings,
+        }
     }
 
     /// Built-in preset matching the optimized "Smooth Native Scroll" layout.
     #[allow(dead_code)]
     pub fn smooth_native_scroll() -> Self {
         Profile {
+            rule_order: 0,
             name: Some("Smooth Native Scroll".to_string()),
             processes: Vec::new(),
             bindings: crate::bindings::default_profile(),
@@ -49,9 +58,7 @@ impl Profile {
     /// Does `exe` (a bare process name like `notepad.exe`) select this profile?
     pub fn matches_process(&self, exe: &str) -> bool {
         let exe = exe.to_ascii_lowercase();
-        self.processes
-            .iter()
-            .any(|p| p.to_ascii_lowercase() == exe)
+        self.processes.iter().any(|p| p.to_ascii_lowercase() == exe)
     }
 }
 
@@ -87,20 +94,124 @@ pub fn load(path: &Path) -> Result<Profile, String> {
         return Ok(Profile::from_bindings(cfg.bindings));
     }
     let raw = std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    serde_json::from_str(raw.strip_prefix('\u{feff}').unwrap_or(&raw)).map_err(|e| format!("parse {}: {e}", path.display()))
+    serde_json::from_str(raw.strip_prefix('\u{feff}').unwrap_or(&raw))
+        .map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
-pub fn save(dir: &Path, stem: &str, profile: &Profile) -> Result<PathBuf, String> {
-    if stem.is_empty() || stem.starts_with('.') || stem.ends_with(['.', ' ']) || stem.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)) {
+fn plain_profile_path(dir: &Path, stem: &str) -> Result<PathBuf, String> {
+    if stem.eq_ignore_ascii_case(DEFAULT_NAME)
+        || stem.is_empty()
+        || stem.starts_with('.')
+        || stem.ends_with(['.', ' '])
+        || stem
+            .chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+    {
         return Err("Profile name must be a plain filename without reserved characters".into());
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let path = dir.join(format!("{stem}.json"));
-    let raw = serde_json::to_string_pretty(profile)
-        .map_err(|e| format!("serialize profile: {e}"))?;
-    crate::storage::write_atomic(&path, raw.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(dir.join(format!("{stem}.json")))
+}
+/// Keep legacy files named Default reachable without confusing the builtin ID.
+pub fn migrate_reserved_names(dir: &Path) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let _lock = profile_write_lock(dir)?;
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if !path.is_file()
+            || !path
+                .file_stem()
+                .is_some_and(|s| s.eq_ignore_ascii_case(DEFAULT_NAME))
+            || !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json") || e.eq_ignore_ascii_case("amgp"))
+        {
+            continue;
+        }
+        let stem = unique_stem(dir, "Default imported");
+        let target = dir
+            .join(stem)
+            .with_extension(path.extension().unwrap_or_default());
+        std::fs::rename(&path, &target).map_err(|e| format!("migrate {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn profile_write_lock(dir: &Path) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    for attempt in 0..=20 {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(dir.join(".profiles.lock"))
+        {
+            Ok(file) => return Ok(file),
+            Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) && attempt < 20 => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            Err(error) => return Err(format!("could not lock profile save: {error}")),
+        }
+    }
+    unreachable!()
+}
+fn rule_key(rules: &[String]) -> Vec<String> {
+    let mut result: Vec<_> = rules
+        .iter()
+        .map(|r| r.trim().to_ascii_lowercase())
+        .collect();
+    result.sort();
+    result.dedup();
+    result
+}
+fn prepared_profile(dir: &Path, path: &Path, profile: &Profile) -> Result<Vec<u8>, String> {
+    let old = load(path).ok();
+    let mut saved = profile.clone();
+    saved.rule_order = if saved.processes.is_empty() {
+        0
+    } else if let Some(old) =
+        old.filter(|old| rule_key(&old.processes) == rule_key(&saved.processes))
+    {
+        old.rule_order
+    } else {
+        list(dir)
+            .iter()
+            .filter_map(|entry| load(&entry.path).ok())
+            .map(|p| p.rule_order)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("Profile rule order exhausted")?
+    };
+    serde_json::to_vec_pretty(&saved).map_err(|e| e.to_string())
+}
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub fn save(dir: &Path, stem: &str, profile: &Profile) -> Result<PathBuf, String> {
+    let path = plain_profile_path(dir, stem)?;
+    let _lock = profile_write_lock(dir)?;
+    let raw = prepared_profile(dir, &path, profile)?;
+    crate::storage::write_atomic(&path, &raw).map_err(|e| e.to_string())?;
     Ok(path)
+}
+#[cfg(feature = "gui")]
+pub fn save_bindings_and_commit(
+    dir: &Path,
+    stem: &str,
+    bindings: Vec<crate::bindings::PadBindingDef>,
+    commit: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), String> {
+    let path = plain_profile_path(dir, stem)?;
+    let _lock = profile_write_lock(dir)?;
+    // Load metadata only after taking the lock, so another window's rule edit
+    // cannot be overwritten by a stale copy while saving button bindings.
+    let mut profile = load(&path)?;
+    profile.bindings = bindings;
+    let raw = prepared_profile(dir, &path, &profile)?;
+    crate::storage::replace_with_rollback(&path, &raw, commit).map_err(|e| e.to_string())
 }
 
 /// List every profile file in `dir`, newest-looking names first, sorted so the
@@ -119,17 +230,29 @@ pub fn list(dir: &Path) -> Vec<ProfileEntry> {
         if !legacy && !ext.eq_ignore_ascii_case("json") {
             continue;
         }
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        let stem = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         if stem.starts_with('.') {
             continue; // dotfiles are not profiles
         }
         // The file is read here anyway, for the name, so its program rules
         // are kept rather than read again by whoever shows the list.
         let (name, processes) = match load(&path) {
-            Ok(profile) => (profile.name.unwrap_or_else(|| stem.clone()), profile.processes),
+            Ok(profile) => (
+                profile.name.unwrap_or_else(|| stem.clone()),
+                profile.processes,
+            ),
             Err(_) => (stem.clone(), Vec::new()),
         };
-        out.push(ProfileEntry { path, name, processes, legacy });
+        out.push(ProfileEntry {
+            path,
+            name,
+            processes,
+            legacy,
+        });
     }
     out.sort_by_key(|a| a.name.to_ascii_lowercase());
     out
@@ -140,6 +263,11 @@ pub fn list(dir: &Path) -> Vec<ProfileEntry> {
 /// Protects against clobbering an existing profile when importing.
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn unique_stem(dir: &Path, stem: &str) -> String {
+    let stem = if stem.eq_ignore_ascii_case(DEFAULT_NAME) {
+        "Default imported"
+    } else {
+        stem
+    };
     let taken = |s: &str| {
         ["json", "amgp"]
             .iter()
@@ -158,16 +286,21 @@ pub fn unique_stem(dir: &Path, stem: &str) -> String {
     }
 }
 
-/// Pick the profile that claims `exe`, if any. Later entries win, so a file
-/// created after another overrides it — this makes "add a rule" predictable.
+/// Latest registered/changed program rule wins. Editing a display name or
+/// buttons preserves its order. Legacy equal orders use a stable file path.
 pub fn match_process(dir: &Path, exe: &str) -> Option<ProfileEntry> {
-    let mut found = None;
-    for e in list(dir) {
-        if load(&e.path).map(|p| p.matches_process(exe)).unwrap_or(false) {
-            found = Some(e);
-        }
-    }
-    found
+    list(dir)
+        .into_iter()
+        .filter_map(|entry| {
+            let profile = load(&entry.path).ok()?;
+            if !profile.matches_process(exe) {
+                return None;
+            }
+            let tie = entry.path.to_string_lossy().to_ascii_lowercase();
+            Some((profile.rule_order, tie, entry))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+        .map(|(_, _, entry)| entry)
 }
 
 #[cfg(test)]
@@ -177,7 +310,15 @@ mod tests {
     #[test]
     fn rejects_names_that_escape_the_profile_directory() {
         let dir = std::env::temp_dir().join("cc-invalid-profile-name");
-        for stem in ["", "../outside", "..\\outside", "C:\\outside", "name:stream", ".hidden", "name."] {
+        for stem in [
+            "",
+            "../outside",
+            "..\\outside",
+            "C:\\outside",
+            "name:stream",
+            ".hidden",
+            "name.",
+        ] {
             assert!(save(&dir, stem, &sample()).is_err(), "accepted {stem:?}");
         }
     }
@@ -205,8 +346,14 @@ mod tests {
         save(&dir, "games", &profile).unwrap();
 
         let list = list(&dir);
-        let entry = list.iter().find(|e| e.name == "Games").expect("the profile is listed");
-        assert_eq!(entry.processes, vec!["steam.exe".to_string(), "gog.exe".to_string()]);
+        let entry = list
+            .iter()
+            .find(|e| e.name == "Games")
+            .expect("the profile is listed");
+        assert_eq!(
+            entry.processes,
+            vec!["steam.exe".to_string(), "gog.exe".to_string()]
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -308,8 +455,15 @@ mod tests {
         });
         save(&d, "custom", &p).unwrap();
         let back = load(&d.join("custom.json")).expect("loads");
-        assert_eq!(back.bindings.len(), 1, "bindings must survive the round trip");
-        assert!(back.bindings[0].action == crate::actions::Action::MouseClick(crate::mouse::MouseButton::Middle));
+        assert_eq!(
+            back.bindings.len(),
+            1,
+            "bindings must survive the round trip"
+        );
+        assert!(
+            back.bindings[0].action
+                == crate::actions::Action::MouseClick(crate::mouse::MouseButton::Middle)
+        );
     }
 
     #[test]
@@ -331,8 +485,14 @@ mod tests {
         cfg.bindings = loaded.bindings;
         cfg.active_profile = "np".into();
 
-        assert_eq!(cfg.mouse.speed, before.mouse.speed, "mouse speed must survive");
-        assert_eq!(cfg.controller.left_stick_dead_zone, 4242, "dead zone must survive");
+        assert_eq!(
+            cfg.mouse.speed, before.mouse.speed,
+            "mouse speed must survive"
+        );
+        assert_eq!(
+            cfg.controller.left_stick_dead_zone, 4242,
+            "dead zone must survive"
+        );
         assert_eq!(cfg.keyboard.scale, 1.25, "keyboard prefs must survive");
         assert_eq!(cfg.active_profile, "np");
         assert!(!cfg.bindings.is_empty());
@@ -359,6 +519,95 @@ mod tests {
     fn smooth_native_scroll_preset_has_bindings() {
         let p = Profile::smooth_native_scroll();
         assert_eq!(p.name.as_deref(), Some("Smooth Native Scroll"));
-        assert!(p.bindings.iter().any(|b| b.action == crate::actions::Action::WindowDrag));
+        assert!(p
+            .bindings
+            .iter()
+            .any(|b| b.action == crate::actions::Action::WindowDrag));
+    }
+}
+
+#[cfg(test)]
+mod project_followup {
+
+    use super::*;
+    #[test]
+    fn project_probe_newer_rule_overrides_old_rule() {
+        let dir = std::env::temp_dir().join(format!("cc-rule-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut profile = Profile::from_bindings(crate::bindings::default_profile());
+        profile.processes = vec!["test.exe".into()];
+        save(&dir, "Zulu-old", &profile).unwrap();
+        save(&dir, "Alpha-new", &profile).unwrap();
+        let winner = match_process(&dir, "test.exe")
+            .unwrap()
+            .path
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        std::fs::remove_dir_all(dir).unwrap();
+        println!("newer Alpha-new rule loses to {winner}");
+        assert_eq!(winner, "Alpha-new");
+    }
+}
+
+#[cfg(test)]
+mod stable_rule_order_tests {
+    use super::*;
+    #[test]
+    fn button_and_display_name_edits_do_not_steal_rule_priority() {
+        let dir = std::env::temp_dir().join(format!("cc-rule-stable-{}", std::process::id()));
+        let mut old = Profile::from_bindings(crate::bindings::default_profile());
+        old.processes = vec!["test.exe".into()];
+        save(&dir, "old", &old).unwrap();
+        save(&dir, "new", &old).unwrap();
+        let mut edited = load(&dir.join("old.json")).unwrap();
+        let order = edited.rule_order;
+        edited.name = Some("ZZZ renamed".into());
+        edited.bindings[0].action = crate::actions::Action::DoNothing;
+        save(&dir, "old", &edited).unwrap();
+        assert_eq!(load(&dir.join("old.json")).unwrap().rule_order, order);
+        assert_eq!(
+            match_process(&dir, "test.exe")
+                .unwrap()
+                .path
+                .file_stem()
+                .unwrap(),
+            "new"
+        );
+        edited.processes.push("other.exe".into());
+        save(&dir, "old", &edited).unwrap();
+        assert_eq!(
+            match_process(&dir, "test.exe")
+                .unwrap()
+                .path
+                .file_stem()
+                .unwrap(),
+            "old"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod reserved_name_regressions {
+    use super::*;
+    #[test]
+    fn builtin_id_is_reserved_and_legacy_file_is_reachable_after_migration() {
+        let dir = std::env::temp_dir().join(format!("cc-reserved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = Profile::from_bindings(Vec::new());
+        assert!(save(&dir, "Default", &p).is_err());
+        assert!(save(&dir, "default", &p).is_err());
+        let bytes = serde_json::to_vec(&p).unwrap();
+        std::fs::write(dir.join("Default.json"), &bytes).unwrap();
+        migrate_reserved_names(&dir).unwrap();
+        assert!(!dir.join("Default.json").exists());
+        let entries = list(&dir);
+        assert_eq!(entries.len(), 1);
+        assert_ne!(entries[0].path.file_stem().unwrap(), "Default");
+        assert_eq!(std::fs::read(&entries[0].path).unwrap(), bytes);
+        assert!(!unique_stem(&dir, "DEFAULT").eq_ignore_ascii_case(DEFAULT_NAME));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

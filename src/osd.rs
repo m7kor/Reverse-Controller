@@ -83,8 +83,8 @@ struct PAINTSTRUCT {
 }
 
 use crate::tray::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostMessageW,
-    RegisterClassExW, TranslateMessage, MSG, WNDCLASSEXW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostMessageW, RegisterClassExW,
+    TranslateMessage, MSG, WNDCLASSEXW,
 };
 
 #[repr(C)]
@@ -99,15 +99,7 @@ pub struct GUID {
 #[link(name = "user32")]
 extern "system" {
     fn SetLayeredWindowAttributes(hwnd: HWND, crKey: u32, bAlpha: u8, dwFlags: u32) -> i32;
-    fn SetWindowPos(
-        hwnd: HWND,
-        after: HWND,
-        x: i32,
-        y: i32,
-        cx: i32,
-        cy: i32,
-        flags: u32,
-    ) -> i32;
+    fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     fn ShowWindow(hwnd: HWND, cmd: i32) -> i32;
     fn SetWindowRgn(hwnd: HWND, rgn: HRGN, redraw: i32) -> i32;
     fn SetTimer(hwnd: HWND, id: usize, elapse: u32, timer_fn: *mut c_void) -> usize;
@@ -159,7 +151,15 @@ extern "system" {
         iPitchAndFamily: u32,
         pszFaceName: *const u16,
     ) -> HFONT;
-    fn RoundRect(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32, width: i32, height: i32) -> i32;
+    fn RoundRect(
+        hdc: HDC,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        width: i32,
+        height: i32,
+    ) -> i32;
 }
 
 #[link(name = "ole32")]
@@ -301,7 +301,11 @@ pub fn show_volume(percent: u32, muted: bool) {
     show_osd(OsdPayload {
         icon: icon.to_string(),
         title,
-        subtitle: if muted { "Sound Output Off".into() } else { "Master Audio".into() },
+        subtitle: if muted {
+            "Sound Output Off".into()
+        } else {
+            "Master Audio".into()
+        },
         progress: Some(pct as f32 / 100.0),
         progress_color: color,
     });
@@ -361,12 +365,8 @@ pub fn query_master_volume() -> Option<(u32, bool)> {
         }
 
         // IMMDeviceEnumerator::GetDefaultAudioEndpoint(eRender=0, eMultimedia=1, &device)
-        type FnGetDefaultEndpoint = unsafe extern "system" fn(
-            *mut c_void,
-            i32,
-            i32,
-            *mut *mut c_void,
-        ) -> HRESULT;
+        type FnGetDefaultEndpoint =
+            unsafe extern "system" fn(*mut c_void, i32, i32, *mut *mut c_void) -> HRESULT;
         let vtable_enum = *(enumerator as *mut *mut usize);
         let get_default_endpoint: FnGetDefaultEndpoint = std::mem::transmute(*vtable_enum.add(4));
 
@@ -532,7 +532,10 @@ pub fn show_snap(direction: &str) {
             "Minimized" => "مصغّرة",
             other => other,
         };
-        (format!("النافذة: {direction}"), "محاذاة تلقائية".to_string())
+        (
+            format!("النافذة: {direction}"),
+            "محاذاة تلقائية".to_string(),
+        )
     } else {
         (
             format!("Window Snapped {direction}"),
@@ -699,7 +702,8 @@ unsafe extern "system" fn osd_wnd_proc(
                                 if next >= 240 {
                                     state.alpha = 240;
                                     state.phase = OsdPhase::Sustain;
-                                    state.sustain_until = Instant::now() + Duration::from_millis(1800);
+                                    state.sustain_until =
+                                        Instant::now() + Duration::from_millis(1800);
                                 } else {
                                     state.alpha = next as u8;
                                 }
@@ -798,15 +802,51 @@ unsafe fn hud_resources(scale: f32) -> HudResources {
     let px = |value: f32| -> i32 { (value * scale).round() as i32 };
     let resources = HudResources {
         icon: GdiHandle(CreateFontW(
-            px(28.0), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
+            px(28.0),
+            0,
+            0,
+            0,
+            600,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
             to_wide("Segoe UI Emoji").as_ptr(),
         )),
         title: GdiHandle(CreateFontW(
-            px(17.0), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0,
+            px(17.0),
+            0,
+            0,
+            0,
+            700,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
             to_wide("Segoe UI").as_ptr(),
         )),
         subtitle: GdiHandle(CreateFontW(
-            px(13.0), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
+            px(13.0),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
             to_wide("Segoe UI").as_ptr(),
         )),
         background: GdiHandle(CreateSolidBrush(rgb(20, 20, 26))),
@@ -817,7 +857,12 @@ unsafe fn hud_resources(scale: f32) -> HudResources {
 }
 
 unsafe fn paint_osd(hwnd: HWND, hdc: HDC) {
-    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     GetClientRect(hwnd, &mut rect);
     let w = rect.right;
     let h = rect.bottom;
@@ -859,16 +904,38 @@ unsafe fn paint_osd(hwnd: HWND, hdc: HDC) {
         // Draw Icon
         let old_f = SelectObject(mem_dc, font_icon);
         SetTextColor(mem_dc, rgb(255, 255, 255));
-        let mut icon_rc = RECT { left: px(14.0), top: px(10.0), right: px(52.0), bottom: h - px(10.0) };
+        let mut icon_rc = RECT {
+            left: px(14.0),
+            top: px(10.0),
+            right: px(52.0),
+            bottom: h - px(10.0),
+        };
         let icon_wide = to_wide(&state.payload.icon);
-        DrawTextW(mem_dc, icon_wide.as_ptr(), -1, &mut icon_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(
+            mem_dc,
+            icon_wide.as_ptr(),
+            -1,
+            &mut icon_rc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
 
         // Draw Title
         SelectObject(mem_dc, font_title);
         SetTextColor(mem_dc, rgb(245, 245, 250));
-        let mut title_rc = RECT { left: px(58.0), top: px(10.0), right: w - px(16.0), bottom: px(32.0) };
+        let mut title_rc = RECT {
+            left: px(58.0),
+            top: px(10.0),
+            right: w - px(16.0),
+            bottom: px(32.0),
+        };
         let title_wide = to_wide(&state.payload.title);
-        DrawTextW(mem_dc, title_wide.as_ptr(), -1, &mut title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(
+            mem_dc,
+            title_wide.as_ptr(),
+            -1,
+            &mut title_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
 
         // Progress Bar or Subtitle
         if let Some(prog) = state.payload.progress {
@@ -904,9 +971,20 @@ unsafe fn paint_osd(hwnd: HWND, hdc: HDC) {
         } else {
             SelectObject(mem_dc, font_sub);
             SetTextColor(mem_dc, rgb(165, 165, 185));
-            let mut sub_rc = RECT { left: px(58.0), top: px(32.0), right: w - px(16.0), bottom: px(52.0) };
+            let mut sub_rc = RECT {
+                left: px(58.0),
+                top: px(32.0),
+                right: w - px(16.0),
+                bottom: px(52.0),
+            };
             let sub_wide = to_wide(&state.payload.subtitle);
-            DrawTextW(mem_dc, sub_wide.as_ptr(), -1, &mut sub_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            DrawTextW(
+                mem_dc,
+                sub_wide.as_ptr(),
+                -1,
+                &mut sub_rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
         }
 
         // The fonts are shared with every other frame, so they are put back
@@ -1002,7 +1080,10 @@ mod tests {
     #[test]
     fn test_to_wide() {
         let w = to_wide("Test");
-        assert_eq!(w, vec![b'T' as u16, b'e' as u16, b's' as u16, b't' as u16, 0]);
+        assert_eq!(
+            w,
+            vec![b'T' as u16, b'e' as u16, b's' as u16, b't' as u16, 0]
+        );
     }
 
     #[test]

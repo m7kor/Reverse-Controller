@@ -68,22 +68,14 @@ struct PAINTSTRUCT {
 }
 
 use crate::tray::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostMessageW,
-    RegisterClassExW, TranslateMessage, MSG, WNDCLASSEXW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostMessageW, RegisterClassExW,
+    TranslateMessage, MSG, WNDCLASSEXW,
 };
 
 #[link(name = "user32")]
 extern "system" {
     fn SetLayeredWindowAttributes(hwnd: HWND, crKey: u32, bAlpha: u8, dwFlags: u32) -> i32;
-    fn SetWindowPos(
-        hwnd: HWND,
-        after: HWND,
-        x: i32,
-        y: i32,
-        cx: i32,
-        cy: i32,
-        flags: u32,
-    ) -> i32;
+    fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     fn ShowWindow(hwnd: HWND, cmd: i32) -> i32;
     fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: i32) -> i32;
     fn BeginPaint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC;
@@ -133,7 +125,10 @@ pub fn show_zone(rect: (i32, i32, i32, i32)) {
         hide();
         return;
     }
-    post(Some(Outline { rect, active: (false, false, false, false) }));
+    post(Some(Outline {
+        rect,
+        active: (false, false, false, false),
+    }));
 }
 
 /// Outline a window that is being resized, picking out the moving edges.
@@ -194,7 +189,12 @@ unsafe fn apply(hwnd: HWND, value: Option<Outline>) {
 }
 
 unsafe fn paint(hwnd: HWND, hdc: HDC) {
-    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut client = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     if GetClientRect(hwnd, &mut client) == 0 {
         return;
     }
@@ -207,16 +207,54 @@ unsafe fn paint(hwnd: HWND, hdc: HDC) {
     };
     let (al, at, ar, ab) = outline.active;
     let zone = !(al || at || ar || ab);
-    let thickness = |moving: bool| -> i32 { if zone || moving { 3 } else { 1 } };
+    let thickness = |moving: bool| -> i32 {
+        if zone || moving {
+            3
+        } else {
+            1
+        }
+    };
 
     let accent = CreateSolidBrush(ACCENT);
     let idle = CreateSolidBrush(IDLE);
     if !accent.is_null() && !idle.is_null() {
         let bars = [
-            (al, RECT { left: 0, top: 0, right: thickness(al), bottom: h }),
-            (at, RECT { left: 0, top: 0, right: w, bottom: thickness(at) }),
-            (ar, RECT { left: w - thickness(ar), top: 0, right: w, bottom: h }),
-            (ab, RECT { left: 0, top: h - thickness(ab), right: w, bottom: h }),
+            (
+                al,
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: thickness(al),
+                    bottom: h,
+                },
+            ),
+            (
+                at,
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: thickness(at),
+                },
+            ),
+            (
+                ar,
+                RECT {
+                    left: w - thickness(ar),
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                },
+            ),
+            (
+                ab,
+                RECT {
+                    left: 0,
+                    top: h - thickness(ab),
+                    right: w,
+                    bottom: h,
+                },
+            ),
         ];
         for (moving, bar) in bars {
             let brush = if zone || moving { accent } else { idle };
@@ -274,11 +312,7 @@ fn run() {
         RegisterClassExW(&wnd_class);
 
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST
-                | WS_EX_TOOLWINDOW
-                | WS_EX_LAYERED
-                | WS_EX_TRANSPARENT
-                | WS_EX_NOACTIVATE,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
             class_name.as_ptr(),
             to_wide("CCSnapOverlay").as_ptr(),
             WS_POPUP,
@@ -334,10 +368,16 @@ mod tests {
     fn a_request_is_remembered_until_it_is_applied() {
         let _guard = lock();
         let _ = take_pending();
-        post(Some(Outline { rect: (10, 20, 30, 40), active: (true, false, false, false) }));
+        post(Some(Outline {
+            rect: (10, 20, 30, 40),
+            active: (true, false, false, false),
+        }));
         assert_eq!(
             take_pending(),
-            Some(Some(Outline { rect: (10, 20, 30, 40), active: (true, false, false, false) }))
+            Some(Some(Outline {
+                rect: (10, 20, 30, 40),
+                active: (true, false, false, false)
+            }))
         );
         assert_eq!(take_pending(), None, "a request is only applied once");
     }
@@ -350,7 +390,10 @@ mod tests {
         show_zone((960, 0, 960, 1080));
         assert_eq!(
             take_pending(),
-            Some(Some(Outline { rect: (960, 0, 960, 1080), active: (false, false, false, false) }))
+            Some(Some(Outline {
+                rect: (960, 0, 960, 1080),
+                active: (false, false, false, false)
+            }))
         );
     }
 
@@ -359,7 +402,11 @@ mod tests {
         let _guard = lock();
         let _ = take_pending();
         show_zone((100, 100, 0, 50));
-        assert_eq!(take_pending(), Some(None), "a zero-width frame hides the overlay");
+        assert_eq!(
+            take_pending(),
+            Some(None),
+            "a zero-width frame hides the overlay"
+        );
     }
 
     /// The logic tests above never touch a desktop. This one creates the real
@@ -386,7 +433,10 @@ mod tests {
                 if h != 0 {
                     break h as HWND;
                 }
-                assert!(Instant::now() < deadline, "the overlay thread created no window");
+                assert!(
+                    Instant::now() < deadline,
+                    "the overlay thread created no window"
+                );
                 std::thread::sleep(Duration::from_millis(10));
             };
 
@@ -411,7 +461,12 @@ mod tests {
             }
 
             let rect_of = |hwnd: HWND| {
-                let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                let mut r = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
                 let ok = GetWindowRect(hwnd, &mut r) != 0;
                 (ok, (r.left, r.top, r.right - r.left, r.bottom - r.top))
             };
@@ -468,7 +523,11 @@ mod tests {
                 let bmp = CreateCompatibleBitmap(src, w, h);
                 let old = SelectObject(mem, bmp);
                 let copied = BitBlt(mem, 0, 0, w, h, src, 0, 0, 0x00CC_0020 /* SRCCOPY */);
-                let pixel = if copied != 0 { GetPixel(mem, x, y) } else { 0xFFFF_FFFF };
+                let pixel = if copied != 0 {
+                    GetPixel(mem, x, y)
+                } else {
+                    0xFFFF_FFFF
+                };
                 SelectObject(mem, old);
                 DeleteObject(bmp);
                 DeleteDC(mem);
@@ -494,20 +553,39 @@ mod tests {
                 wait_pixel(300, 200, 1, 1, ACCENT),
                 "the zone frame is not drawn in the accent colour"
             );
-            assert_eq!(sample(300, 200, 150, 100), COLOR_KEY, "the middle is see-through");
-            assert_eq!(sample(300, 200, 150, 198), ACCENT, "the bottom of the zone is drawn");
+            assert_eq!(
+                sample(300, 200, 150, 100),
+                COLOR_KEY,
+                "the middle is see-through"
+            );
+            assert_eq!(
+                sample(300, 200, 150, 198),
+                ACCENT,
+                "the bottom of the zone is drawn"
+            );
 
             let frame = (240, 190, 420, 260);
             show_outline(frame, (true, false, true, false));
-            assert!(wait_for(frame), "the overlay was not moved onto the outline");
+            assert!(
+                wait_for(frame),
+                "the overlay was not moved onto the outline"
+            );
             assert!(
                 wait_pixel(420, 260, 1, 130, ACCENT),
                 "a moving edge is drawn in the accent colour"
             );
             assert_eq!(sample(420, 260, 1, 130), ACCENT);
-            assert_eq!(sample(420, 260, 418, 130), ACCENT, "the other moving edge is drawn");
+            assert_eq!(
+                sample(420, 260, 418, 130),
+                ACCENT,
+                "the other moving edge is drawn"
+            );
             assert_eq!(sample(420, 260, 210, 0), IDLE, "a still edge is dimmed");
-            assert_eq!(sample(420, 260, 210, 130), COLOR_KEY, "the middle is see-through");
+            assert_eq!(
+                sample(420, 260, 210, 130),
+                COLOR_KEY,
+                "the middle is see-through"
+            );
 
             hide();
             assert!(wait_hidden(), "the overlay stayed on screen after hiding");

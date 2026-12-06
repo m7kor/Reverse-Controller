@@ -15,7 +15,7 @@
   <p dir="ltr">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange?style=flat-square" alt="PolyForm Noncommercial license"></a>
   </p>
-  <p><strong>Version 2.0.1 · Noncommercial use only</strong></p>
+  <p><strong>Version 2.0.2 candidate (unpublished) · Noncommercial use only</strong></p>
   <p>
     <a href="https://github.com/m7kor/Reverse-Controller/releases/latest"><strong>Download for Windows</strong></a>
     &nbsp;·&nbsp; <a href="CHANGELOG.md">Changelog</a>
@@ -186,7 +186,7 @@ Steer with the left stick, press **A** (or click): Keyboard · Volume up · Task
 
 ## ⌨️ On-screen keyboard
 
-Opens with **L3**, from the tray, or automatically when you click a text box with **A** — or with a real mouse, if you use one. It opens on the monitor you are working on, at the size and edge you chose, and remembers where you moved it.
+Opens with **L3**, from the tray, or automatically when you click a text box with the controller's **A** button. Physical mouse clicks never request automatic opening. It opens on the monitor you are working on, at the size and edge you chose, and remembers where you moved it.
 
 | Button | While the keyboard is open |
 | :--- | :--- |

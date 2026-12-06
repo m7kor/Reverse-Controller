@@ -11,7 +11,10 @@ pub fn wrap(i: i32, n: i32) -> i32 {
 }
 
 pub fn key_x(row: &[KDef], col: usize) -> f32 {
-    row[..col.min(row.len())].iter().map(|k| key_px_w(k.w) + GAP).sum()
+    row[..col.min(row.len())]
+        .iter()
+        .map(|k| key_px_w(k.w) + GAP)
+        .sum()
 }
 
 pub fn key_center(row: &[KDef], col: usize) -> f32 {

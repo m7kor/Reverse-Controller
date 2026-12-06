@@ -60,6 +60,7 @@ pub enum Glyph {
     Win,
     Enter,
     Backspace,
+    Globe,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -105,13 +106,16 @@ pub enum Act {
     ShowDesktop,
     CloseActiveWindow,
     ClearTyped,
-    AcceptPrediction(&'static str),
+    AcceptPrediction(u64),
     ToggleSplitMode,
 }
 
 /// Keys that auto-repeat while held.
 pub fn repeatable(act: Act) -> bool {
-    matches!(act, Act::Char(..) | Act::Str(..) | Act::CharOrStr(..) | Act::Backspace | Act::Space)
+    matches!(
+        act,
+        Act::Char(..) | Act::Str(..) | Act::CharOrStr(..) | Act::Backspace | Act::Space
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -148,13 +152,27 @@ pub fn ch_str(c: char) -> &'static str {
 
 impl KDef {
     pub fn new(label: &'static str, act: Act) -> Self {
-        Self { label, alt: None, shifted: None, act, w: 1.0, special: false, glyph: Glyph::Text }
+        Self {
+            label,
+            alt: None,
+            shifted: None,
+            act,
+            w: 1.0,
+            special: false,
+            glyph: Glyph::Text,
+        }
     }
     pub fn wide(label: &'static str, act: Act, w: f32) -> Self {
-        Self { w, ..Self::new(label, act) }
+        Self {
+            w,
+            ..Self::new(label, act)
+        }
     }
     pub fn spec(label: &'static str, act: Act, w: f32) -> Self {
-        Self { special: true, ..Self::wide(label, act, w) }
+        Self {
+            special: true,
+            ..Self::wide(label, act, w)
+        }
     }
     pub fn with_glyph(mut self, glyph: Glyph) -> Self {
         self.glyph = glyph;
@@ -195,7 +213,10 @@ impl KDef {
     }
     /// Arabic letter that emits the ligature "لا".
     pub fn ar_ligature(corner: char) -> Self {
-        Self { alt: Some(ch_str(corner)), ..Self::new("لا", Act::Str("لا")) }
+        Self {
+            alt: Some(ch_str(corner)),
+            ..Self::new("لا", Act::Str("لا"))
+        }
     }
 }
 
@@ -219,7 +240,7 @@ pub fn bottom_row(lang: Lang, on_num: bool) -> Vec<KDef> {
         KDef::spec("Alt", Act::Alt, 1.2),
         KDef::spec(space_label, Act::Space, 5.25),
         KDef::spec("AltGr", Act::AltGr, 1.2),
-        KDef::spec(lang_label, Act::Lang, 1.5),
+        KDef::spec(lang_label, Act::Lang, 1.5).with_glyph(Glyph::Globe),
         // Opens the editing panel (copy, paste, undo, word delete, Home/End).
         KDef::spec(edit_label, Act::EditTools, 1.35),
     ]
@@ -411,7 +432,10 @@ pub fn num_layer(lang: Lang) -> Vec<Vec<KDef>> {
         v
     };
     let r2 = {
-        let mut v = vec![KDef { shifted: Some("~"), ..KDef::spec("`", Act::Char('`', Some('~')), 1.35) }];
+        let mut v = vec![KDef {
+            shifted: Some("~"),
+            ..KDef::spec("`", Act::Char('`', Some('~')), 1.35)
+        }];
         v.extend("!@#$%^&*()".chars().map(KDef::sym));
         v
     };
@@ -463,12 +487,12 @@ pub fn ar_abc() -> Vec<Vec<KDef>> {
         v.push(KDef::ar_lam_alef('\u{0641}', "\u{0644}\u{0625}", 't')); // ف -> لإ
         for (a, s, l) in [
             ('\u{063A}', '\u{0625}', 'y'), // غ -> إ
-            ('\u{0639}', '‘', 'u'),         // ع -> ‘
-            ('\u{0647}', '÷', 'i'),         // ه -> ÷
-            ('\u{062E}', '×', 'o'),         // خ -> ×
+            ('\u{0639}', '‘', 'u'),        // ع -> ‘
+            ('\u{0647}', '÷', 'i'),        // ه -> ÷
+            ('\u{062E}', '×', 'o'),        // خ -> ×
             ('\u{062D}', '\u{061B}', 'p'), // ح -> ؛
-            ('\u{062C}', '<', '['),         // ج -> <
-            ('\u{062F}', '>', ']'),         // د -> >
+            ('\u{062C}', '<', '['),        // ج -> <
+            ('\u{062F}', '>', ']'),        // د -> >
         ] {
             v.push(KDef::ar_shift(a, s, l));
         }
@@ -480,8 +504,8 @@ pub fn ar_abc() -> Vec<Vec<KDef>> {
         for (a, s, l) in [
             ('\u{0634}', '\u{0650}', 'a'), // ش -> ِ (Kasra)
             ('\u{0633}', '\u{064D}', 's'), // س -> ٍ (Tanwin Kasr)
-            ('\u{064A}', ']', 'd'),         // ي -> ]
-            ('\u{0628}', '[', 'f'),         // ب -> [
+            ('\u{064A}', ']', 'd'),        // ي -> ]
+            ('\u{0628}', '[', 'f'),        // ب -> [
         ] {
             v.push(KDef::ar_shift(a, s, l));
         }
@@ -490,9 +514,9 @@ pub fn ar_abc() -> Vec<Vec<KDef>> {
             ('\u{0627}', '\u{0623}', 'h'), // ا -> أ
             ('\u{062A}', '\u{0640}', 'j'), // ت -> ـ (Tatweel)
             ('\u{0646}', '\u{060C}', 'k'), // ن -> ، (Arabic comma)
-            ('\u{0645}', '/', 'l'),         // م -> /
-            ('\u{0643}', ':', ';'),         // ك -> :
-            ('\u{0637}', '"', '\''),        // ط -> "
+            ('\u{0645}', '/', 'l'),        // م -> /
+            ('\u{0643}', ':', ';'),        // ك -> :
+            ('\u{0637}', '"', '\''),       // ط -> "
         ] {
             v.push(KDef::ar_shift(a, s, l));
         }
@@ -502,19 +526,22 @@ pub fn ar_abc() -> Vec<Vec<KDef>> {
     let r4 = {
         let mut v = vec![KDef::spec("Shift", Act::Shift, 2.25)];
         for (a, s, l) in [
-            ('\u{0626}', '~', 'z'),         // ئ -> ~
+            ('\u{0626}', '~', 'z'),        // ئ -> ~
             ('\u{0621}', '\u{0652}', 'x'), // ء -> ْ (Sukun)
-            ('\u{0624}', '}', 'c'),         // ؤ -> }
-            ('\u{0631}', '{', 'v'),         // ر -> {
+            ('\u{0624}', '}', 'c'),        // ؤ -> }
+            ('\u{0631}', '{', 'v'),        // ر -> {
         ] {
             v.push(KDef::ar_shift(a, s, l));
         }
-        v.push(KDef { shifted: Some("لآ"), ..KDef::ar_ligature('b') }); // لا -> لآ
+        v.push(KDef {
+            shifted: Some("لآ"),
+            ..KDef::ar_ligature('b')
+        }); // لا -> لآ
         for (a, s, l) in [
             ('\u{0649}', '\u{0622}', 'n'), // ى -> آ (Alif with Madda)
-            ('\u{0629}', '\'', 'm'),        // ة -> '
-            ('\u{0648}', ',', ','),         // و -> ,
-            ('\u{0632}', '.', '.'),         // ز -> .
+            ('\u{0629}', '\'', 'm'),       // ة -> '
+            ('\u{0648}', ',', ','),        // و -> ,
+            ('\u{0632}', '.', '.'),        // ز -> .
             ('\u{0638}', '\u{061F}', '/'), // ظ -> ؟ (Arabic question mark)
         ] {
             v.push(KDef::ar_shift(a, s, l));
@@ -529,11 +556,36 @@ pub fn editing_layer(lang: Lang) -> Vec<Vec<KDef>> {
     let ar = lang == Lang::Ar;
     let key = |en, arabic, act| KDef::spec(if ar { arabic } else { en }, act, 3.5);
     vec![
-        vec![key("Copy", "نسخ", Act::Copy), key("Paste", "لصق", Act::Paste), key("Cut", "قص", Act::Cut), key("Select all", "تحديد الكل", Act::SelectAll)],
-        vec![key("Undo", "تراجع", Act::Undo), key("Redo", "إعادة", Act::Redo), key("Delete word", "حذف كلمة", Act::DeleteWord), key("Delete", "حذف", Act::Key(NavKey::Delete))],
-        vec![key("Home", "بداية السطر", Act::Key(NavKey::Home)), key("Left", "يسار", Act::Key(NavKey::Left)), key("Right", "يمين", Act::Key(NavKey::Right)), key("End", "نهاية السطر", Act::Key(NavKey::End))],
-        vec![key("Shift", "Shift", Act::Shift), key("Up", "أعلى", Act::Key(NavKey::Up)), key("Down", "أسفل", Act::Key(NavKey::Down)), key("Backspace", "مسح للخلف", Act::Backspace)],
-        vec![key("ABC", "أبجد", Act::EditTools), key("Space", "مسافة", Act::Space), key("? Help", "؟ تعليمات", Act::Hints), key("Enter", "إدخال", Act::Enter)],
+        vec![
+            key("Copy", "نسخ", Act::Copy),
+            key("Paste", "لصق", Act::Paste),
+            key("Cut", "قص", Act::Cut),
+            key("Select all", "تحديد الكل", Act::SelectAll),
+        ],
+        vec![
+            key("Undo", "تراجع", Act::Undo),
+            key("Redo", "إعادة", Act::Redo),
+            key("Delete word", "حذف كلمة", Act::DeleteWord),
+            key("Delete", "حذف", Act::Key(NavKey::Delete)),
+        ],
+        vec![
+            key("Home", "بداية السطر", Act::Key(NavKey::Home)),
+            key("Left", "يسار", Act::Key(NavKey::Left)),
+            key("Right", "يمين", Act::Key(NavKey::Right)),
+            key("End", "نهاية السطر", Act::Key(NavKey::End)),
+        ],
+        vec![
+            key("Shift", "Shift", Act::Shift),
+            key("Up", "أعلى", Act::Key(NavKey::Up)),
+            key("Down", "أسفل", Act::Key(NavKey::Down)),
+            key("Backspace", "مسح للخلف", Act::Backspace),
+        ],
+        vec![
+            key("ABC", "أبجد", Act::EditTools),
+            key("Space", "مسافة", Act::Space),
+            key("? Help", "؟ تعليمات", Act::Hints),
+            key("Enter", "إدخال", Act::Enter),
+        ],
     ]
 }
 
@@ -566,6 +618,33 @@ pub fn align_rows(rows: &mut [Vec<KDef>], target_units: f32) {
     }
 }
 
+/// Fit each row to the same physical width while retaining key proportions.
+/// Invert key_px_w exactly, including its sub-unit gap rule.
+fn fit_rows_to_width(rows: &mut [Vec<KDef>], width: f32) {
+    let units_for = |px: f32| {
+        if px <= UNIT {
+            px / UNIT
+        } else {
+            (px + GAP) / (UNIT + GAP)
+        }
+    };
+    for row in rows {
+        if row.is_empty() {
+            continue;
+        }
+        let gaps = (row.len() - 1) as f32 * GAP;
+        let sum = row.iter().map(|key| key_px_w(key.w)).sum::<f32>();
+        let factor = (width - gaps).max(1.0) / sum.max(1.0);
+        for key in row.iter_mut() {
+            key.w = units_for(key_px_w(key.w) * factor);
+        }
+        let correction = width - row_px(row);
+        if let Some(last) = row.last_mut() {
+            last.w = units_for(key_px_w(last.w) + correction);
+        }
+    }
+}
+
 pub fn build_layout(lang: Lang, layer: Layer) -> Vec<Vec<KDef>> {
     let mut rows = match (lang, layer) {
         (Lang::En, Layer::Abc) => {
@@ -582,17 +661,25 @@ pub fn build_layout(lang: Lang, layer: Layer) -> Vec<Vec<KDef>> {
     };
     let target = layout_units(&rows);
     align_rows(&mut rows, target);
+    fit_rows_to_width(&mut rows, crate::config::KB_BASE_W - PAD * 2.0);
     rows
 }
 
 /// Only the trailing word belongs to the prediction context.
 pub fn trailing_word(text: &str) -> String {
-    text.chars().rev().take_while(|c| c.is_alphabetic() || *c == '\'' || ('\u{064B}'..='\u{065F}').contains(c))
-        .collect::<String>().chars().rev().collect()
+    text.chars()
+        .rev()
+        .take_while(|c| c.is_alphabetic() || *c == '\'' || ('\u{064B}'..='\u{065F}').contains(c))
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect()
 }
 
 pub fn layout_units(rows: &[Vec<KDef>]) -> f32 {
-    rows.iter().map(|r| r.iter().map(|k| k.w).sum::<f32>()).fold(0.0, f32::max)
+    rows.iter()
+        .map(|r| r.iter().map(|k| k.w).sum::<f32>())
+        .fold(0.0, f32::max)
 }
 
 pub fn key_px_w(w: f32) -> f32 {
@@ -613,7 +700,9 @@ pub fn layout_px(rows: &[Vec<KDef>]) -> (f32, f32) {
 
 #[allow(dead_code)]
 pub fn widths(rows: &[Vec<KDef>]) -> Vec<f32> {
-    rows.iter().map(|r| r.iter().map(|k| k.w).sum::<f32>()).collect()
+    rows.iter()
+        .map(|r| r.iter().map(|k| k.w).sum::<f32>())
+        .collect()
 }
 
 pub fn resolve_char(base: char, shifted: Option<char>, shift: bool, caps: bool) -> char {
@@ -689,14 +778,14 @@ pub fn char_to_nav_key(c: char) -> Option<NavKey> {
         '7' => Some(NavKey::D7),
         '8' => Some(NavKey::D8),
         '9' => Some(NavKey::D9),
-        '`' | '~' | '\u{0630}' => Some(NavKey::Oemtilde),        // ذ
-        ';' | ':' | '\u{0643}' => Some(NavKey::OemSemicolon),    // ك
-        '\'' | '"' | '\u{0637}' => Some(NavKey::OemQuotes),     // ط
-        ',' | '<' | '\u{0648}' => Some(NavKey::OemComma),       // و
-        '.' | '>' | '\u{0632}' => Some(NavKey::OemPeriod),      // ز
-        '/' | '?' | '\u{0638}' => Some(NavKey::OemQuestion),    // ظ
+        '`' | '~' | '\u{0630}' => Some(NavKey::Oemtilde), // ذ
+        ';' | ':' | '\u{0643}' => Some(NavKey::OemSemicolon), // ك
+        '\'' | '"' | '\u{0637}' => Some(NavKey::OemQuotes), // ط
+        ',' | '<' | '\u{0648}' => Some(NavKey::OemComma), // و
+        '.' | '>' | '\u{0632}' => Some(NavKey::OemPeriod), // ز
+        '/' | '?' | '\u{0638}' => Some(NavKey::OemQuestion), // ظ
         '[' | '{' | '\u{062C}' => Some(NavKey::OemOpenBrackets), // ج
-        ']' | '}' | '\u{062F}' => Some(NavKey::OemCloseBrackets),// د
+        ']' | '}' | '\u{062F}' => Some(NavKey::OemCloseBrackets), // د
         '\\' | '|' => Some(NavKey::OemPipe),
         '-' | '_' => Some(NavKey::OemMinus),
         '=' | '+' => Some(NavKey::OemPlus),

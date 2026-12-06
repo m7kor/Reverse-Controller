@@ -157,7 +157,14 @@ extern "system" {
     fn CreatePopupMenu() -> HMENU;
     fn AppendMenuW(menu: HMENU, flags: u32, id: usize, text: *const u16) -> i32;
     fn SetForegroundWindow(hwnd: HWND) -> i32;
-    fn TrackPopupMenuEx(menu: HMENU, flags: u32, x: i32, y: i32, hwnd: HWND, tpm: *mut c_void) -> u32;
+    fn TrackPopupMenuEx(
+        menu: HMENU,
+        flags: u32,
+        x: i32,
+        y: i32,
+        hwnd: HWND,
+        tpm: *mut c_void,
+    ) -> u32;
     fn DestroyMenu(menu: HMENU) -> i32;
     fn LoadIconW(inst: HINSTANCE, name: usize) -> HICON;
     fn LoadCursorW(inst: HINSTANCE, name: usize) -> HCURSOR;
@@ -227,7 +234,12 @@ const ICON_RGBA: &[u8; ICON_SIZE * ICON_SIZE * 4] = include_bytes!("../assets/tr
 fn icon_pixels(dimmed: bool, dot: Option<(u8, u8, u8)>) -> Vec<u32> {
     let mut px = Vec::with_capacity(ICON_SIZE * ICON_SIZE);
     for (index, rgba) in ICON_RGBA.as_chunks::<4>().0.iter().enumerate() {
-        let (mut r, mut g, mut b, mut a) = (rgba[0] as u32, rgba[1] as u32, rgba[2] as u32, rgba[3] as u32);
+        let (mut r, mut g, mut b, mut a) = (
+            rgba[0] as u32,
+            rgba[1] as u32,
+            rgba[2] as u32,
+            rgba[3] as u32,
+        );
         if dimmed {
             let grey = (r * 54 + g * 183 + b * 19) / 256;
             r = grey;
@@ -268,13 +280,26 @@ fn create_icon(pixels: &[u32]) -> HICON {
             biClrImportant: 0,
         };
         let mut bits: *mut c_void = std::ptr::null_mut();
-        let color = CreateDIBSection(std::ptr::null_mut(), &header, 0, &mut bits, std::ptr::null_mut(), 0);
+        let color = CreateDIBSection(
+            std::ptr::null_mut(),
+            &header,
+            0,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
         if color.is_null() || bits.is_null() {
             return LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
         }
         std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u32, pixels.len());
         let mask = CreateBitmap(ICON_SIZE as i32, ICON_SIZE as i32, 1, 1, std::ptr::null());
-        let info = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+        let info = ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask,
+            hbmColor: color,
+        };
         let icon = CreateIconIndirect(&info);
         DeleteObject(color);
         DeleteObject(mask);
@@ -355,7 +380,11 @@ fn status_tip(status: &crate::runtime_status::RuntimeStatus, arabic: bool) -> St
             };
             tip.push_str(&format!(
                 " · {}: {battery}",
-                if arabic { "البطارية" } else { "Battery" }
+                if arabic {
+                    "البطارية"
+                } else {
+                    "Battery"
+                }
             ));
         }
     }
@@ -499,8 +528,7 @@ fn show_menu(hwnd: HWND) {
             (e.is_enabled(), mode, e.config().gui_language.clone())
         })
     })
-    .flatten()
-    else {
+    .flatten() else {
         return;
     };
     let arabic = crate::config::gui_language_is_arabic(&lang);
@@ -519,12 +547,19 @@ fn show_menu(hwnd: HWND) {
         AppendMenuW(menu, toggle_flags, IDM_TOGGLE as usize, toggle_txt.as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         let settings_txt = to_wide(&pick("Settings…", "الإعدادات…"));
-        AppendMenuW(menu, MF_STRING, IDM_SETTINGS as usize, settings_txt.as_ptr());
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            IDM_SETTINGS as usize,
+            settings_txt.as_ptr(),
+        );
         let reload_txt = to_wide(&pick("Reload settings", "إعادة تحميل الإعدادات"));
         AppendMenuW(menu, MF_STRING, IDM_RELOAD as usize, reload_txt.as_ptr());
         if with_ctx(|c| c.vk.is_some()).unwrap_or(false) {
             let vk_state = with_ctx(|c| {
-                c.vk.as_ref().map(|f| f.load(Ordering::SeqCst)).unwrap_or(false)
+                c.vk.as_ref()
+                    .map(|f| f.load(Ordering::SeqCst))
+                    .unwrap_or(false)
             })
             .unwrap_or(false);
             let vk_txt = to_wide(&if vk_state {
@@ -538,10 +573,7 @@ fn show_menu(hwnd: HWND) {
         AppendMenuW(menu, MF_STRING, IDM_DOCTOR as usize, doctor_txt.as_ptr());
         if !crate::platform::is_elevated() {
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-            let elevate_txt = to_wide(&pick(
-                "Restart as administrator",
-                "إعادة التشغيل كمسؤول",
-            ));
+            let elevate_txt = to_wide(&pick("Restart as administrator", "إعادة التشغيل كمسؤول"));
             AppendMenuW(menu, MF_STRING, IDM_ELEVATE as usize, elevate_txt.as_ptr());
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
@@ -586,7 +618,9 @@ fn handle_cmd(id: u16) {
             with_ctx(|ctx| {
                 if let Ok(mut e) = ctx.engine.lock() {
                     match e.reload_from_disk(&ctx.config_path) {
-                        Ok(()) => eprintln!("[tray] config reloaded from {}", ctx.config_path.display()),
+                        Ok(()) => {
+                            eprintln!("[tray] config reloaded from {}", ctx.config_path.display())
+                        }
                         Err(error) => eprintln!("[tray] config reload failed: {error}"),
                     }
                 }
@@ -631,7 +665,13 @@ pub fn run(
 ) {
     // The loop below needs the flag after it has been handed to the context.
     let stop = running.clone();
-    let mut ctx = Box::new(TrayCtx { engine, running, config_path, open_settings, vk });
+    let mut ctx = Box::new(TrayCtx {
+        engine,
+        running,
+        config_path,
+        open_settings,
+        vk,
+    });
     let ctx_ptr: *mut TrayCtx = &mut *ctx;
     TRAY_CTX.with(|c| c.set(ctx_ptr));
 
@@ -738,7 +778,6 @@ pub fn run(
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,9 +797,15 @@ mod tests {
             assert_eq!(r, (pixel >> 8) & 255);
             assert_eq!(r, pixel & 255);
         }
-        assert!((0..ICON_SIZE * ICON_SIZE).any(|i| (1..255).contains(&(px[i] >> 24))), "edges are anti-aliased");
+        assert!(
+            (0..ICON_SIZE * ICON_SIZE).any(|i| (1..255).contains(&(px[i] >> 24))),
+            "edges are anti-aliased"
+        );
         let dotted = icon_pixels(false, Some((46, 204, 113)));
-        assert_eq!(dotted[6 * ICON_SIZE + 26] & 0x00FF_FFFF, (46 << 16) | (204 << 8) | 113);
+        assert_eq!(
+            dotted[6 * ICON_SIZE + 26] & 0x00FF_FFFF,
+            (46 << 16) | (204 << 8) | 113
+        );
     }
 
     #[test]
@@ -776,14 +821,20 @@ mod tests {
             controller_name: "PlayStation 5 (DualSense)".into(),
         };
         let tip = status_tip(&status, false);
-        assert!(tip.contains("active") && tip.contains("Browser") && tip.contains("Low"), "{tip}");
+        assert!(
+            tip.contains("active") && tip.contains("Browser") && tip.contains("Low"),
+            "{tip}"
+        );
         assert!(tip.contains("DualSense"), "{tip}");
         let arabic = status_tip(&status, true);
         assert!(
             arabic.contains("نشط") && arabic.contains("Browser") && arabic.contains("منخفضة"),
             "{arabic}"
         );
-        let long = RuntimeStatus { active_profile: "x".repeat(400), ..status };
+        let long = RuntimeStatus {
+            active_profile: "x".repeat(400),
+            ..status
+        };
         assert!(status_tip(&long, false).chars().count() <= 127);
     }
 }

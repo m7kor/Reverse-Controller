@@ -89,7 +89,7 @@ impl VkNav {
         let rz = self.right_stick_dead_zone;
         let sx = self.stick_x;
         let sy = self.stick_y;
-        let s = *self;
+        let mut s = *self;
         *self = VkNav::default();
         self.is_repositioning = is_rep;
         self.grid_nav_active = is_grid;
@@ -100,7 +100,46 @@ impl VkNav {
         self.right_stick_dead_zone = rz;
         self.stick_x = sx;
         self.stick_y = sy;
+        // Bound work per frame without losing queued presses on slow frames.
+        self.select = s.select.saturating_sub(32);
+        s.select = s.select.min(32);
+        self.select_left = s.select_left.saturating_sub(32);
+        s.select_left = s.select_left.min(32);
+        self.select_right = s.select_right.saturating_sub(32);
+        s.select_right = s.select_right.min(32);
+        self.backspace = s.backspace.saturating_sub(32);
+        s.backspace = s.backspace.min(32);
+        self.delete_word = s.delete_word.saturating_sub(32);
+        s.delete_word = s.delete_word.min(32);
+        self.space = s.space.saturating_sub(32);
+        s.space = s.space.min(32);
+        self.accept_prediction = s.accept_prediction.saturating_sub(32);
+        s.accept_prediction = s.accept_prediction.min(32);
+        self.caret_left = s.caret_left.saturating_sub(32);
+        s.caret_left = s.caret_left.min(32);
+        self.caret_right = s.caret_right.saturating_sub(32);
+        s.caret_right = s.caret_right.min(32);
+        self.enter = s.enter.saturating_sub(32);
+        s.enter = s.enter.min(32);
+        self.shift_enter = s.shift_enter.saturating_sub(32);
+        s.shift_enter = s.shift_enter.min(32);
         s
+    }
+
+    /// Cancel actions on hide/reopen while retaining mode and analog state.
+    pub fn clear_pending_input(&mut self) {
+        let _ = self.drain();
+        self.select = 0;
+        self.select_left = 0;
+        self.select_right = 0;
+        self.backspace = 0;
+        self.delete_word = 0;
+        self.space = 0;
+        self.accept_prediction = 0;
+        self.caret_left = 0;
+        self.caret_right = 0;
+        self.enter = 0;
+        self.shift_enter = 0;
     }
 
     /// Reset any queued close or hide signals so stale cancel requests never kill a newly opened keyboard.
@@ -113,6 +152,36 @@ impl VkNav {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_frames_retain_excess_presses_and_cancel_drops_them() {
+        let mut nav = VkNav {
+            select_left: 75,
+            backspace: 75,
+            space: 75,
+            split_mode: true,
+            ..Default::default()
+        };
+        let mut total = (0, 0, 0);
+        for expected in [32, 32, 11] {
+            let frame = nav.drain();
+            assert_eq!(
+                (frame.select_left, frame.backspace, frame.space),
+                (expected, expected, expected)
+            );
+            total.0 += frame.select_left;
+            total.1 += frame.backspace;
+            total.2 += frame.space;
+        }
+        assert_eq!(total, (75, 75, 75));
+        nav.select_left = 100;
+        nav.enter = 100;
+        nav.hide = 1;
+        nav.clear_pending_input();
+        let next = nav.drain();
+        assert_eq!((next.select_left, next.enter, next.hide), (0, 0, 0));
+        assert!(next.split_mode);
+    }
 
     #[test]
     fn drain_preserves_is_repositioning_and_analog_sticks() {
@@ -131,7 +200,10 @@ mod tests {
         };
 
         let drained = nav.drain();
-        assert!(nav.split_mode && nav.radial_active, "mode flags are state, not events");
+        assert!(
+            nav.split_mode && nav.radial_active,
+            "mode flags are state, not events"
+        );
         assert_eq!(drained.dx, 3);
         assert_eq!(drained.select, 1);
         assert_eq!(drained.close, 2);
@@ -142,11 +214,23 @@ mod tests {
         assert_eq!(nav.dx, 0);
         assert_eq!(nav.select, 0);
         assert_eq!(nav.close, 0);
-        assert!(nav.is_repositioning, "is_repositioning must persist after drain");
-        assert_eq!(nav.right_stick_x, 12000.0, "analog stick X must persist after drain");
-        assert_eq!(nav.right_stick_y, -8000.0, "analog stick Y must persist after drain");
+        assert!(
+            nav.is_repositioning,
+            "is_repositioning must persist after drain"
+        );
+        assert_eq!(
+            nav.right_stick_x, 12000.0,
+            "analog stick X must persist after drain"
+        );
+        assert_eq!(
+            nav.right_stick_y, -8000.0,
+            "analog stick Y must persist after drain"
+        );
         assert_eq!(nav.stick_x, 5000.0, "left stick X must persist after drain");
-        assert_eq!(nav.stick_y, -5000.0, "left stick Y must persist after drain");
+        assert_eq!(
+            nav.stick_y, -5000.0,
+            "left stick Y must persist after drain"
+        );
 
         nav.close = 1;
         nav.hide = 1;

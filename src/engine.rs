@@ -28,6 +28,11 @@ const B_B: u16 = 0x2000;
 const B_X: u16 = 0x4000;
 const B_Y: u16 = 0x8000;
 
+// A live joystick is not a temporarily disconnected XInput controller.
+fn debounce_xinput(connected: bool, generic_active: bool, missed: u32) -> bool {
+    connected && !generic_active && missed < 125
+}
+
 fn button_flag(input: Input) -> u16 {
     match input {
         Input::DPadUp => B_DPAD_UP,
@@ -60,7 +65,14 @@ fn modifier_bit(m: Option<Modifier>) -> u8 {
 ///
 /// Analog triggers release a quarter below the press threshold, so a trigger
 /// resting right at the threshold cannot chatter a held Ctrl or Shift.
-fn input_active(input: Input, buttons: u16, lt: u8, rt: u8, trigger_threshold: u8, held: bool) -> bool {
+fn input_active(
+    input: Input,
+    buttons: u16,
+    lt: u8,
+    rt: u8,
+    trigger_threshold: u8,
+    held: bool,
+) -> bool {
     let base = trigger_threshold.max(10);
     let threshold = if held {
         base.saturating_sub(base / 4).max(5)
@@ -76,7 +88,11 @@ fn input_active(input: Input, buttons: u16, lt: u8, rt: u8, trigger_threshold: u
 
 /// The learned controller layouts in the form the joystick reader takes.
 fn pad_overrides(config: &Config) -> Vec<(u16, u16, crate::gamepads::Layout)> {
-    config.custom_pad_layouts.iter().map(|o| (o.vendor, o.product, o.layout)).collect()
+    config
+        .custom_pad_layouts
+        .iter()
+        .map(|o| (o.vendor, o.product, o.layout))
+        .collect()
 }
 
 /// Human-readable XInput battery level, as used in OSD notifications.
@@ -98,37 +114,6 @@ fn battery_has_level(kind: u8) -> bool {
 const BATTERY_LEVEL_LOW: u8 = 0x01;
 /// How often a connected controller's battery is polled for the low warning.
 const BATTERY_POLL_SECS: f64 = 30.0;
-
-/// Steady-clock milliseconds at which the haptic watchdog stops all motors;
-/// zero when nothing is scheduled.
-static RUMBLE_DEADLINE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Schedule the fail-safe stop for a haptic pulse.
-///
-/// One watchdog thread serves every pulse, and a newer pulse simply moves the
-/// deadline. Stopping is independent of the engine loop, so a stalled loop can
-/// never leave a motor running.
-fn schedule_rumble_stop(after_secs: f64) {
-    use std::sync::Once;
-    static WATCHDOG: Once = Once::new();
-    let deadline = ((crate::steady_seconds() + after_secs.max(0.01)) * 1000.0) as u64;
-    RUMBLE_DEADLINE_MS.store(deadline, Ordering::SeqCst);
-    WATCHDOG.call_once(|| {
-        let _ = std::thread::Builder::new().name("cc-haptic-watchdog".into()).spawn(|| loop {
-            std::thread::sleep(std::time::Duration::from_millis(15));
-            let deadline = RUMBLE_DEADLINE_MS.load(Ordering::SeqCst);
-            let now = (crate::steady_seconds() * 1000.0) as u64;
-            if deadline != 0
-                && now >= deadline
-                && RUMBLE_DEADLINE_MS
-                    .compare_exchange(deadline, 0, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok()
-            {
-                w32::global_stop_all_vibration();
-            }
-        });
-    });
-}
 
 /// Radial dead-zone plus the shaping the reference `v39 Smooth Native Scroll`
 /// profile applies, in raw XInput units (0..32767):
@@ -153,7 +138,11 @@ fn shape_stick(lx: f32, ly: f32, m: &crate::config::MouseSettings, dead_zone: f3
     let mut ux = lx / raw;
     let mut uy = ly / raw;
     // Saturate at the configured max zone.
-    let max_zone = if m.max_zone > 0.0 { m.max_zone.min(32767.0) } else { 32767.0 };
+    let max_zone = if m.max_zone > 0.0 {
+        m.max_zone.min(32767.0)
+    } else {
+        32767.0
+    };
     let mag = raw.min(max_zone);
 
     // 8-way gate near the centre.
@@ -198,7 +187,11 @@ fn pointer_delta(
     let norm = (mag / 32767.0).min(1.0);
 
     // Radial cruise & sustained hold cruise curve (mirrors & enhances AMGP cruise acceleration).
-    let zone = if m.modifier_zone > 0.0 { m.modifier_zone.min(32767.0) } else { 32767.0 };
+    let zone = if m.modifier_zone > 0.0 {
+        m.modifier_zone.min(32767.0)
+    } else {
+        32767.0
+    };
 
     // Temporal cruise: holding stick deflection continuously ramps velocity
     // up to 1.6x over ~1.5s after an initial 350ms dead-time.
@@ -230,13 +223,25 @@ fn pointer_delta(
     let sx = if m.speed_x > 0.0 { m.speed_x } else { m.speed };
     let sy = if m.speed_y > 0.0 { m.speed_y } else { m.speed };
     // Per-axis speed: scale each component by its own speed ratio.
-    let rx = (sx / base.max(1.0)) * (x / 32767.0);
-    let ry = (sy / base.max(1.0)) * (y / 32767.0);
+    let rx = (sx / m.speed.max(1.0)) * (x / 32767.0);
+    let ry = (sy / m.speed.max(1.0)) * (y / 32767.0);
 
     (
         rx * total * dt as f32 + leftover_x,
         ry * total * dt as f32 + leftover_y,
     )
+}
+
+#[cfg(feature = "gui")]
+pub(crate) fn pointer_preview_speed(
+    deflection: f32,
+    settings: &crate::config::MouseSettings,
+    dead_zone: u16,
+) -> f32 {
+    let axes = shape_stick(deflection, 0.0, settings, dead_zone as f32);
+    let mut accel = settings.acceleration;
+    let mut cruise_time = 2.0;
+    pointer_delta(axes, settings, &mut accel, &mut cruise_time, 1.0, 0.0, 0.0).0
 }
 
 /// Wheel ticks `(horizontal, vertical)` for one frame of scroll-stick input.
@@ -274,8 +279,16 @@ fn scroll_ticks(
             ux = 0.0;
         }
     }
-    let vx = if m.wheel_speed_x > 0.0 { m.wheel_speed_x } else { m.wheel_speed * 0.8 };
-    let vy = if m.wheel_speed_y > 0.0 { m.wheel_speed_y } else { m.wheel_speed };
+    let vx = if m.wheel_speed_x > 0.0 {
+        m.wheel_speed_x
+    } else {
+        m.wheel_speed * 0.8
+    };
+    let vy = if m.wheel_speed_y > 0.0 {
+        m.wheel_speed_y
+    } else {
+        m.wheel_speed
+    };
     let ticks_y = if flip_y { -uy } else { uy } * norm * vy * dt as f32;
     let ticks_x = ux * norm * vx * dt as f32;
     (ticks_x, ticks_y)
@@ -509,9 +522,8 @@ pub struct Engine {
     /// Previous analog trigger values, so a pull past the threshold is one edge.
     nav_prev_left_trigger: u8,
     nav_prev_right_trigger: u8,
-    /// Set when L3 was pressed on its own, so the hide it asks for waits one
-    /// frame to see whether R3 joins it and makes it the split-mode chord.
-    nav_l3_pending: bool,
+    /// Pending stick press, allowing L3+R3 in either order within 120 ms.
+    nav_stick_chord: KeyboardStickChord,
     /// Overrides the real gamepad when set (`--inject-pad`).
     ///
     /// This exists so the input pipeline can be verified end-to-end on a
@@ -574,177 +586,175 @@ pub struct Engine {
     missed_polls: u32,
 }
 
-  /// How the requests to a window are kept in step with the window.
-  ///
-  /// A window that belongs to another program is asked to move through a
-  /// posted request, so the request is carried out when that program next
-  /// looks at its messages. Asking every frame would pile requests up
-  /// behind a program that is slow to move its window, and the window would
-  /// fall further and further behind while it was being dragged.
-  ///
-  /// So the window is only asked again once it has got there.
-  #[derive(Clone, Debug)]
-  struct WindowSync {
-      /// The rectangle the window was last asked to be at.
-      asked: (i32, i32, i32, i32),
-      /// The rectangle the window was last seen at.
-      seen: (i32, i32, i32, i32),
-      /// Whether anything has been asked for yet.
-      asked_once: bool,
-      /// When the window last failed to move.
-      waiting_since: Option<std::time::Instant>,
-  }
+/// How the requests to a window are kept in step with the window.
+///
+/// A window that belongs to another program is asked to move through a
+/// posted request, so the request is carried out when that program next
+/// looks at its messages. Asking every frame would pile requests up
+/// behind a program that is slow to move its window, and the window would
+/// fall further and further behind while it was being dragged.
+///
+/// So the window is only asked again once it has got there.
+#[derive(Clone, Debug)]
+struct WindowSync {
+    /// The rectangle the window was last asked to be at.
+    asked: (i32, i32, i32, i32),
+    /// The rectangle the window was last seen at.
+    seen: (i32, i32, i32, i32),
+    /// Whether anything has been asked for yet.
+    asked_once: bool,
+    /// When the window last failed to move.
+    waiting_since: Option<std::time::Instant>,
+}
 
-  impl WindowSync {
-      fn new(rect: (i32, i32, i32, i32)) -> WindowSync {
-          WindowSync {
-              asked: rect,
-              seen: rect,
-              asked_once: false,
-              waiting_since: None,
-          }
-      }
+impl WindowSync {
+    fn new(rect: (i32, i32, i32, i32)) -> WindowSync {
+        WindowSync {
+            asked: rect,
+            seen: rect,
+            asked_once: false,
+            waiting_since: None,
+        }
+    }
 
-      /// Has the window caught up with the last request?
-      ///
-      /// Returns true when the window may be asked again. A window that
-      /// has not moved for a quarter of a second is taken to be refusing:
-      /// either the program will not move it, or it will not take a size
-      /// that big. The caller then takes the window where it actually is
-      /// and carries on from there, so that the request does not run away
-      /// from the window.
-      fn ready(
-          &mut self,
-          actual: (i32, i32, i32, i32),
-          intent: (i32, i32, i32, i32),
-      ) -> (bool, bool) {
-          let changed = actual != self.seen;
-          self.seen = actual;
-          if changed {
-              self.waiting_since = None;
-          } else if self.waiting_since.is_none() {
-              self.waiting_since = Some(std::time::Instant::now());
-          }
-          let stalled = self
-              .waiting_since
-              .map(|since| since.elapsed() > std::time::Duration::from_millis(250))
-              .unwrap_or(false);
-          // The window is where it was asked to be: it is ready for the
-          // next request.
-          let caught_up = actual == intent;
-          (!self.asked_once || changed || caught_up || stalled, stalled)
-      }
-  }
+    /// Has the window caught up with the last request?
+    ///
+    /// Returns true when the window may be asked again. A window that
+    /// has not moved for a quarter of a second is taken to be refusing:
+    /// either the program will not move it, or it will not take a size
+    /// that big. The caller then takes the window where it actually is
+    /// and carries on from there, so that the request does not run away
+    /// from the window.
+    fn ready(&mut self, actual: (i32, i32, i32, i32)) -> (bool, bool) {
+        let changed = actual != self.seen;
+        self.seen = actual;
+        if changed {
+            self.waiting_since = None;
+        } else if self.waiting_since.is_none() {
+            self.waiting_since = Some(std::time::Instant::now());
+        }
+        let stalled = self
+            .waiting_since
+            .map(|since| since.elapsed() > std::time::Duration::from_millis(250))
+            .unwrap_or(false);
+        // The window is where it was asked to be: it is ready for the
+        // next request.
+        let caught_up = actual == self.asked;
+        (!self.asked_once || caught_up || stalled, stalled)
+    }
+}
 
-  struct StickDragState {
-      hwnd: usize,
-      /// Where the window was when it was picked up, so Back can put it back.
-      start: (i32, i32, i32, i32),
-      /// A maximized window is restored to be moved; Back puts it back.
-      was_zoomed: bool,
-      pos_x: f32,
-      pos_y: f32,
-      width: i32,
-      height: i32,
-      /// Invisible resize border of the window, per side. Snapping the outer
-      /// rectangle to a screen edge would leave a gap; the visible edge is
-      /// what has to line up.
-      borders: (i32, i32, i32, i32),
-      /// Where the pointer was last warped to while the window was moved.
-      /// Warping it on every frame churns the whole desktop's mouse input;
-      /// it only has to stay near the window.
-      last_warp: Option<(i32, i32)>,
-      /// How long the stick has been inside the release threshold, so a
-      /// sweep through the centre does not put the window down.
-      release: crate::stick::ReleaseTimer,
-      /// Whether each axis was lined up with a screen edge on the last frame.
-      /// A held edge has to be pulled out a little further than a fresh one,
-      /// so a nudge does not tear the window off the edge.
-      magnet_hold: (bool, bool),
-      /// How the requests to the window are kept in step with it.
-      sync: WindowSync,
-  }
+struct StickDragState {
+    hwnd: usize,
+    motion: crate::window_motion::WindowMotion,
+    display_timing: crate::platform::WindowDisplayTiming,
+    /// Where the window was when it was picked up, so Back can put it back.
+    start: (i32, i32, i32, i32),
+    /// A maximized window is restored to be moved; Back puts it back.
+    was_zoomed: bool,
+    pos_x: f32,
+    pos_y: f32,
+    width: i32,
+    height: i32,
+    /// Invisible resize border of the window, per side. Snapping the outer
+    /// rectangle to a screen edge would leave a gap; the visible edge is
+    /// what has to line up.
+    borders: (i32, i32, i32, i32),
+    /// Where the pointer was last warped to while the window was moved.
+    /// Warping it on every frame churns the whole desktop's mouse input;
+    /// it only has to stay near the window.
+    last_warp: Option<(i32, i32)>,
+    /// How long the stick has been inside the release threshold, so a
+    /// sweep through the centre does not put the window down.
+    release: crate::stick::ReleaseTimer,
+    /// Whether each axis was lined up with a screen edge on the last frame.
+    /// A held edge has to be pulled out a little further than a fresh one,
+    /// so a nudge does not tear the window off the edge.
+    magnet_hold: (bool, bool),
+    /// How the requests to the window are kept in step with it.
+    sync: WindowSync,
+}
 
-  /// The sides of a window that a controller resize is moving.
-  ///
-  /// They are chosen when the window is picked up, from the direction the
-  /// stick was pushed, and then stay put for the gesture: the window is
-  /// grabbed by a corner or an edge the way a border is grabbed with a
-  /// mouse. Pushing the stick away from the window grows it, pulling back
-  /// shrinks it. Returning the stick to the middle lets go; a new push picks
-  /// a new corner.
-  #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-  struct ResizeEdges {
-      left: bool,
-      top: bool,
-      right: bool,
-      bottom: bool,
-  }
+/// The sides of a window that a controller resize is moving.
+///
+/// They are chosen when the window is picked up, from the direction the
+/// stick was pushed, and then stay put for the gesture: the window is
+/// grabbed by a corner or an edge the way a border is grabbed with a
+/// mouse. Pushing the stick away from the window grows it, pulling back
+/// shrinks it. Returning the stick to the middle lets go; a new push picks
+/// a new corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ResizeEdges {
+    left: bool,
+    top: bool,
+    right: bool,
+    bottom: bool,
+}
 
-  impl ResizeEdges {
-      fn any(self) -> bool {
-          self.left || self.top || self.right || self.bottom
-      }
+impl ResizeEdges {
+    fn any(self) -> bool {
+        self.left || self.top || self.right || self.bottom
+    }
 
-      /// The overlay's order: left, top, right, bottom.
-      fn overlay(self) -> (bool, bool, bool, bool) {
-          (self.left, self.top, self.right, self.bottom)
-      }
+    /// The overlay's order: left, top, right, bottom.
+    fn overlay(self) -> (bool, bool, bool, bool) {
+        (self.left, self.top, self.right, self.bottom)
+    }
 
-      /// Which sides the initial push grabs.
-      ///
-      /// A cardinal push takes one side. A diagonal push (neither axis more
-      /// than 1.5 times the other) takes the corner between them. Raw XInput
-      /// Y grows upwards, so pushing up grabs the top side.
-      fn from_stick(x: f32, y: f32) -> Option<Self> {
-          let ax = x.abs();
-          let ay = y.abs();
-          if ax == 0.0 && ay == 0.0 {
-              return None;
-          }
-          let horizontal = ay <= ax * 1.5;
-          let vertical = ax <= ay * 1.5;
-          let mut edges = Self::default();
-          if horizontal {
-              edges.right = x > 0.0;
-              edges.left = x < 0.0;
-          }
-          if vertical {
-              edges.top = y > 0.0;
-              edges.bottom = y < 0.0;
-          }
-          edges.any().then_some(edges)
-      }
-  }
+    /// Which sides the initial push grabs.
+    ///
+    /// A cardinal push takes one side. A diagonal push (neither axis more
+    /// than 1.5 times the other) takes the corner between them. Raw XInput
+    /// Y grows upwards, so pushing up grabs the top side.
+    fn from_stick(x: f32, y: f32) -> Option<Self> {
+        let ax = x.abs();
+        let ay = y.abs();
+        if ax == 0.0 && ay == 0.0 {
+            return None;
+        }
+        let horizontal = ay <= ax * 1.5;
+        let vertical = ax <= ay * 1.5;
+        let mut edges = Self::default();
+        if horizontal {
+            edges.right = x > 0.0;
+            edges.left = x < 0.0;
+        }
+        if vertical {
+            edges.top = y > 0.0;
+            edges.bottom = y < 0.0;
+        }
+        edges.any().then_some(edges)
+    }
+}
 
-  #[derive(Clone, Debug)]
-  struct StickResizeState {
-      hwnd: usize,
-      /// The window's outer rectangle as the last request left it.
-      rect: (f32, f32, f32, f32),
-      /// The sides the stick grabbed, fixed for the gesture.
-      edges: ResizeEdges,
-      /// The farthest each visible side may travel: the screen edge, or
-      /// where the side already was if the window arrived larger than the
-      /// screen. A side may always be pulled inward from this.
-      limits: (f32, f32, f32, f32),
-      /// Where the window was before the resize, for Back.
-      origin: (i32, i32, i32, i32),
-      /// A maximized window is restored to be resized; Back puts it back.
-      was_zoomed: bool,
-      /// The invisible resize border, so the visible frame is what meets the
-      /// screen and what the outline draws.
-      borders: (i32, i32, i32, i32),
-      /// The outline last sent, and when the next one may be sent. The
-      /// overlay repaints a whole window, so it is not fed at 125 Hz.
-      outline: Option<(i32, i32, i32, i32)>,
-      next_outline: std::time::Instant,
-      /// How long the stick has been inside the release threshold, so a
-      /// sweep through the centre does not put the window down.
-      release: crate::stick::ReleaseTimer,
-      /// How the requests to the window are kept in step with it.
-      sync: WindowSync,
-  }
+#[derive(Clone, Debug)]
+struct StickResizeState {
+    hwnd: usize,
+    /// The window's outer rectangle as the last request left it.
+    rect: (f32, f32, f32, f32),
+    /// The sides the stick grabbed, fixed for the gesture.
+    edges: ResizeEdges,
+    /// The farthest each visible side may travel: the screen edge, or
+    /// where the side already was if the window arrived larger than the
+    /// screen. A side may always be pulled inward from this.
+    limits: (f32, f32, f32, f32),
+    /// Where the window was before the resize, for Back.
+    origin: (i32, i32, i32, i32),
+    /// A maximized window is restored to be resized; Back puts it back.
+    was_zoomed: bool,
+    /// The invisible resize border, so the visible frame is what meets the
+    /// screen and what the outline draws.
+    borders: (i32, i32, i32, i32),
+    /// The outline last sent, and when the next one may be sent. The
+    /// overlay repaints a whole window, so it is not fed at 125 Hz.
+    outline: Option<(i32, i32, i32, i32)>,
+    next_outline: std::time::Instant,
+    /// How long the stick has been inside the release threshold, so a
+    /// sweep through the centre does not put the window down.
+    release: crate::stick::ReleaseTimer,
+    /// How the requests to the window are kept in step with it.
+    sync: WindowSync,
+}
 
 static PENDING_RUMBLE: Mutex<Option<(u16, u16, f64)>> = Mutex::new(None);
 
@@ -790,14 +800,14 @@ impl Engine {
             nav_active: false,
             nav_prev_buttons: 0,
             nav_suppress_buttons: 0,
-        nav_was_moving: false,
-        nav_cooldown: 0.0,
-        switcher_active: false,
+            nav_was_moving: false,
+            nav_cooldown: 0.0,
+            switcher_active: false,
             nav_was_moving_right: false,
             nav_right_cooldown: 0.0,
-        nav_prev_left_trigger: 0,
-        nav_prev_right_trigger: 0,
-        nav_l3_pending: false,
+            nav_prev_left_trigger: 0,
+            nav_prev_right_trigger: 0,
+            nav_stick_chord: KeyboardStickChord::default(),
             injected: None,
             drag_locked: false,
             rumble_until: 0.0,
@@ -864,16 +874,26 @@ impl Engine {
 
     /// (Re)build the runtime binding tables from `self.config.bindings`.
     fn rebuild_bindings(&mut self) {
-        let bindings = if self.config.bindings.is_empty() {
+        let mut bindings = if self.config.bindings.is_empty() {
             default_profile()
         } else {
             self.config.bindings.clone()
         };
+        bindings.sort_by_key(|b| std::cmp::Reverse(b.modifier.is_some()));
+        // Compatibility with old files: the first binding in each layer wins.
+        let mut seen = std::collections::HashSet::new();
+        bindings.retain(|b| seen.insert((b.input, b.modifier)));
         let mut digital: Vec<DigitalEntry> = bindings
             .iter()
             .filter(|b| !b.input.is_stick())
             .cloned()
-            .map(|def| DigitalEntry { def, is_down: false, was_pressed: false, repeat_down_tick: 0.0, repeat_last: 0.0 })
+            .map(|def| DigitalEntry {
+                def,
+                is_down: false,
+                was_pressed: false,
+                repeat_down_tick: 0.0,
+                repeat_last: 0.0,
+            })
             .collect();
         // Sort by (input, modifier descending) — matches the original ordering.
         digital.sort_by_key(|e| {
@@ -912,6 +932,35 @@ impl Engine {
         crate::vkeyboard::update_prefs(self.config.keyboard.clone());
     }
 
+    pub fn apply_disk_config(&mut self, mut fresh: Config, previous: &Config) {
+        let keep_profile = fresh.active_profile == previous.active_profile
+            && fresh.bindings == previous.bindings
+            && fresh.profile_revision == previous.profile_revision;
+        let manually_changed = self.manual_profile_changed;
+        let automatic = keep_profile
+            .then(|| {
+                self.auto_profile
+                    .clone()
+                    .map(|name| (name, self.config.bindings.clone()))
+            })
+            .flatten();
+        if fresh.enabled == previous.enabled && fresh.enabled_revision == previous.enabled_revision
+        {
+            fresh.enabled = self.config.enabled;
+        }
+        if keep_profile {
+            fresh.active_profile = self.base_profile.clone();
+            fresh.bindings = self.base_bindings.clone();
+        }
+        self.apply_config(fresh);
+        if keep_profile {
+            self.manual_profile_changed = manually_changed;
+            if let Some((name, bindings)) = automatic {
+                self.set_auto_profile(&name, bindings);
+            }
+        }
+    }
+
     pub fn config(&self) -> &Config {
         &self.config
     }
@@ -929,7 +978,11 @@ impl Engine {
     /// Only the bindings and the recorded profile name change, so mouse speed,
     /// dead zones and keyboard preferences survive a switch.
     pub fn set_profile(&mut self, stem: &str, bindings: Vec<PadBindingDef>) {
-        let stem = if stem == crate::profiles::DEFAULT_NAME { "" } else { stem };
+        let stem = if stem == crate::profiles::DEFAULT_NAME {
+            ""
+        } else {
+            stem
+        };
         self.base_profile = stem.to_string();
         self.base_bindings = bindings.clone();
         self.auto_profile = None;
@@ -995,7 +1048,9 @@ impl Engine {
         let next = step_profile(&stems, current, forward).to_string();
         match self.activate_named_profile(&next) {
             Ok(()) => crate::osd::show_profile(&next),
-            Err(error) => crate::platform::log_debug(&format!("[engine] profile switch failed: {error}")),
+            Err(error) => {
+                crate::platform::log_debug(&format!("[engine] profile switch failed: {error}"))
+            }
         }
     }
 
@@ -1090,9 +1145,18 @@ impl Engine {
             connected,
             controller_index: self.config.controller.controller_index,
             active_profile,
-            battery_level: self.battery_cache.filter(|(kind, _)| battery_has_level(*kind)).map(|(_, level)| level),
-            battery_wired: self.battery_cache.is_some_and(|(kind, _)| kind == BATTERY_TYPE_WIRED),
-            controller_name: if connected { self.pad_name.clone() } else { String::new() },
+            battery_level: self
+                .battery_cache
+                .filter(|(kind, _)| battery_has_level(*kind))
+                .map(|(_, level)| level),
+            battery_wired: self
+                .battery_cache
+                .is_some_and(|(kind, _)| kind == BATTERY_TYPE_WIRED),
+            controller_name: if connected {
+                self.pad_name.clone()
+            } else {
+                String::new()
+            },
         }
     }
 
@@ -1105,13 +1169,24 @@ impl Engine {
 
     /// Trigger a brief haptic rumble pulse if haptic feedback is enabled.
     pub fn rumble_pulse(&mut self, left: u16, right: u16, duration: f64) {
-        if !self.config.controller.haptic_feedback {
+        if !self.config.controller.haptic_feedback
+            || !self.config.enabled
+            || self.fullscreen_paused()
+            || self.generic.is_active()
+            || self.injected.is_some()
+        {
             return;
         }
         let idx = self.config.controller.controller_index;
-        self.xinput.set_vibration(idx, left, right);
+        self.xinput.pulse_vibration(
+            idx,
+            left,
+            right,
+            duration,
+            self.config.disable_in_fullscreen,
+            &self.config.fullscreen_exceptions,
+        );
         self.rumble_until = crate::steady_seconds() + duration;
-        schedule_rumble_stop(duration);
     }
 
     /// Apply a command raised by a binding during the previous frame.
@@ -1127,22 +1202,22 @@ impl Engine {
             PendingCommand::ToggleEnabled => {
                 self.toggle_enabled();
             }
-            PendingCommand::ActivateProfile(name) => {
-                match self.activate_named_profile(&name) {
-                    Ok(()) => {
-                        crate::osd::show_profile(&name);
-                        self.rumble_pulse(15000, 15000, 0.06);
-                    }
-                    Err(error) => {
-                        crate::osd::show_info(
-                            "⚠",
-                            &crate::osd::tr("Profile not found", "الملف غير موجود"),
-                            &name,
-                        );
-                        crate::platform::log_debug(&format!("[engine] activate '{name}' failed: {error}"));
-                    }
+            PendingCommand::ActivateProfile(name) => match self.activate_named_profile(&name) {
+                Ok(()) => {
+                    crate::osd::show_profile(&name);
+                    self.rumble_pulse(15000, 15000, 0.06);
                 }
-            }
+                Err(error) => {
+                    crate::osd::show_info(
+                        "⚠",
+                        &crate::osd::tr("Profile not found", "الملف غير موجود"),
+                        &name,
+                    );
+                    crate::platform::log_debug(&format!(
+                        "[engine] activate '{name}' failed: {error}"
+                    ));
+                }
+            },
             PendingCommand::CycleProfile(forward) => {
                 self.cycle_profile(forward);
                 self.rumble_pulse(15000, 15000, 0.06);
@@ -1193,7 +1268,11 @@ impl Engine {
         let dz = self.config.controller.left_stick_dead_zone;
         let dz2 = self.config.controller.right_stick_dead_zone;
         // The match above already succeeded, so this cannot be None.
-        let g = self.xinput.get_state(idx).map(|s| s.Gamepad).unwrap_or_default();
+        let g = self
+            .xinput
+            .get_state(idx)
+            .map(|s| s.Gamepad)
+            .unwrap_or_default();
         let mag = ((g.sThumbLX as f32).powi(2) + (g.sThumbLY as f32).powi(2)).sqrt();
         let rmag = ((g.sThumbRX as f32).powi(2) + (g.sThumbRY as f32).powi(2)).sqrt();
         println!(
@@ -1217,6 +1296,10 @@ impl Engine {
         self.apply_pending_command();
         self.trace_gate();
 
+        if self.fullscreen_paused() {
+            w32::abandon_vibration();
+            self.rumble_until = 0.0;
+        }
         // Process thread-safe haptic rumble requests
         if let Ok(mut pending) = PENDING_RUMBLE.lock() {
             if let Some((l, r, d)) = pending.take() {
@@ -1249,7 +1332,11 @@ impl Engine {
                     // before declaring the pad disconnected or scanning other slots.
                     // To prevent runaway mouse or stuck keys during a brief dropout, release held
                     // inputs after 10 polls (~80ms), but keep was_connected = true.
-                    if self.was_connected && self.missed_polls < 125 {
+                    if debounce_xinput(
+                        self.was_connected,
+                        self.generic.is_active(),
+                        self.missed_polls,
+                    ) {
                         self.missed_polls += 1;
                         if self.missed_polls > 10 {
                             self.quiesce();
@@ -1261,7 +1348,8 @@ impl Engine {
                     // Auto-scan the other slots for a replacement pad. Polling an
                     // empty XInput slot is slow, so scan at most twice a second.
                     let mut found = None;
-                    let scan_due = now >= self.next_slot_scan || self.was_connected;
+                    let scan_due = now >= self.next_slot_scan
+                        || (self.was_connected && !self.generic.is_active());
                     if scan_due {
                         self.next_slot_scan = now + 0.5;
                     }
@@ -1328,7 +1416,10 @@ impl Engine {
                 if let Some(b) = self.xinput.battery(idx) {
                     self.battery_cache = Some((b.BatteryType, b.BatteryLevel));
                     if b.BatteryType == BATTERY_TYPE_WIRED || battery_has_level(b.BatteryType) {
-                        crate::osd::show_battery(battery_desc(b.BatteryLevel), b.BatteryType == BATTERY_TYPE_WIRED);
+                        crate::osd::show_battery(
+                            battery_desc(b.BatteryLevel),
+                            b.BatteryType == BATTERY_TYPE_WIRED,
+                        );
                     }
                 }
             }
@@ -1371,7 +1462,9 @@ impl Engine {
             if !self.toggle_chord_down {
                 self.toggle_chord_down = true;
                 let next = self.toggle_enabled();
-                crate::platform::log_debug(&format!("[engine] Back+Start toggle chord -> enabled={next}"));
+                crate::platform::log_debug(&format!(
+                    "[engine] Back+Start toggle chord -> enabled={next}"
+                ));
             }
             // Suppress Back and Start buttons while held so they don't fire secondary actions
             buttons &= !(B_BACK | B_START);
@@ -1405,7 +1498,9 @@ impl Engine {
             return;
         } else if self.was_fullscreen_paused {
             self.was_fullscreen_paused = false;
-            crate::platform::log_debug("[engine] Fullscreen game exited -> desktop control resumed");
+            crate::platform::log_debug(
+                "[engine] Fullscreen game exited -> desktop control resumed",
+            );
         }
         self.quiesced = false;
 
@@ -1425,18 +1520,16 @@ impl Engine {
         let rt = gp.bRightTrigger;
         self.current_lt = lt;
 
-        let controller_active = gp.sThumbLX.abs() > 4000
-            || gp.sThumbLY.abs() > 4000
-            || gp.sThumbRX.abs() > 4000
-            || gp.sThumbRY.abs() > 4000
+        let controller_active = gp.sThumbLX.unsigned_abs() > 4000
+            || gp.sThumbLY.unsigned_abs() > 4000
+            || gp.sThumbRX.unsigned_abs() > 4000
+            || gp.sThumbRY.unsigned_abs() > 4000
             || buttons != 0
             || lt > 20
             || rt > 20;
         if controller_active {
             crate::platform::note_controller_activity();
         }
-
-
 
         // --- Keyboard navigation mode: active ONLY when OSK is actually rendered on screen ---
         #[cfg(feature = "gui")]
@@ -1454,7 +1547,12 @@ impl Engine {
                 for e in &mut self.digital {
                     if e.is_down {
                         let action = e.def.action.clone();
-                        on_released(&action, &mut self.key, &self.xinput, self.config.controller.controller_index);
+                        on_released(
+                            &action,
+                            &mut self.key,
+                            &self.xinput,
+                            self.config.controller.controller_index,
+                        );
                         e.is_down = false;
                         e.was_pressed = false;
                     }
@@ -1468,7 +1566,7 @@ impl Engine {
                 self.last_cursor_pos = crate::win32::get_cursor_pos();
                 if let Some(nav_arc) = &self.vk_nav {
                     if let Ok(mut nav) = nav_arc.lock() {
-                        nav.clear_close_and_hide();
+                        nav.clear_pending_input();
                         nav.grid_nav_active = false;
                     }
                 }
@@ -1484,12 +1582,16 @@ impl Engine {
                 // jump to the symbols and shift would latch on.
                 self.nav_prev_left_trigger = gp.bLeftTrigger;
                 self.nav_prev_right_trigger = gp.bRightTrigger;
-                self.nav_l3_pending = false;
+                self.nav_stick_chord = KeyboardStickChord::default();
             }
             let (repositioning, split, radial) = self
                 .vk_nav
                 .as_ref()
-                .and_then(|n| n.lock().ok().map(|n| (n.is_repositioning, n.split_mode, n.radial_active)))
+                .and_then(|n| {
+                    n.lock()
+                        .ok()
+                        .map(|n| (n.is_repositioning, n.split_mode, n.radial_active))
+                })
                 .unwrap_or((false, false, false));
             self.feed_nav(&gp, dt, split, radial);
 
@@ -1498,12 +1600,20 @@ impl Engine {
             // steer the split keyboard, the left and right sticks steer the radial menu,
             // and the right stick moves the keyboard in move mode.
             let left = std::mem::take(&mut self.left_stick);
-            let left_axes = if split || radial { (0.0, 0.0) } else { (lx, ly) };
+            let left_axes = if split || radial {
+                (0.0, 0.0)
+            } else {
+                (lx, ly)
+            };
             self.update_stick(&left, left_axes, now, dt, true);
             self.left_stick = left;
 
             let right = std::mem::take(&mut self.right_stick);
-            let right_axes = if split || repositioning || radial { (0.0, 0.0) } else { (rx, ry) };
+            let right_axes = if split || repositioning || radial {
+                (0.0, 0.0)
+            } else {
+                (rx, ry)
+            };
             self.update_stick(&right, right_axes, now, dt, false);
             self.right_stick = right;
             return;
@@ -1581,7 +1691,8 @@ impl Engine {
         let mut produced: u8 = 0;
         for e in &self.digital {
             if let Action::Modifier(m) = &e.def.action {
-                let active = input_active(e.def.input, buttons, lt, rt, trigger_threshold, e.is_down);
+                let active =
+                    input_active(e.def.input, buttons, lt, rt, trigger_threshold, e.is_down);
                 let gate = modifier_bit(e.def.modifier);
                 if active && (gate == 0 || (self.current_mods & gate) == gate) {
                     produced |= modifier_bit(Some(*m));
@@ -1616,7 +1727,17 @@ impl Engine {
             } else {
                 None
             };
-            step_digital(e, &action, should, now, dt, &mut self.key, &self.xinput, idx, self.vk_visible.as_ref());
+            step_digital(
+                e,
+                &action,
+                should,
+                now,
+                dt,
+                &mut self.key,
+                &self.xinput,
+                idx,
+                self.vk_visible.as_ref(),
+            );
             if let Some(c) = raised {
                 self.pending_command = Some(c);
             }
@@ -1715,7 +1836,12 @@ impl Engine {
         for e in &mut self.digital {
             if e.is_down {
                 let action = e.def.action.clone();
-                on_released(&action, &mut self.key, &self.xinput, self.config.controller.controller_index);
+                on_released(
+                    &action,
+                    &mut self.key,
+                    &self.xinput,
+                    self.config.controller.controller_index,
+                );
                 e.is_down = false;
             }
             e.was_pressed = false;
@@ -1828,16 +1954,36 @@ impl Engine {
 
     /// While the layer is held: sticks move/resize, face buttons and D-pad act.
     #[allow(clippy::too_many_arguments)]
-    fn feed_window_layer(&mut self, buttons: u16, lx: f32, ly: f32, rx: f32, ry: f32, now: f64, dt: f64) {
+    fn feed_window_layer(
+        &mut self,
+        buttons: u16,
+        lx: f32,
+        ly: f32,
+        rx: f32,
+        ry: f32,
+        now: f64,
+        dt: f64,
+    ) {
         let pressed = buttons & !self.window_prev_buttons;
         self.window_prev_buttons = buttons;
         let idx = self.config.controller.controller_index;
         // Only look for a window when a button was actually pressed: the
         // layer is fed every frame, and the pointer lookup is a system call.
-        let target = if pressed != 0 { self.window_layer_target() } else { None };
+        let target = if pressed != 0 {
+            self.window_layer_target()
+        } else {
+            None
+        };
         for bit in [
-            B_A, B_B, B_X, B_Y, B_START,
-            B_DPAD_LEFT, B_DPAD_RIGHT, B_DPAD_UP, B_DPAD_DOWN,
+            B_A,
+            B_B,
+            B_X,
+            B_Y,
+            B_START,
+            B_DPAD_LEFT,
+            B_DPAD_RIGHT,
+            B_DPAD_UP,
+            B_DPAD_DOWN,
         ] {
             if pressed & bit != 0 {
                 if let Some(action) = window_layer_action(bit) {
@@ -1861,8 +2007,16 @@ impl Engine {
         }
         // A stick that has not been centred yet is fed nothing, so it cannot
         // grab a window; the other stick is unaffected.
-        let drag = if self.window_drag_armed { (rx, ry) } else { (0.0, 0.0) };
-        let resize = if self.window_resize_armed { (lx, ly) } else { (0.0, 0.0) };
+        let drag = if self.window_drag_armed {
+            (rx, ry)
+        } else {
+            (0.0, 0.0)
+        };
+        let resize = if self.window_resize_armed {
+            (lx, ly)
+        } else {
+            (0.0, 0.0)
+        };
         // Only one window is handled at a time. Both sticks used to feed
         // their own window state every frame: moving and resizing then
         // fought over the same window, and after a move the resize picked
@@ -1897,11 +2051,19 @@ impl Engine {
                 // The same one-window rule as the window layer: when both
                 // sticks are bound to window actions, the first one to pick a
                 // window up keeps it.
-                let axes = if self.stick_resize_state.is_some() { (0.0, 0.0) } else { axes };
+                let axes = if self.stick_resize_state.is_some() {
+                    (0.0, 0.0)
+                } else {
+                    axes
+                };
                 self.window_drag(axes, dt, self.stick_dead_zone(input));
             }
             Action::WindowResize => {
-                let axes = if self.stick_drag_state.is_some() { (0.0, 0.0) } else { axes };
+                let axes = if self.stick_drag_state.is_some() {
+                    (0.0, 0.0)
+                } else {
+                    axes
+                };
                 self.window_resize(axes, dt, self.stick_dead_zone(input));
             }
             _ => {}
@@ -1913,7 +2075,10 @@ impl Engine {
         unsafe {
             #[link(name = "user32")]
             extern "system" {
-                fn GetWindowRect(hWnd: *mut std::ffi::c_void, lpRect: *mut crate::altsnap::RECT) -> i32;
+                fn GetWindowRect(
+                    hWnd: *mut std::ffi::c_void,
+                    lpRect: *mut crate::altsnap::RECT,
+                ) -> i32;
             }
             let mut rect = crate::altsnap::RECT::default();
             if GetWindowRect(hwnd as _, &mut rect) == 0 {
@@ -1977,16 +2142,6 @@ impl Engine {
         if let Some((x, y, w, h)) = Self::window_rect_of(hwnd) {
             crate::win32::set_cursor_pos(x + w / 2, y + h / 2);
         }
-    }
-
-    /// How far the window may travel before the pointer is put back on it.
-    ///
-    /// At most 32 px, but never more than a third of either side, so the
-    /// pointer parked on the centre stays well inside the window even on a
-    /// small one: the window cannot slide out from under it and leave the
-    /// pointer over whatever happens to be there.
-    fn warp_step(width: i32, height: i32) -> i32 {
-        32.min((width / 3).max(8)).min((height / 3).max(8))
     }
 
     /// Is the window exactly where the gesture wants it, and was that already
@@ -2104,10 +2259,15 @@ impl Engine {
         // not held by a narrow one, but never so small that a single nudge
         // frame tears the window off.
         let hold_band = snap + (snap * 0.8).max(6.0);
-        let axis = |pos: f32, size: f32, start: f32, end: f32, delta: f32, band: f32, held: bool| {
-            Self::magnet_edge(pos, size, start, end, delta, band, hold_band, true, held)
-                .or_else(|| Self::magnet_edge(pos, size, start, end, delta, band, hold_band, false, held))
-        };
+        let axis =
+            |pos: f32, size: f32, start: f32, end: f32, delta: f32, band: f32, held: bool| {
+                Self::magnet_edge(pos, size, start, end, delta, band, hold_band, true, held)
+                    .or_else(|| {
+                        Self::magnet_edge(
+                            pos, size, start, end, delta, band, hold_band, false, held,
+                        )
+                    })
+            };
         let x = axis(vx, vw, wx, wr, dx, band_x, held.0);
         let y = axis(vy, vh, wy, wb, dy, band_y, held.1);
         let x = match (x, y) {
@@ -2176,7 +2336,9 @@ impl Engine {
         let state = match self.stick_drag_state.as_mut() {
             Some(s) => s,
             None => {
-                let Some(hwnd) = grab_target else { return; };
+                let Some(hwnd) = grab_target else {
+                    return;
+                };
                 let hwnd = hwnd as *mut std::ffi::c_void;
                 crate::platform::log_debug(&format!("[window] grabbed 0x{:X}", hwnd as usize));
                 unsafe {
@@ -2185,8 +2347,14 @@ impl Engine {
                         fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
                         fn IsZoomed(hWnd: *mut std::ffi::c_void) -> i32;
                         fn ShowWindow(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
-                        fn GetWindowRect(hWnd: *mut std::ffi::c_void, lpRect: *mut crate::altsnap::RECT) -> i32;
-                        fn GetWindowPlacement(hWnd: *mut std::ffi::c_void, lpwndpl: *mut crate::altsnap::WINDOWPLACEMENT) -> i32;
+                        fn GetWindowRect(
+                            hWnd: *mut std::ffi::c_void,
+                            lpRect: *mut crate::altsnap::RECT,
+                        ) -> i32;
+                        fn GetWindowPlacement(
+                            hWnd: *mut std::ffi::c_void,
+                            lpwndpl: *mut crate::altsnap::WINDOWPLACEMENT,
+                        ) -> i32;
                         fn SetWindowPos(
                             hWnd: *mut std::ffi::c_void,
                             hWndInsertAfter: *mut std::ffi::c_void,
@@ -2228,7 +2396,7 @@ impl Engine {
                             y,
                             rw,
                             rh,
-                            0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */ | 0x4000 /* SWP_ASYNCWINDOWPOS */,
+                            0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */ | 0x4000, /* SWP_ASYNCWINDOWPOS */
                         );
                         (x, y, rw, rh)
                     } else {
@@ -2236,11 +2404,20 @@ impl Engine {
                         if GetWindowRect(hwnd, &mut rect) == 0 {
                             return;
                         }
-                        (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+                        (
+                            rect.left,
+                            rect.top,
+                            rect.right - rect.left,
+                            rect.bottom - rect.top,
+                        )
                     };
 
+                    let display_timing = crate::platform::WindowDisplayTiming::new(hwnd as usize);
+                    let motion = crate::window_motion::WindowMotion::new(display_timing.hz());
                     self.stick_drag_state = Some(StickDragState {
                         hwnd: hwnd as usize,
+                        motion,
+                        display_timing,
                         start: (win_x, win_y, win_w, win_h),
                         was_zoomed: zoomed,
                         pos_x: win_x as f32,
@@ -2256,7 +2433,9 @@ impl Engine {
                     // Put the pointer on the window straight away, so that
                     // letting go at once still leaves it inside and the next
                     // push picks this window up again.
-                    crate::win32::set_cursor_pos(win_x + win_w / 2, win_y + win_h / 2);
+                    let anchor =
+                        crate::window_motion::title_anchor((win_x, win_y, win_w, win_h), 0);
+                    crate::win32::set_cursor_pos(anchor.0, anchor.1);
                 }
                 match self.stick_drag_state.as_mut() {
                     Some(state) => state,
@@ -2265,12 +2444,29 @@ impl Engine {
             }
         };
 
+        state
+            .motion
+            .set_refresh(state.display_timing.refresh(state.hwnd));
+        let (dx, dy) = state.motion.step((dx, dy), dt);
+        let actual = Self::window_rect_of(state.hwnd).unwrap_or(state.sync.asked);
+        // Follow the acknowledged window every time it actually moves. A
+        // distance threshold made the hardware pointer jump by dozens of pixels.
+        if let Some(anchor) = crate::window_motion::changed_title_anchor(
+            &mut state.last_warp,
+            actual,
+            state.borders.1,
+        ) {
+            crate::win32::set_cursor_pos(anchor.0, anchor.1);
+        }
         // Free movement with a light grip at the screen edges and corners:
         // there is no zone to snap to on release, and the D-pad is what snaps
         // and maximizes. The grip is applied to the drawn position only (see
         // `magnet_frame`), never written back into the free position.
-        state.pos_x += dx;
-        state.pos_y += dy;
+        let bounded = state
+            .motion
+            .bound_lead((state.pos_x + dx, state.pos_y + dy), (actual.0, actual.1));
+        state.pos_x = bounded.0;
+        state.pos_y = bounded.1;
 
         let mut display_x = state.pos_x.round() as i32;
         let mut display_y = state.pos_y.round() as i32;
@@ -2353,7 +2549,6 @@ impl Engine {
         // that is slow to move its window would otherwise be given a
         // request every frame, and it would fall further and further behind
         // while the window is being dragged.
-        let actual = Self::window_rect_of(state.hwnd).unwrap_or(state.sync.asked);
         if (state.width, state.height) != (actual.2, actual.3) {
             // Moving a window to a monitor with a different scaling factor
             // resizes it (Windows' own DPI change), and a program may resize
@@ -2370,7 +2565,7 @@ impl Engine {
         if Self::window_is_already_there(actual, intent, state.sync.asked) {
             return;
         }
-        let (ready, stalled) = state.sync.ready(actual, intent);
+        let (ready, stalled) = state.sync.ready(actual);
         if stalled {
             // The window is not going where it is asked to go. Take it where
             // it actually is and carry on from there.
@@ -2378,8 +2573,11 @@ impl Engine {
             state.pos_y = actual.1 as f32;
             state.width = actual.2;
             state.height = actual.3;
+            state.sync.asked = actual;
+            state.sync.asked_once = false;
+            return;
         }
-        if !ready {
+        if !ready || !state.motion.take_frame() {
             return;
         }
 
@@ -2403,29 +2601,10 @@ impl Engine {
                 display_y,
                 0,
                 0,
-                0x0001 /* SWP_NOSIZE */ | 0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */ | 0x4000 /* SWP_ASYNCWINDOWPOS */,
+                0x0001 /* SWP_NOSIZE */ | 0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */ | 0x4000, /* SWP_ASYNCWINDOWPOS */
             );
             state.sync.asked = (display_x, display_y, state.width, state.height);
             state.sync.asked_once = true;
-            // Keep the pointer on the window being moved, but not on every
-            // frame: each warp is a system-wide mouse move, and at the loop's
-            // 125 Hz that churn costs more than it buys. The step is kept well
-            // inside the window, and the pointer is parked on the centre, so
-            // the lag can never leave it outside the window — not even on a
-            // small one.
-            let step = Self::warp_step(state.width, state.height);
-            if state.last_warp.is_none_or(|(wx, wy)| {
-                (display_x - wx).abs() >= step || (display_y - wy).abs() >= step
-            }) {
-                state.last_warp = Some((display_x, display_y));
-                // Y is deliberately not clamped to zero: a monitor above the
-                // primary one lives at negative coordinates, and clamping put
-                // the pointer on the primary screen instead of on the window.
-                crate::win32::set_cursor_pos(
-                    display_x + state.width / 2,
-                    display_y + state.height / 2,
-                );
-            }
         }
     }
 
@@ -2486,7 +2665,11 @@ impl Engine {
             .as_ref()
             .is_some_and(|state| !Self::window_is_live(state.hwnd))
         {
-            if self.stick_resize_state.as_ref().is_some_and(|s| s.outline.is_some()) {
+            if self
+                .stick_resize_state
+                .as_ref()
+                .is_some_and(|s| s.outline.is_some())
+            {
                 crate::snap_overlay::hide();
             }
             self.stick_resize_state = None;
@@ -2532,7 +2715,9 @@ impl Engine {
         let (dx, dy) = window_stick_delta((x, y), deadzone, speed, dt);
 
         if !picked_up {
-            let Some(hwnd) = grab_target else { return; };
+            let Some(hwnd) = grab_target else {
+                return;
+            };
             let hwnd = hwnd as *mut std::ffi::c_void;
             unsafe {
                 #[link(name = "user32")]
@@ -2540,7 +2725,10 @@ impl Engine {
                     fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
                     fn IsZoomed(hWnd: *mut std::ffi::c_void) -> i32;
                     fn ShowWindow(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
-                    fn GetWindowRect(hWnd: *mut std::ffi::c_void, lpRect: *mut crate::altsnap::RECT) -> i32;
+                    fn GetWindowRect(
+                        hWnd: *mut std::ffi::c_void,
+                        lpRect: *mut crate::altsnap::RECT,
+                    ) -> i32;
                 }
                 SetForegroundWindow(hwnd);
                 let zoomed = IsZoomed(hwnd) != 0;
@@ -2575,8 +2763,16 @@ impl Engine {
                 let limits = (
                     (if vis_left >= wa_x { wa_x } else { vis_left }) as f32,
                     (if vis_top >= wa_y { wa_y } else { vis_top }) as f32,
-                    (if vis_right <= wa_right { wa_right } else { vis_right }) as f32,
-                    (if vis_bottom <= wa_bottom { wa_bottom } else { vis_bottom }) as f32,
+                    (if vis_right <= wa_right {
+                        wa_right
+                    } else {
+                        vis_right
+                    }) as f32,
+                    (if vis_bottom <= wa_bottom {
+                        wa_bottom
+                    } else {
+                        vis_bottom
+                    }) as f32,
                 );
                 let Some(edges) = ResizeEdges::from_stick(x, y) else {
                     return;
@@ -2711,7 +2907,7 @@ impl Engine {
         // further behind while the window is being resized.
         let actual = Self::window_rect_of(state.hwnd).unwrap_or(state.sync.asked);
         let intent = (display_x, display_y, display_w, display_h);
-        let (ready, stalled) = state.sync.ready(actual, intent);
+        let (ready, stalled) = state.sync.ready(actual);
         if stalled {
             // The window is not going where it is asked to go. Take it where
             // it actually is and carry on from there.
@@ -2721,6 +2917,9 @@ impl Engine {
                 actual.2 as f32,
                 actual.3 as f32,
             );
+            state.sync.asked = actual;
+            state.sync.asked_once = false;
+            return;
         }
 
         // Outline what the window is actually doing, with the sides that
@@ -2772,7 +2971,7 @@ impl Engine {
                 display_y,
                 display_w,
                 display_h,
-                0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */ | 0x4000 /* SWP_ASYNCWINDOWPOS */,
+                0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */ | 0x4000, /* SWP_ASYNCWINDOWPOS */
             );
             state.sync.asked = (display_x, display_y, display_w, display_h);
             state.sync.asked_once = true;
@@ -2799,13 +2998,22 @@ impl Engine {
         }
         // Smart pointer: ease off over links and buttons.
         let norm = ((axes.0 * axes.0 + axes.1 * axes.1).sqrt() / 32767.0).min(1.0);
-        let over_target = m.smart_pointer && self.injected.is_none() && crate::platform::cursor_is_hand();
-        self.move_state.target_slow = ease_toward(self.move_state.target_slow, target_slowdown(norm, over_target), dt);
+        let over_target =
+            m.smart_pointer && self.injected.is_none() && crate::platform::cursor_is_hand();
+        self.move_state.target_slow = ease_toward(
+            self.move_state.target_slow,
+            target_slowdown(norm, over_target),
+            dt,
+        );
         factor *= 1.0 - (1.0 - m.smart_pointer_speed.clamp(0.1, 1.0)) * self.move_state.target_slow;
         if factor < 1.0 {
             m.speed *= factor;
-            if m.speed_x > 0.0 { m.speed_x *= factor; }
-            if m.speed_y > 0.0 { m.speed_y *= factor; }
+            if m.speed_x > 0.0 {
+                m.speed_x *= factor;
+            }
+            if m.speed_y > 0.0 {
+                m.speed_y *= factor;
+            }
             m.acceleration *= factor;
         }
         let (px, py) = pointer_delta(
@@ -3105,8 +3313,10 @@ impl Engine {
                 // Analogue triggers. Normally L2 (LT) opens numbers and symbols
                 // and R2 (RT) is Shift; in split mode they type the key under the
                 // left and right cursor, like a Steam Deck.
-                let lt_edge = gp.bLeftTrigger > TRIGGER_TH && self.nav_prev_left_trigger <= TRIGGER_TH;
-                let rt_edge = gp.bRightTrigger > TRIGGER_TH && self.nav_prev_right_trigger <= TRIGGER_TH;
+                let lt_edge =
+                    gp.bLeftTrigger > TRIGGER_TH && self.nav_prev_left_trigger <= TRIGGER_TH;
+                let rt_edge =
+                    gp.bRightTrigger > TRIGGER_TH && self.nav_prev_right_trigger <= TRIGGER_TH;
                 if split {
                     if lt_edge {
                         nav.select_left += 1;
@@ -3138,30 +3348,20 @@ impl Engine {
                 if newly & B_BACK != 0 {
                     nav.lang += 1;
                 }
-                // Sticks: L3 hides the keyboard, R3 toggles Keyboard Repositioning / Move Mode!
-                // L3 + R3 pressed together toggles Dual-Stick Split mode.
-                //
-                // The two are almost never pressed inside the same 8 ms
-                // frame, so L3 on its own is held back for one frame to see
-                // whether R3 joins it. Without that, pressing L3 first
-                // closed the keyboard and the chord could never happen.
-                if newly & B_RIGHT_THUMB != 0 && (b & B_LEFT_THUMB != 0) {
-                    // R3 went down while L3 was already held: the chord.
-                    nav.toggle_split += 1;
-                    self.nav_l3_pending = false;
-                    self.nav_suppress_buttons |= B_LEFT_THUMB | B_RIGHT_THUMB;
-                } else if newly & B_LEFT_THUMB != 0 {
-                    self.nav_l3_pending = true;
-                    self.nav_suppress_buttons |= B_LEFT_THUMB;
-                } else if self.nav_l3_pending {
-                    // R3 did not join it, so L3 closes the keyboard after all.
-                    self.nav_l3_pending = false;
-                    nav.hide += 1;
-                    if let Some(f) = &self.vk_visible {
-                        f.store(false, Ordering::SeqCst);
+                // Defer individual stick actions until the chord is resolved.
+                if let Some(action) = self.nav_stick_chord.update(b, newly, dt) {
+                    if action == B_LEFT_THUMB | B_RIGHT_THUMB {
+                        nav.toggle_split += 1;
+                        self.nav_suppress_buttons |= action;
+                    } else if action == B_LEFT_THUMB {
+                        nav.hide += 1;
+                        self.nav_suppress_buttons |= action;
+                        if let Some(f) = &self.vk_visible {
+                            f.store(false, Ordering::SeqCst);
+                        }
+                    } else {
+                        nav.reposition_toggle += 1;
                     }
-                } else if newly & B_RIGHT_THUMB != 0 {
-                    nav.reposition_toggle += 1;
                 }
                 nav.right_stick_x = gp.sThumbRX as f32;
                 nav.right_stick_y = gp.sThumbRY as f32;
@@ -3294,8 +3494,6 @@ impl Engine {
                 if lower == "reversecontroller.exe"
                     || lower == "reverse-controller.exe"
                     || lower == "controller-companion.exe"
-                    || lower.contains("reverse")
-                    || lower.contains("companion")
                 {
                     return false;
                 }
@@ -3354,7 +3552,7 @@ impl Engine {
         self.nav_caret_left_next = 0.0;
         self.nav_caret_right_down = 0.0;
         self.nav_caret_right_next = 0.0;
-        self.nav_l3_pending = false;
+        self.nav_stick_chord = KeyboardStickChord::default();
         self.nav_prev_left_trigger = 0;
         self.nav_prev_right_trigger = 0;
     }
@@ -3368,7 +3566,12 @@ impl Engine {
         for e in &mut self.digital {
             if e.is_down {
                 let action = e.def.action.clone();
-                on_released(&action, &mut self.key, &self.xinput, self.config.controller.controller_index);
+                on_released(
+                    &action,
+                    &mut self.key,
+                    &self.xinput,
+                    self.config.controller.controller_index,
+                );
                 e.is_down = false;
             }
             e.was_pressed = false;
@@ -3439,7 +3642,11 @@ fn step_digital(
 ) {
     if e.was_pressed && should {
         // Held.
-        if let Action::Key { key: k, repeat: true } = action {
+        if let Action::Key {
+            key: k,
+            repeat: true,
+        } = action
+        {
             let t = RepeatTiming::default();
             if now - e.repeat_down_tick >= t.delay && now - e.repeat_last >= t.speed {
                 e.repeat_last = next_repeat_time(e.repeat_last, now, t.speed);
@@ -3472,7 +3679,10 @@ fn on_pressed(
 ) {
     match action {
         Action::Key { key: k, repeat } => {
-            if *k == crate::keys::Key::VolumeUp || *k == crate::keys::Key::VolumeDown || *k == crate::keys::Key::VolumeMute {
+            if *k == crate::keys::Key::VolumeUp
+                || *k == crate::keys::Key::VolumeDown
+                || *k == crate::keys::Key::VolumeMute
+            {
                 crate::osd::trigger_volume_feedback();
             }
             key.down(*k);
@@ -3532,11 +3742,19 @@ fn on_pressed(
         Action::VoiceDictation => tap_combo(key, &[crate::keys::Key::LWin, crate::keys::Key::H]),
         Action::NextVirtualDesktop => tap_combo(
             key,
-            &[crate::keys::Key::LWin, crate::keys::Key::LControl, crate::keys::Key::Right],
+            &[
+                crate::keys::Key::LWin,
+                crate::keys::Key::LControl,
+                crate::keys::Key::Right,
+            ],
         ),
         Action::PrevVirtualDesktop => tap_combo(
             key,
-            &[crate::keys::Key::LWin, crate::keys::Key::LControl, crate::keys::Key::Left],
+            &[
+                crate::keys::Key::LWin,
+                crate::keys::Key::LControl,
+                crate::keys::Key::Left,
+            ],
         ),
         Action::TaskView => {
             // `Win+Tab`: open Windows Task View
@@ -3721,23 +3939,41 @@ mod tests {
     /// off keeps the tests hermetic: they exercise the input pipeline, not
     /// the state of the desktop underneath it.
     fn test_config() -> Config {
-        Config { disable_in_fullscreen: false, ..Config::default() }
+        Config {
+            disable_in_fullscreen: false,
+            ..Config::default()
+        }
     }
 
     #[test]
     fn window_layer_maps_face_buttons_and_dpad_to_window_actions() {
         assert_eq!(window_layer_action(B_A), Some(Action::WindowToggleTopmost));
-        assert_eq!(window_layer_action(B_B), Some(Action::WindowCloseUnderCursor));
+        assert_eq!(
+            window_layer_action(B_B),
+            Some(Action::WindowCloseUnderCursor)
+        );
         assert_eq!(window_layer_action(B_X), Some(Action::WindowToggleRoll));
-        assert_eq!(window_layer_action(B_Y), Some(Action::WindowCycleTransparency));
+        assert_eq!(
+            window_layer_action(B_Y),
+            Some(Action::WindowCycleTransparency)
+        );
         assert_eq!(
             window_layer_action(B_START),
             Some(Action::WindowToggleMaximizeUnderCursor)
         );
-        assert_eq!(window_layer_action(B_DPAD_LEFT), Some(Action::SnapWindowLeft));
-        assert_eq!(window_layer_action(B_DPAD_RIGHT), Some(Action::SnapWindowRight));
+        assert_eq!(
+            window_layer_action(B_DPAD_LEFT),
+            Some(Action::SnapWindowLeft)
+        );
+        assert_eq!(
+            window_layer_action(B_DPAD_RIGHT),
+            Some(Action::SnapWindowRight)
+        );
         assert_eq!(window_layer_action(B_DPAD_UP), Some(Action::MaximizeWindow));
-        assert_eq!(window_layer_action(B_DPAD_DOWN), Some(Action::MinimizeWindow));
+        assert_eq!(
+            window_layer_action(B_DPAD_DOWN),
+            Some(Action::MinimizeWindow)
+        );
         // The bumpers are the layer producers, not actions.
         assert_eq!(window_layer_action(B_LEFT_SHOULDER), None);
         assert_eq!(window_layer_action(B_RIGHT_SHOULDER), None);
@@ -3785,10 +4021,18 @@ mod tests {
         let rect = (100, 100, 400, 300);
         assert!(Engine::window_is_already_there(rect, rect, rect));
         // The window has not reached the requested rectangle yet.
-        assert!(!Engine::window_is_already_there(rect, (101, 100, 400, 300), rect));
+        assert!(!Engine::window_is_already_there(
+            rect,
+            (101, 100, 400, 300),
+            rect
+        ));
         // The window happens to be there, but the last request was another
         // rectangle: the request is made again rather than assumed.
-        assert!(!Engine::window_is_already_there(rect, rect, (99, 100, 400, 300)));
+        assert!(!Engine::window_is_already_there(
+            rect,
+            rect,
+            (99, 100, 400, 300)
+        ));
     }
 
     #[test]
@@ -3796,7 +4040,10 @@ mod tests {
         let zone = 8689.0;
         let dt = 1.0 / 125.0;
         // Inside the dead zone nothing moves.
-        assert_eq!(window_stick_delta((zone, 0.0), zone, 1200.0, dt), (0.0, 0.0));
+        assert_eq!(
+            window_stick_delta((zone, 0.0), zone, 1200.0, dt),
+            (0.0, 0.0)
+        );
         // Just outside it the window creeps instead of setting off at a
         // quarter of its top speed.
         let creep = window_stick_delta((zone + 60.0, 0.0), zone, 1200.0, dt).0;
@@ -3812,11 +4059,15 @@ mod tests {
         let mag = (16384.0f32 * 16384.0 * 2.0).sqrt();
         let push = ((mag - zone) / (32767.0 - zone)).powf(1.35);
         let expected = 1200.0 * push * dt as f32;
-        assert!((len - expected).abs() < 0.01, "diagonal was {len}, expected {expected}");
+        assert!(
+            (len - expected).abs() < 0.01,
+            "diagonal was {len}, expected {expected}"
+        );
     }
 
     #[test]
-    fn slow_movement_keeps_its_fraction() {        // At a third of a pixel a frame the drawn position stays put for two
+    fn slow_movement_keeps_its_fraction() {
+        // At a third of a pixel a frame the drawn position stays put for two
         // frames, but the free position has to keep the fraction: rounding it
         // back would leave the window stuck.
         let mut free = 0.0f32;
@@ -3825,7 +4076,10 @@ mod tests {
             let display = free.round() as i32;
             free = Engine::clamp_free_position((free, 0.0), (display, 0), (display, 0)).0;
         }
-        assert!((free - 3.0).abs() < 0.001, "free position drifted to {free}");
+        assert!(
+            (free - 3.0).abs() < 0.001,
+            "free position drifted to {free}"
+        );
         // A clamp that moves the window takes the free position with it, so
         // pulling away from the edge moves at once instead of after a run-up.
         let (x, y) = Engine::clamp_free_position((10.4, 10.6), (10, 11), (7, 11));
@@ -3867,7 +4121,10 @@ mod tests {
     fn disconnect_releases_digital_state_after_hardware_flag_clears() {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
         let mut engine = Engine::new(xinput, test_config());
-        let entry = engine.digital.first_mut().expect("default profile has buttons");
+        let entry = engine
+            .digital
+            .first_mut()
+            .expect("default profile has buttons");
         entry.def.action = Action::DoNothing;
         entry.is_down = true;
         entry.was_pressed = true;
@@ -3875,7 +4132,10 @@ mod tests {
 
         engine.release_all_if_needed();
 
-        assert!(engine.digital.iter().all(|entry| !entry.is_down && !entry.was_pressed));
+        assert!(engine
+            .digital
+            .iter()
+            .all(|entry| !entry.is_down && !entry.was_pressed));
     }
 
     #[test]
@@ -3887,12 +4147,18 @@ mod tests {
         };
         config.controller.haptic_feedback = false;
         let mut engine = Engine::new(xinput, config);
-        let mut pad = w32::XINPUT_GAMEPAD { wButtons: B_BACK | B_START, ..Default::default() };
+        let mut pad = w32::XINPUT_GAMEPAD {
+            wButtons: B_BACK | B_START,
+            ..Default::default()
+        };
         engine.set_injected_gamepad(Some(pad));
         engine.update(0.0, 0.008);
         assert!(engine.is_enabled());
         engine.update(0.008, 0.008);
-        assert!(engine.is_enabled(), "holding the chord must toggle only once");
+        assert!(
+            engine.is_enabled(),
+            "holding the chord must toggle only once"
+        );
 
         pad.wButtons = 0;
         engine.set_injected_gamepad(Some(pad));
@@ -3906,8 +4172,16 @@ mod tests {
     #[test]
     fn smart_pointer_slows_fine_aim_but_not_a_full_sweep() {
         assert_eq!(target_slowdown(0.3, false), 0.0, "no target, no slowdown");
-        assert_eq!(target_slowdown(0.3, true), 1.0, "gentle aim over a link is slowed fully");
-        assert_eq!(target_slowdown(1.0, true), 0.0, "a full push sweeps past at full speed");
+        assert_eq!(
+            target_slowdown(0.3, true),
+            1.0,
+            "gentle aim over a link is slowed fully"
+        );
+        assert_eq!(
+            target_slowdown(1.0, true),
+            0.0,
+            "a full push sweeps past at full speed"
+        );
         let mid = target_slowdown(0.8, true);
         assert!(mid > 0.0 && mid < 1.0);
         let mut last = 2.0;
@@ -3921,13 +4195,20 @@ mod tests {
     #[test]
     fn smart_pointer_eases_in_instead_of_jumping() {
         let after_one_frame = ease_toward(0.0, 1.0, 0.008);
-        assert!(after_one_frame > 0.0 && after_one_frame < 0.25, "{after_one_frame}");
+        assert!(
+            after_one_frame > 0.0 && after_one_frame < 0.25,
+            "{after_one_frame}"
+        );
         let mut v = 0.0;
         for _ in 0..40 {
             v = ease_toward(v, 1.0, 0.008);
         }
         assert!(v > 0.95, "settles within a third of a second");
-        assert_eq!(ease_toward(0.5, 1.0, 1.0), 1.0, "a long frame never overshoots");
+        assert_eq!(
+            ease_toward(0.5, 1.0, 1.0),
+            1.0,
+            "a long frame never overshoots"
+        );
     }
 
     #[test]
@@ -3936,7 +4217,10 @@ mod tests {
         let mut engine = Engine::new(xinput, test_config());
         let bumpers = B_LEFT_SHOULDER | B_RIGHT_SHOULDER;
 
-        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: bumpers, ..Default::default() }));
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: bumpers,
+            ..Default::default()
+        }));
         engine.update(0.0, 0.008);
         assert!(engine.window_layer, "both bumpers enter the window layer");
 
@@ -3969,11 +4253,20 @@ mod tests {
         }));
         engine.update(0.0, 0.008);
         assert!(engine.window_layer);
-        assert!(!engine.window_drag_armed, "a deflected stick must not arm the layer");
-        assert!(engine.stick_drag_state.is_none(), "no window is grabbed on entry");
+        assert!(
+            !engine.window_drag_armed,
+            "a deflected stick must not arm the layer"
+        );
+        assert!(
+            engine.stick_drag_state.is_none(),
+            "no window is grabbed on entry"
+        );
 
         // Centring the stick arms it.
-        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: bumpers, ..Default::default() }));
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: bumpers,
+            ..Default::default()
+        }));
         engine.update(0.008, 0.008);
         assert!(engine.window_drag_armed, "centring arms the layer");
     }
@@ -3994,8 +4287,14 @@ mod tests {
         }));
         engine.update(0.0, 0.008);
         assert!(engine.window_layer);
-        assert!(engine.window_drag_armed, "the resting right stick may move a window");
-        assert!(!engine.window_resize_armed, "the held left stick must not resize one");
+        assert!(
+            engine.window_drag_armed,
+            "the resting right stick may move a window"
+        );
+        assert!(
+            !engine.window_resize_armed,
+            "the held left stick must not resize one"
+        );
 
         // Centring the left stick arms the resize too.
         engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
@@ -4011,25 +4310,20 @@ mod tests {
         let now = std::time::Instant::now();
         assert_eq!(recently_used(Some((42, now)), now), Some(42));
         assert_eq!(
-            recently_used(Some((42, now - std::time::Duration::from_millis(1400))), now),
+            recently_used(
+                Some((42, now - std::time::Duration::from_millis(1400))),
+                now
+            ),
             Some(42)
         );
         assert_eq!(
-            recently_used(Some((42, now - std::time::Duration::from_millis(1600))), now),
+            recently_used(
+                Some((42, now - std::time::Duration::from_millis(1600))),
+                now
+            ),
             None
         );
         assert_eq!(recently_used(None, now), None);
-    }
-
-    #[test]
-    fn the_pointer_step_never_lets_the_window_slide_off_the_pointer() {
-        for (w, h) in [(100, 100), (60, 800), (800, 60), (1920, 1080), (16, 16)] {
-            let step = Engine::warp_step(w, h);
-            assert!((8..=32).contains(&step), "{w}x{h}: {step}");
-            // The pointer is parked on the centre; after `step` pixels of
-            // travel it is still inside the window.
-            assert!(w / 2 - step >= 0 && h / 2 - step >= 0, "{w}x{h}: {step}");
-        }
     }
 
     #[test]
@@ -4038,28 +4332,52 @@ mod tests {
         let free = (false, false);
         let mid = (100.0, 100.0, 800.0, 600.0);
         // Nothing near an edge: the frame is left alone.
-        assert_eq!(Engine::magnet_frame(mid, work, (-7.0, 7.0), 15.0, free), (100.0, 100.0));
+        assert_eq!(
+            Engine::magnet_frame(mid, work, (-7.0, 7.0), 15.0, free),
+            (100.0, 100.0)
+        );
         // Coming up to the left edge.
         let near = (9.0, 100.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(near, work, (-7.0, 0.0), 15.0, free).0, 0.0);
+        assert_eq!(
+            Engine::magnet_frame(near, work, (-7.0, 0.0), 15.0, free).0,
+            0.0
+        );
         // Standing still just inside the band: still lined up.
-        assert_eq!(Engine::magnet_frame(near, work, (0.0, 0.0), 15.0, free).0, 0.0);
+        assert_eq!(
+            Engine::magnet_frame(near, work, (0.0, 0.0), 15.0, free).0,
+            0.0
+        );
         // A window that was not lined up is not caught while pulling away.
-        assert_eq!(Engine::magnet_frame(near, work, (7.0, 0.0), 15.0, free).0, 9.0);
+        assert_eq!(
+            Engine::magnet_frame(near, work, (7.0, 0.0), 15.0, free).0,
+            9.0
+        );
         // One frame can be wider than a fixed band. 30 px inside at 20 px a
         // frame is still caught, because the band grows with the movement.
         let fast = (30.0, 100.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(fast, work, (-20.0, 0.0), 15.0, free).0, 0.0);
+        assert_eq!(
+            Engine::magnet_frame(fast, work, (-20.0, 0.0), 15.0, free).0,
+            0.0
+        );
         // Far enough that even a fast frame is not a snap.
         let far = (80.0, 100.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(far, work, (-20.0, 0.0), 15.0, free).0, 80.0);
+        assert_eq!(
+            Engine::magnet_frame(far, work, (-20.0, 0.0), 15.0, free).0,
+            80.0
+        );
         // Near the corner: the top is gripped, so the left catches from the
         // wider corner band instead of sliding past.
         let corner = (35.0, 3.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(corner, work, (-7.0, -7.0), 15.0, free), (0.0, 0.0));
+        assert_eq!(
+            Engine::magnet_frame(corner, work, (-7.0, -7.0), 15.0, free),
+            (0.0, 0.0)
+        );
         // The same 35 px without the other axis near an edge is not a corner.
         let edge = (35.0, 300.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(edge, work, (-7.0, 0.0), 15.0, free), (35.0, 300.0));
+        assert_eq!(
+            Engine::magnet_frame(edge, work, (-7.0, 0.0), 15.0, free),
+            (35.0, 300.0)
+        );
     }
 
     #[test]
@@ -4069,39 +4387,92 @@ mod tests {
         let near = (9.0, 100.0, 800.0, 600.0);
         // A 7 px pull used to let go on the first frame; once the edge is
         // held it stays lined up.
-        assert_eq!(Engine::magnet_frame(near, work, (7.0, 0.0), 15.0, (true, false)).0, 0.0);
+        assert_eq!(
+            Engine::magnet_frame(near, work, (7.0, 0.0), 15.0, (true, false)).0,
+            0.0
+        );
         // A gentle pull keeps holding for a few frames...
         let nudged = (20.0, 100.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(nudged, work, (3.0, 0.0), 15.0, (true, false)).0, 0.0);
+        assert_eq!(
+            Engine::magnet_frame(nudged, work, (3.0, 0.0), 15.0, (true, false)).0,
+            0.0
+        );
         // ...and further out than the band plus the plug it lets go.
         let pulled = (30.0, 100.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(pulled, work, (7.0, 0.0), 15.0, (true, false)).0, 30.0);
+        assert_eq!(
+            Engine::magnet_frame(pulled, work, (7.0, 0.0), 15.0, (true, false)).0,
+            30.0
+        );
         // Pushing on still carries the window past the edge at once.
         let over = (-3.0, 100.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(over, work, (-7.0, 0.0), 15.0, (true, false)).0, -3.0);
+        assert_eq!(
+            Engine::magnet_frame(over, work, (-7.0, 0.0), 15.0, (true, false)).0,
+            -3.0
+        );
         // The right edge resists a pull in the same way.
         let right = (1105.0, 100.0, 800.0, 600.0);
-        assert_eq!(Engine::magnet_frame(right, work, (-7.0, 0.0), 15.0, (true, false)).0, 1120.0);
+        assert_eq!(
+            Engine::magnet_frame(right, work, (-7.0, 0.0), 15.0, (true, false)).0,
+            1120.0
+        );
     }
 
     #[test]
     fn the_resize_grabs_the_corner_the_stick_pushes_toward() {
         // A cardinal push grabs one side, and the side matches the push.
-        assert_eq!(ResizeEdges::from_stick(20_000.0, 0.0), Some(ResizeEdges { right: true, ..Default::default() }));
-        assert_eq!(ResizeEdges::from_stick(-20_000.0, 0.0), Some(ResizeEdges { left: true, ..Default::default() }));
+        assert_eq!(
+            ResizeEdges::from_stick(20_000.0, 0.0),
+            Some(ResizeEdges {
+                right: true,
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            ResizeEdges::from_stick(-20_000.0, 0.0),
+            Some(ResizeEdges {
+                left: true,
+                ..Default::default()
+            })
+        );
         // Raw XInput Y grows upwards, so pushing up grabs the top.
-        assert_eq!(ResizeEdges::from_stick(0.0, 20_000.0), Some(ResizeEdges { top: true, ..Default::default() }));
-        assert_eq!(ResizeEdges::from_stick(0.0, -20_000.0), Some(ResizeEdges { bottom: true, ..Default::default() }));
+        assert_eq!(
+            ResizeEdges::from_stick(0.0, 20_000.0),
+            Some(ResizeEdges {
+                top: true,
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            ResizeEdges::from_stick(0.0, -20_000.0),
+            Some(ResizeEdges {
+                bottom: true,
+                ..Default::default()
+            })
+        );
         // A little noise does not turn a side into a corner.
-        assert_eq!(ResizeEdges::from_stick(20_000.0, 5_000.0), Some(ResizeEdges { right: true, ..Default::default() }));
+        assert_eq!(
+            ResizeEdges::from_stick(20_000.0, 5_000.0),
+            Some(ResizeEdges {
+                right: true,
+                ..Default::default()
+            })
+        );
         // Roughly diagonal: the corner between the two pushes.
         assert_eq!(
             ResizeEdges::from_stick(20_000.0, 20_000.0),
-            Some(ResizeEdges { top: true, right: true, ..Default::default() })
+            Some(ResizeEdges {
+                top: true,
+                right: true,
+                ..Default::default()
+            })
         );
         assert_eq!(
             ResizeEdges::from_stick(-20_000.0, -20_000.0),
-            Some(ResizeEdges { bottom: true, left: true, ..Default::default() })
+            Some(ResizeEdges {
+                bottom: true,
+                left: true,
+                ..Default::default()
+            })
         );
         // Nothing pushed: nothing to grab.
         assert_eq!(ResizeEdges::from_stick(0.0, 0.0), None);
@@ -4117,7 +4488,10 @@ mod tests {
         engine.nav_mouse_down = true;
         engine.drag_locked = true;
         engine.release_all_if_needed();
-        assert!(!engine.nav_mouse_down, "a disconnect while holding A must not leave the left button down");
+        assert!(
+            !engine.nav_mouse_down,
+            "a disconnect while holding A must not leave the left button down"
+        );
         assert!(!engine.drag_locked);
     }
 
@@ -4152,13 +4526,19 @@ mod tests {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
         let mut engine = Engine::new(xinput, test_config());
         engine.nav_mouse_down = true;
-        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: B_A, ..Default::default() }));
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_A,
+            ..Default::default()
+        }));
         engine.set_vk_nav(Arc::new(Mutex::new(crate::vknav::VkNav::default())));
         engine.set_vk_handle(Arc::new(AtomicBool::new(true)));
         engine.nav_active = true;
         // A press, then the button up: the click must be over.
         engine.update(0.0, 0.008);
-        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: 0, ..Default::default() }));
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: 0,
+            ..Default::default()
+        }));
         engine.update(0.008, 0.008);
         assert!(
             !engine.nav_mouse_down,
@@ -4190,7 +4570,10 @@ mod tests {
         engine.nav_active = true;
 
         // L3 alone, then R3 joins it a frame later.
-        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: B_LEFT_THUMB, ..Default::default() }));
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_LEFT_THUMB,
+            ..Default::default()
+        }));
         engine.update(0.0, 0.008);
         engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
             wButtons: B_LEFT_THUMB | B_RIGHT_THUMB,
@@ -4199,8 +4582,14 @@ mod tests {
         engine.update(0.008, 0.008);
 
         let drained = nav.lock().unwrap().drain();
-        assert_eq!(drained.toggle_split, 1, "L3 and R3 together switch the split mode");
-        assert_eq!(drained.hide, 0, "the chord must not also close the keyboard");
+        assert_eq!(
+            drained.toggle_split, 1,
+            "L3 and R3 together switch the split mode"
+        );
+        assert_eq!(
+            drained.hide, 0,
+            "the chord must not also close the keyboard"
+        );
     }
 
     #[cfg(feature = "gui")]
@@ -4213,10 +4602,16 @@ mod tests {
         engine.set_vk_handle(Arc::new(AtomicBool::new(true)));
         engine.nav_active = true;
 
-        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: B_LEFT_THUMB, ..Default::default() }));
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_LEFT_THUMB,
+            ..Default::default()
+        }));
         engine.update(0.0, 0.008);
         // The next frame, with R3 nowhere near it.
-        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { wButtons: 0, ..Default::default() }));
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: 0,
+            ..Default::default()
+        }));
         engine.update(0.008, 0.008);
 
         let drained = nav.lock().unwrap().drain();
@@ -4226,9 +4621,16 @@ mod tests {
 
     #[test]
     fn profile_cycling_wraps_in_both_directions() {
-        let stems: Vec<String> = ["Default", "Browser", "Games"].iter().map(|s| s.to_string()).collect();
+        let stems: Vec<String> = ["Default", "Browser", "Games"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         assert_eq!(step_profile(&stems, "Default", true), "Browser");
-        assert_eq!(step_profile(&stems, "games", true), "Default", "matching ignores case");
+        assert_eq!(
+            step_profile(&stems, "games", true),
+            "Default",
+            "matching ignores case"
+        );
         assert_eq!(step_profile(&stems, "Default", false), "Games");
         assert_eq!(step_profile(&stems, "Deleted", true), "Default");
         assert_eq!(step_profile(&[], "x", true), crate::profiles::DEFAULT_NAME);
@@ -4252,7 +4654,10 @@ mod tests {
         let mut config = test_config();
         config.controller.haptic_feedback = false;
         let mut engine = Engine::new(xinput, config);
-        let nav = Arc::new(Mutex::new(VkNav { split_mode: split, ..Default::default() }));
+        let nav = Arc::new(Mutex::new(VkNav {
+            split_mode: split,
+            ..Default::default()
+        }));
         engine.set_vk_nav(nav.clone());
         engine.set_vk_handle(Arc::new(AtomicBool::new(true)));
         (engine, nav)
@@ -4264,7 +4669,11 @@ mod tests {
         let (mut engine, nav) = keyboard_engine(true);
         engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
         engine.update(0.0, 0.008);
-        let pull = w32::XINPUT_GAMEPAD { bLeftTrigger: 200, bRightTrigger: 200, ..Default::default() };
+        let pull = w32::XINPUT_GAMEPAD {
+            bLeftTrigger: 200,
+            bRightTrigger: 200,
+            ..Default::default()
+        };
         engine.set_injected_gamepad(Some(pull));
         engine.update(0.008, 0.008);
         let fed = nav.lock().unwrap().drain();
@@ -4279,7 +4688,10 @@ mod tests {
         let (mut engine, nav) = keyboard_engine(true);
         engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
         engine.update(0.0, 0.008);
-        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { sThumbLX: 30000, ..Default::default() }));
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            sThumbLX: 30000,
+            ..Default::default()
+        }));
         engine.update(0.008, 0.008);
         assert_eq!(nav.lock().unwrap().drain().dx, 1);
     }
@@ -4290,7 +4702,11 @@ mod tests {
         let (mut engine, nav) = keyboard_engine(false);
         engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
         engine.update(0.0, 0.008);
-        let pull = w32::XINPUT_GAMEPAD { bLeftTrigger: 200, bRightTrigger: 200, ..Default::default() };
+        let pull = w32::XINPUT_GAMEPAD {
+            bLeftTrigger: 200,
+            bRightTrigger: 200,
+            ..Default::default()
+        };
         engine.set_injected_gamepad(Some(pull));
         engine.update(0.008, 0.008);
         let fed = nav.lock().unwrap().drain();
@@ -4304,10 +4720,18 @@ mod tests {
         let (mut engine, nav) = keyboard_engine(false);
         engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
         engine.update(0.0, 0.008);
-        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { sThumbRX: 30000, sThumbRY: 30000, ..Default::default() }));
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            sThumbRX: 30000,
+            sThumbRY: 30000,
+            ..Default::default()
+        }));
         engine.update(0.008, 0.008);
         let fed = nav.lock().unwrap().drain();
-        assert_eq!((fed.rx, fed.ry), (0, 0), "Right stick must not generate discrete grid steps in normal mode");
+        assert_eq!(
+            (fed.rx, fed.ry),
+            (0, 0),
+            "Right stick must not generate discrete grid steps in normal mode"
+        );
     }
 
     #[cfg(feature = "gui")]
@@ -4316,15 +4740,25 @@ mod tests {
         let (mut engine, nav) = keyboard_engine(true);
         engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
         engine.update(0.0, 0.008);
-        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD { sThumbRX: 30000, ..Default::default() }));
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            sThumbRX: 30000,
+            ..Default::default()
+        }));
         engine.update(0.008, 0.008);
-        assert_eq!(nav.lock().unwrap().drain().rx, 1, "Right stick moves right cursor in split mode");
+        assert_eq!(
+            nav.lock().unwrap().drain().rx,
+            1,
+            "Right stick moves right cursor in split mode"
+        );
     }
 
     #[test]
     fn disabled_engine_releases_once_and_then_stays_quiet() {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
-        let mut config = Config { enabled: false, ..test_config() };
+        let mut config = Config {
+            enabled: false,
+            ..test_config()
+        };
         config.controller.haptic_feedback = false;
         let mut engine = Engine::new(xinput, config);
         engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
@@ -4333,21 +4767,36 @@ mod tests {
         assert!(engine.quiesced, "first disabled frame releases held input");
         engine.digital[0].is_down = true; // would be cleared by a repeated release
         engine.update(0.008, 0.008);
-        assert!(engine.digital[0].is_down, "later frames do not repeat the release");
+        assert!(
+            engine.digital[0].is_down,
+            "later frames do not repeat the release"
+        );
     }
 
     #[test]
     fn auto_profile_returns_to_the_users_choice() {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
-        let mut engine = Engine::new(xinput, Config { active_profile: "Mine".into(), ..test_config() });
+        let mut engine = Engine::new(
+            xinput,
+            Config {
+                active_profile: "Mine".into(),
+                ..test_config()
+            },
+        );
         engine.set_auto_profile("Game", Vec::new());
         assert_eq!(engine.config().active_profile, "Game");
-        assert!(engine.changed_base_profile().is_none(), "an auto switch is never saved");
+        assert!(
+            engine.changed_base_profile().is_none(),
+            "an auto switch is never saved"
+        );
         engine.clear_auto_profile();
         assert_eq!(engine.config().active_profile, "Mine");
         assert_eq!(engine.config().bindings.len(), default_profile().len());
         engine.set_profile("Other", Vec::new());
-        assert_eq!(engine.changed_base_profile().map(|(s, _)| s), Some("Other".into()));
+        assert_eq!(
+            engine.changed_base_profile().map(|(s, _)| s),
+            Some("Other".into())
+        );
     }
 
     #[test]
@@ -4384,7 +4833,10 @@ mod tests {
         );
         // Well past the gate the true angle is preserved again.
         let (x2, y2) = shape_stick(20000.0, 20000.0, &m, 100.0);
-        assert!((x2 - y2).abs() < 1.0, "diagonal must stay diagonal: {x2},{y2}");
+        assert!(
+            (x2 - y2).abs() < 1.0,
+            "diagonal must stay diagonal: {x2},{y2}"
+        );
     }
 
     #[test]
@@ -4428,7 +4880,15 @@ mod tests {
         ];
         for (dx, dy, name) in cases {
             let mut cruise = 0.0;
-            let (px, py) = pointer_delta((dx * push, dy * push), &m, &mut accel, &mut cruise, dt, 0.0, 0.0);
+            let (px, py) = pointer_delta(
+                (dx * push, dy * push),
+                &m,
+                &mut accel,
+                &mut cruise,
+                dt,
+                0.0,
+                0.0,
+            );
             // Compare the direction only: AltSnap and the cruise curve scale
             // the magnitude, never the direction.
             let got = (px.signum(), py.signum());
@@ -4444,13 +4904,27 @@ mod tests {
         let m = ms();
         let mut accel = 0.0;
         let mut cruise = 0.0;
-        let (_px, py) = pointer_delta((0.0, 30000.0), &m, &mut accel, &mut cruise, 1.0 / 125.0, 0.0, 0.0);
+        let (_px, py) = pointer_delta(
+            (0.0, 30000.0),
+            &m,
+            &mut accel,
+            &mut cruise,
+            1.0 / 125.0,
+            0.0,
+            0.0,
+        );
         assert!(py > 0.0, "stick up must produce positive stick-space Y");
         let iy = (-py).trunc() as i32;
-        assert!(iy <= 0, "stick up must move the cursor up (negative screen Y), got {iy}");
+        assert!(
+            iy <= 0,
+            "stick up must move the cursor up (negative screen Y), got {iy}"
+        );
         // And `inverted == true` does the opposite.
         let iy2 = (py * 1.0f32).trunc() as i32;
-        assert!(iy2 >= 0, "inverted=true should move the cursor down, got {iy2}");
+        assert!(
+            iy2 >= 0,
+            "inverted=true should move the cursor down, got {iy2}"
+        );
     }
 
     #[test]
@@ -4472,7 +4946,10 @@ mod tests {
             lx = px.fract();
             ly = py.fract();
         }
-        assert!(moved > 0, "slow movement rounded away to nothing over 25 frames");
+        assert!(
+            moved > 0,
+            "slow movement rounded away to nothing over 25 frames"
+        );
     }
 
     #[test]
@@ -4530,7 +5007,10 @@ mod tests {
         let m = ms();
         let (_, up) = scroll_ticks((0.0, 30000.0), &m, 8689.0, 1.0 / 125.0, false);
         let (_, down) = scroll_ticks((0.0, -30000.0), &m, 8689.0, 1.0 / 125.0, false);
-        assert!(up > 0.0, "pushing up must scroll up (positive ticks), got {up}");
+        assert!(
+            up > 0.0,
+            "pushing up must scroll up (positive ticks), got {up}"
+        );
         assert!(down < 0.0, "pushing down must scroll down, got {down}");
         assert!((up + down).abs() < 0.01, "up and down must be symmetric");
     }
@@ -4548,7 +5028,10 @@ mod tests {
     fn scroll_dead_zone_blocks_the_wheel() {
         let m = ms();
         let zone = 8689.0;
-        assert_eq!(scroll_ticks((0.0, zone - 1.0), &m, zone, 0.1, false), (0.0, 0.0));
+        assert_eq!(
+            scroll_ticks((0.0, zone - 1.0), &m, zone, 0.1, false),
+            (0.0, 0.0)
+        );
         assert_eq!(scroll_ticks((0.0, 0.0), &m, zone, 0.1, false), (0.0, 0.0));
     }
 
@@ -4575,7 +5058,10 @@ mod tests {
         let dt = 1.0 / 120.0;
         // Gentle micro-push just above deadzone: produces tiny fractional ticks per frame
         let (_, tiny_tick) = scroll_ticks((0.0, 8900.0), &m, zone, dt, false);
-        assert!(tiny_tick > 0.0 && tiny_tick < 1.0, "tiny micro-push must be fractional, got {tiny_tick}");
+        assert!(
+            tiny_tick > 0.0 && tiny_tick < 1.0,
+            "tiny micro-push must be fractional, got {tiny_tick}"
+        );
 
         let mut accum_y = 0.0f32;
         let mut emitted_ticks = 0;
@@ -4635,7 +5121,8 @@ mod tests {
         // No visible jump as the stick crosses the threshold.
         assert!(
             (just_above - at).abs() < 0.01,
-            "jump of {} at the zone", (just_above - at).abs()
+            "jump of {} at the zone",
+            (just_above - at).abs()
         );
     }
 
@@ -4647,7 +5134,10 @@ mod tests {
         let mut prev = f32::INFINITY;
         for mag in (0..=32767).step_by(500) {
             let f = altsnap_factor(mag as f32, &m);
-            assert!(f <= 1.0 + 1e-6, "AltSnap must only slow down, got {f} at {mag}");
+            assert!(
+                f <= 1.0 + 1e-6,
+                "AltSnap must only slow down, got {f} at {mag}"
+            );
             assert!(f >= m.altsnap_speed - 1e-3, "must not drop below the floor");
             assert!(f <= prev + 1e-6, "curve must be monotonic");
             prev = f;
@@ -4694,12 +5184,301 @@ mod tests {
         let lt = 255u8;
         let trigger_ratio = (lt as f32) / 255.0;
         let factor = 1.0 - (1.0 - m.sniper_scale) * trigger_ratio;
-        assert!((factor - 0.25).abs() < 1e-4, "at full trigger press factor must be 0.25");
+        assert!(
+            (factor - 0.25).abs() < 1e-4,
+            "at full trigger press factor must be 0.25"
+        );
 
         let lt_half = 128u8;
         let trigger_half_ratio = (lt_half as f32) / 255.0;
         let factor_half = 1.0 - (1.0 - m.sniper_scale) * trigger_half_ratio;
-        assert!(factor_half > 0.25 && factor_half < 1.0, "half squeeze must interpolate smoothly");
+        assert!(
+            factor_half > 0.25 && factor_half < 1.0,
+            "half squeeze must interpolate smoothly"
+        );
     }
 }
 
+#[cfg(test)]
+mod audit_regressions {
+    use super::*;
+
+    fn engine(config: Config) -> Engine {
+        Engine::new(w32::XInputApi::load().unwrap(), config)
+    }
+    #[test]
+    fn a_connected_generic_pad_is_not_debounced_as_missing_xinput() {
+        for frame in 0..1000 {
+            assert!(!debounce_xinput(true, true, frame % 125));
+        }
+        assert!(debounce_xinput(true, false, 10));
+        assert!(!debounce_xinput(true, false, 125));
+    }
+    #[test]
+    fn acceleration_changes_actual_pointer_travel() {
+        let m = crate::config::MouseSettings {
+            modifier_zone: 32767.0,
+            ..Default::default()
+        };
+        let (mut a, mut t) = (0.0, 0.0);
+        let first = pointer_delta((32700.0, 0.0), &m, &mut a, &mut t, 0.008, 0.0, 0.0).0;
+        for _ in 0..125 {
+            pointer_delta((32700.0, 0.0), &m, &mut a, &mut t, 0.008, 0.0, 0.0);
+        }
+        let later = pointer_delta((32700.0, 0.0), &m, &mut a, &mut t, 0.008, 0.0, 0.0).0;
+        assert!(later > first * 1.5);
+    }
+    #[test]
+    fn reordered_sticks_keep_back_priority_and_duplicates_do_not_fire() {
+        let b = |input, modifier, action| PadBindingDef {
+            input,
+            modifier,
+            action,
+        };
+        let config = Config {
+            bindings: vec![
+                b(
+                    Input::LeftStick,
+                    None,
+                    Action::MouseMove { inverted: false },
+                ),
+                b(Input::LeftStick, Some(Modifier::Back), Action::WindowResize),
+                b(Input::A, None, Action::DoNothing),
+                b(Input::A, None, Action::CloseActiveWindow),
+            ],
+            ..Default::default()
+        };
+        let e = engine(config);
+        assert_eq!(e.left_stick[0].def.modifier, Some(Modifier::Back));
+        assert_eq!(e.digital.len(), 1);
+        assert_eq!(e.digital[0].def.action, Action::DoNothing);
+    }
+    #[test]
+    fn unrelated_disk_edits_preserve_live_toggle_and_manual_profile() {
+        let before = Config::default();
+        let mut e = engine(before.clone());
+        e.set_enabled(false);
+        e.set_profile(
+            "Mine",
+            vec![PadBindingDef {
+                input: Input::A,
+                modifier: None,
+                action: Action::DoNothing,
+            }],
+        );
+        let mut fresh = before.clone();
+        fresh.gui_language = "ar".into();
+        e.apply_disk_config(fresh, &before);
+        assert!(!e.is_enabled());
+        assert_eq!(e.config.active_profile, "Mine");
+        assert!(e.changed_base_profile().is_some());
+        let old = e.config.clone();
+        let mut explicit = old.clone();
+        explicit.enabled = true;
+        e.apply_disk_config(explicit, &old);
+        assert!(e.is_enabled());
+    }
+    #[test]
+    fn active_axes_accept_the_negative_xinput_limit() {
+        assert!(i16::MIN.unsigned_abs() > 4000);
+        let m = crate::config::MouseSettings::default();
+        assert!(shape_stick(i16::MIN as f32, 0.0, &m, 7849.0).0 < 0.0);
+    }
+}
+
+#[cfg(test)]
+mod explicit_command_tests {
+    use super::*;
+    #[test]
+    fn explicit_on_command_is_applied_even_if_disk_already_said_on() {
+        let disk = Config::default();
+        let mut e = Engine::new(w32::XInputApi::load().unwrap(), disk.clone());
+        e.set_enabled(false);
+        let mut command = disk.clone();
+        command.enabled_revision += 1;
+        e.apply_disk_config(command, &disk);
+        assert!(e.is_enabled());
+    }
+    #[test]
+    fn explicit_profile_command_can_reselect_the_saved_profile() {
+        let disk = Config::default();
+        let mut e = Engine::new(w32::XInputApi::load().unwrap(), disk.clone());
+        e.set_profile("Temporary", vec![]);
+        let mut command = disk.clone();
+        command.profile_revision += 1;
+        e.apply_disk_config(command, &disk);
+        assert!(e.config.active_profile.is_empty());
+    }
+}
+
+#[derive(Default)]
+struct KeyboardStickChord {
+    pending: u16,
+    elapsed: f64,
+    wait_release: bool,
+}
+impl KeyboardStickChord {
+    fn update(&mut self, buttons: u16, newly: u16, dt: f64) -> Option<u16> {
+        let both = B_LEFT_THUMB | B_RIGHT_THUMB;
+        let held = buttons & both;
+        if self.wait_release {
+            if held == 0 {
+                self.wait_release = false;
+            }
+            return None;
+        }
+        if self.pending == 0 {
+            let pressed = newly & both;
+            if pressed == 0 {
+                return None;
+            }
+            self.pending = pressed;
+            self.elapsed = 0.0;
+        } else {
+            self.elapsed += dt.max(0.0);
+        }
+        if held == both {
+            self.pending = 0;
+            self.wait_release = true;
+            return Some(both);
+        }
+        if held & self.pending == 0 || self.elapsed >= 0.12 {
+            let action = self.pending;
+            self.pending = 0;
+            self.wait_release = held != 0;
+            return Some(action);
+        }
+        None
+    }
+}
+
+#[cfg(all(test, feature = "gui"))]
+mod keyboard_repairs {
+
+    use super::*;
+    #[test]
+    fn stick_chord_accepts_either_order_with_human_timing_and_fires_once() {
+        let both = B_LEFT_THUMB | B_RIGHT_THUMB;
+        for first in [B_LEFT_THUMB, B_RIGHT_THUMB] {
+            let mut chord = KeyboardStickChord::default();
+            assert_eq!(chord.update(first, first, 0.008), None);
+            for _ in 0..8 {
+                assert_eq!(chord.update(first, 0, 0.008), None);
+            }
+            assert_eq!(chord.update(both, both & !first, 0.008), Some(both));
+            for _ in 0..30 {
+                assert_eq!(chord.update(both, 0, 0.008), None);
+            }
+            assert_eq!(chord.update(0, 0, 0.008), None);
+            assert_eq!(chord.update(both, both, 0.008), Some(both));
+        }
+    }
+    #[test]
+    fn individual_stick_taps_and_holds_still_work() {
+        for button in [B_LEFT_THUMB, B_RIGHT_THUMB] {
+            let mut chord = KeyboardStickChord::default();
+            assert_eq!(chord.update(button, button, 0.008), None);
+            assert_eq!(chord.update(0, 0, 0.008), Some(button));
+            assert_eq!(chord.update(button, button, 0.008), None);
+            let mut actions = Vec::new();
+            for _ in 0..40 {
+                if let Some(action) = chord.update(button, 0, 0.008) {
+                    actions.push(action);
+                }
+            }
+            assert_eq!(actions, vec![button]);
+        }
+    }
+    #[test]
+    fn kb_probe_split_chord_r3_then_l3() {
+        let nav = Arc::new(Mutex::new(crate::vknav::VkNav::default()));
+        let mut engine = Engine::new(
+            w32::XInputApi::load().unwrap(),
+            Config {
+                disable_in_fullscreen: false,
+                ..Config::default()
+            },
+        );
+        let visible = Arc::new(AtomicBool::new(true));
+        engine.set_vk_nav(nav.clone());
+        engine.set_vk_handle(visible.clone());
+        engine.nav_active = true;
+        for (i, buttons) in [
+            B_RIGHT_THUMB,
+            B_LEFT_THUMB | B_RIGHT_THUMB,
+            B_LEFT_THUMB | B_RIGHT_THUMB,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+                wButtons: buttons,
+                ..Default::default()
+            }));
+            engine.update(i as f64 * 0.008, 0.008);
+        }
+        let n = nav.lock().unwrap().drain();
+        println!(
+            "R3 then L3: split={}, hide={}, reposition={}, visible={}",
+            n.toggle_split,
+            n.hide,
+            n.reposition_toggle,
+            visible.load(Ordering::SeqCst)
+        );
+        assert_eq!(n.toggle_split, 1);
+        assert_eq!(n.hide, 0);
+    }
+}
+
+#[cfg(test)]
+mod move_acknowledgement_tests {
+    use super::*;
+    #[test]
+    fn waits_for_the_last_command_instead_of_the_next_desired_position() {
+        let mut sync = WindowSync::new((0, 0, 800, 600));
+        sync.asked = (20, 10, 800, 600);
+        sync.asked_once = true;
+        assert!(!sync.ready((0, 0, 800, 600)).0);
+        assert!(!sync.ready((10, 5, 800, 600)).0);
+        assert!(sync.ready((20, 10, 800, 600)).0);
+    }
+}
+
+#[cfg(test)]
+mod auto_reload_regressions {
+    use super::*;
+    #[test]
+    fn unrelated_disk_save_preserves_auto_profile_and_live_bindings() {
+        let cfg = Config {
+            disable_in_fullscreen: false,
+            ..Config::default()
+        };
+        let mut e = Engine::new(w32::XInputApi::load().unwrap(), cfg.clone());
+        let game = vec![PadBindingDef {
+            input: Input::A,
+            modifier: None,
+            action: Action::DoNothing,
+        }];
+        e.set_auto_profile("Game", game.clone());
+        let mut fresh = cfg.clone();
+        fresh.mouse.speed += 1.0;
+        e.apply_disk_config(fresh, &cfg);
+        assert_eq!(e.auto_profile(), Some("Game"));
+        assert_eq!(e.config.bindings, game);
+        e.clear_auto_profile();
+        assert_eq!(e.config.bindings, cfg.bindings);
+        assert_eq!(e.config.mouse.speed, cfg.mouse.speed + 1.0);
+    }
+    #[test]
+    fn explicit_profile_change_replaces_auto_profile() {
+        let cfg = Config::default();
+        let mut e = Engine::new(w32::XInputApi::load().unwrap(), cfg.clone());
+        e.set_auto_profile("Game", Vec::new());
+        let mut fresh = cfg.clone();
+        fresh.active_profile = "Manual".into();
+        fresh.profile_revision += 1;
+        e.apply_disk_config(fresh, &cfg);
+        assert_eq!(e.auto_profile(), None);
+        assert_eq!(e.config.active_profile, "Manual");
+    }
+}

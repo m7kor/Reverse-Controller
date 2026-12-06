@@ -7,7 +7,8 @@
 use crate::win32 as w32;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -252,26 +253,51 @@ impl Key {
         use Key::*;
         matches!(
             self,
-            Left | Up | Right | Down
-                | Home | End
-                | PageUp | PageDown
-                | Insert | Delete
+            Left | Up
+                | Right
+                | Down
+                | Home
+                | End
+                | PageUp
+                | PageDown
+                | Insert
+                | Delete
                 | PrintScreen
-                | LWin | RWin | Apps
-                | RControl | RMenu
-                | VolumeUp | VolumeDown | VolumeMute
-                | MediaNextTrack | MediaPreviousTrack | MediaStop | MediaPlayPause
-                | BrowserBack | BrowserForward | BrowserStop | BrowserRefresh
-                | BrowserSearch | BrowserFavorites | BrowserHome
-                | LaunchMail | LaunchApp1 | LaunchApp2
-                | Sleep | Zoom | Pause
+                | LWin
+                | RWin
+                | Apps
+                | RControl
+                | RMenu
+                | VolumeUp
+                | VolumeDown
+                | VolumeMute
+                | MediaNextTrack
+                | MediaPreviousTrack
+                | MediaStop
+                | MediaPlayPause
+                | BrowserBack
+                | BrowserForward
+                | BrowserStop
+                | BrowserRefresh
+                | BrowserSearch
+                | BrowserFavorites
+                | BrowserHome
+                | LaunchMail
+                | LaunchApp1
+                | LaunchApp2
+                | Sleep
+                | Zoom
+                | Pause
         )
     }
 
     #[allow(dead_code)] // used by the virtual-keyboard / chatpad layers
     pub fn is_modifier(self) -> bool {
         use Key::*;
-        matches!(self, LShift | RShift | LControl | RControl | LMenu | RMenu | LWin | RWin)
+        matches!(
+            self,
+            LShift | RShift | LControl | RControl | LMenu | RMenu | LWin | RWin
+        )
     }
 }
 
@@ -283,8 +309,12 @@ impl Key {
 /// after the panic hook, so the engine's own bookkeeping is not reachable.
 /// Counts (not a bitmask) keep a one-shot tap from clearing a key another
 /// binding is still holding.
+static KEY_EPOCH: AtomicU64 = AtomicU64::new(0);
+static CLEANING_KEYS: AtomicBool = AtomicBool::new(false);
+static KEY_DISPATCH: Mutex<()> = Mutex::new(());
 static HELD_VKS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
 
+#[cfg(test)]
 fn mark_held(vk: u16) {
     if let Some(slot) = HELD_VKS.get(vk as usize) {
         slot.fetch_add(1, Ordering::SeqCst);
@@ -302,6 +332,10 @@ fn mark_released(vk: u16) {
 /// Never blocks, so it is safe from a panic hook or another thread. Each count
 /// is drained with a swap; a key-up for an already-up key is harmless.
 pub fn release_held_keys() {
+    if CLEANING_KEYS.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    KEY_EPOCH.fetch_add(1, Ordering::SeqCst);
     for (vk, slot) in HELD_VKS.iter().enumerate() {
         if slot.swap(0, Ordering::SeqCst) != 0 {
             if let Some(key) = key_from_vk(vk as u16) {
@@ -309,6 +343,16 @@ pub fn release_held_keys() {
             }
         }
     }
+    CLEANING_KEYS.store(false, Ordering::SeqCst);
+}
+
+fn key_down_input(key: Key) -> w32::INPUT {
+    let flags = if key.is_extended() {
+        w32::KEYEVENTF_EXTENDEDKEY
+    } else {
+        0
+    };
+    w32::key_input(key.vk(), w32::map_vk_to_scancode(key.vk()), flags)
 }
 
 fn send_key_up(key: Key) {
@@ -326,6 +370,7 @@ fn send_key_up(key: Key) {
 /// on the same key — e.g. `LT` and a `Ctrl+…` combo — would release it while
 /// the other is still held.
 pub struct KeyPresser {
+    epoch: u64,
     down: HashMap<u16, u32>,
 }
 
@@ -354,34 +399,51 @@ fn count_release(down: &mut HashMap<u16, u32>, vk: u16) -> bool {
 
 impl KeyPresser {
     pub fn new() -> Self {
-        KeyPresser { down: HashMap::new() }
+        KeyPresser {
+            epoch: KEY_EPOCH.load(Ordering::SeqCst),
+            down: HashMap::new(),
+        }
+    }
+
+    fn synchronize_epoch(&mut self) {
+        let epoch = KEY_EPOCH.load(Ordering::SeqCst);
+        if self.epoch != epoch {
+            self.down.clear();
+            self.epoch = epoch;
+        }
     }
 
     fn send_key(&self, key: Key, up: bool) {
-        if up {
-            send_key_up(key);
-            mark_released(key.vk());
+        // Serialize the ownership transition and its OS event across pressers.
+        // Emergency cleanup still drains the atomics without taking this lock.
+        let _dispatch = KEY_DISPATCH.lock().unwrap_or_else(|e| e.into_inner());
+        if CLEANING_KEYS.load(Ordering::SeqCst) || self.epoch != KEY_EPOCH.load(Ordering::SeqCst) {
             return;
         }
-        // Record first: if the process aborts during the send, the hook still
-        // knows to release the key.
-        mark_held(key.vk());
-        let vk = key.vk();
-        let mut flags = 0;
-        let scan = w32::map_vk_to_scancode(vk);
-        if key.is_extended() {
-            flags |= w32::KEYEVENTF_EXTENDEDKEY;
+        let slot = &HELD_VKS[key.vk() as usize];
+        if up {
+            if slot.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)) == Ok(1)
+            {
+                send_key_up(key);
+            }
+        } else if slot.fetch_add(1, Ordering::SeqCst) == 0 {
+            w32::send_inputs(&[key_down_input(key)]);
         }
-        w32::send_inputs(&[w32::key_input(vk, scan, flags)]);
+        if self.epoch != KEY_EPOCH.load(Ordering::SeqCst) {
+            slot.store(0, Ordering::SeqCst);
+            send_key_up(key);
+        }
     }
 
     pub fn down(&mut self, key: Key) {
+        self.synchronize_epoch();
         if count_press(&mut self.down, key.vk()) {
             self.send_key(key, false);
         }
     }
 
     pub fn up(&mut self, key: Key) {
+        self.synchronize_epoch();
         if count_release(&mut self.down, key.vk()) {
             self.send_key(key, true);
         }
@@ -391,8 +453,7 @@ impl KeyPresser {
     /// one-shot commands.
     #[allow(dead_code)] // used by the virtual-keyboard / chatpad layers
     pub fn tap(&mut self, key: Key) {
-        self.send_key(key, false);
-        self.send_key(key, true);
+        self.tap_repeated(key, 1);
     }
 
     /// Tap `key` `count` times in one `SendInput` batch.
@@ -403,28 +464,56 @@ impl KeyPresser {
     /// indistinguishable to the target and much cheaper.
     #[cfg_attr(not(feature = "gui"), allow(dead_code))] // the overlay is the only caller
     pub fn tap_repeated(&mut self, key: Key, count: usize) {
+        self.synchronize_epoch();
         if count == 0 {
             return;
         }
-        let vk = key.vk();
-        let scan = w32::map_vk_to_scancode(vk);
-        let mut flags = 0;
-        if key.is_extended() {
-            flags |= w32::KEYEVENTF_EXTENDEDKEY;
+        let _dispatch = KEY_DISPATCH.lock().unwrap_or_else(|e| e.into_inner());
+        if CLEANING_KEYS.load(Ordering::SeqCst) {
+            return;
         }
-        let mut inputs = Vec::with_capacity(count * 2);
+        let epoch = KEY_EPOCH.load(Ordering::SeqCst);
+        let held = HELD_VKS[key.vk() as usize].load(Ordering::SeqCst) != 0;
+        // Repeated KEYDOWN is the native auto-repeat signal. An UP would let
+        // go of a key another binding or another presser still owns.
+        let down = key_down_input(key);
+        let mut inputs = Vec::with_capacity(count.saturating_mul(2));
         for _ in 0..count {
-            inputs.push(w32::key_input(vk, scan, flags));
-            inputs.push(w32::key_input(vk, scan, flags | w32::KEYEVENTF_KEYUP));
+            inputs.push(down);
+            if !held {
+                let mut up = down;
+                unsafe {
+                    up.u.ki.dwFlags |= w32::KEYEVENTF_KEYUP;
+                }
+                inputs.push(up);
+            }
         }
-        w32::send_inputs(&inputs);
+        let sent = w32::send_inputs(&inputs);
+        if epoch != KEY_EPOCH.load(Ordering::SeqCst) {
+            send_key_up(key);
+        }
+        // A partially accepted batch must not leave its final down held.
+        if !held && sent > 0 && (sent as usize) < inputs.len() && sent % 2 == 1 {
+            send_key_up(key);
+        }
     }
 
-    /// A repeat tick: up+down cycle so applications observe auto-repeat
-    /// (mirrors `RepeatingButtonKeyBinding.ButtonHeld`'s Released+Pressed).
+    /// Windows represents auto-repeat as another key-down without a release.
     pub fn repeat_tick(&mut self, key: Key) {
-        self.send_key(key, true);
-        self.send_key(key, false);
+        self.synchronize_epoch();
+        let _dispatch = KEY_DISPATCH.lock().unwrap_or_else(|e| e.into_inner());
+        if CLEANING_KEYS.load(Ordering::SeqCst) {
+            return;
+        }
+        let epoch = KEY_EPOCH.load(Ordering::SeqCst);
+        if self.down.contains_key(&key.vk())
+            && HELD_VKS[key.vk() as usize].load(Ordering::SeqCst) != 0
+        {
+            w32::send_inputs(&[key_down_input(key)]);
+            if epoch != KEY_EPOCH.load(Ordering::SeqCst) {
+                send_key_up(key);
+            }
+        }
     }
 
     /// Inject a single character via `KEYEVENTF_UNICODE` (layout-independent).
@@ -437,7 +526,11 @@ impl KeyPresser {
         let mut inputs: Vec<w32::INPUT> = Vec::with_capacity(units * 2);
         for &u in buf.iter().take(units) {
             inputs.push(w32::key_input(0, u, w32::KEYEVENTF_UNICODE));
-            inputs.push(w32::key_input(0, u, w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP));
+            inputs.push(w32::key_input(
+                0,
+                u,
+                w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP,
+            ));
         }
         let sent = w32::send_inputs(&inputs);
         if sent == 0 {
@@ -456,13 +549,18 @@ impl KeyPresser {
         let mut inputs: Vec<w32::INPUT> = Vec::with_capacity(wide.len() * 2);
         for &u in &wide {
             inputs.push(w32::key_input(0, u, w32::KEYEVENTF_UNICODE));
-            inputs.push(w32::key_input(0, u, w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP));
+            inputs.push(w32::key_input(
+                0,
+                u,
+                w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP,
+            ));
         }
         w32::send_inputs(&inputs);
     }
 
     /// Release everything we are holding (used on disconnect / disable).
     pub fn release_all(&mut self) {
+        self.synchronize_epoch();
         let held: Vec<u16> = self.down.keys().copied().collect();
         for vk in held {
             if let Some(key) = key_from_vk(vk) {
@@ -475,25 +573,123 @@ impl KeyPresser {
     }
 }
 
+impl Drop for KeyPresser {
+    fn drop(&mut self) {
+        self.release_all();
+    }
+}
+
 fn key_from_vk(vk: u16) -> Option<Key> {
     // Small reverse lookup for release_all.
     use Key::*;
     const ALL: &[Key] = &[
-        A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
-        D0, D1, D2, D3, D4, D5, D6, D7, D8, D9,
-        F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
-        Left, Right, Up, Down, Home, End, PageUp, PageDown, Insert, Delete,
-        Enter, Escape, Space, Tab, Backspace,
-        CapsLock, NumLock, ScrollLock, PrintScreen, Pause,
-        LShift, RShift, LControl, RControl, LMenu, RMenu, LWin, RWin, Apps,
-        OemPeriod, OemComma, OemMinus, OemPlus, OemSemicolon, OemQuestion,
-        Oemtilde, OemOpenBrackets, OemCloseBrackets, OemPipe, OemQuotes,
-        VolumeUp, VolumeDown, VolumeMute,
-        MediaNextTrack, MediaPreviousTrack, MediaStop, MediaPlayPause,
-        LaunchMail, LaunchApp1, LaunchApp2,
-        BrowserBack, BrowserForward, BrowserStop, BrowserRefresh,
-        BrowserSearch, BrowserFavorites, BrowserHome,
-        Sleep, Zoom,
+        A,
+        B,
+        C,
+        D,
+        E,
+        F,
+        G,
+        H,
+        I,
+        J,
+        K,
+        L,
+        M,
+        N,
+        O,
+        P,
+        Q,
+        R,
+        S,
+        T,
+        U,
+        V,
+        W,
+        X,
+        Y,
+        Z,
+        D0,
+        D1,
+        D2,
+        D3,
+        D4,
+        D5,
+        D6,
+        D7,
+        D8,
+        D9,
+        F1,
+        F2,
+        F3,
+        F4,
+        F5,
+        F6,
+        F7,
+        F8,
+        F9,
+        F10,
+        F11,
+        F12,
+        Left,
+        Right,
+        Up,
+        Down,
+        Home,
+        End,
+        PageUp,
+        PageDown,
+        Insert,
+        Delete,
+        Enter,
+        Escape,
+        Space,
+        Tab,
+        Backspace,
+        CapsLock,
+        NumLock,
+        ScrollLock,
+        PrintScreen,
+        Pause,
+        LShift,
+        RShift,
+        LControl,
+        RControl,
+        LMenu,
+        RMenu,
+        LWin,
+        RWin,
+        Apps,
+        OemPeriod,
+        OemComma,
+        OemMinus,
+        OemPlus,
+        OemSemicolon,
+        OemQuestion,
+        Oemtilde,
+        OemOpenBrackets,
+        OemCloseBrackets,
+        OemPipe,
+        OemQuotes,
+        VolumeUp,
+        VolumeDown,
+        VolumeMute,
+        MediaNextTrack,
+        MediaPreviousTrack,
+        MediaStop,
+        MediaPlayPause,
+        LaunchMail,
+        LaunchApp1,
+        LaunchApp2,
+        BrowserBack,
+        BrowserForward,
+        BrowserStop,
+        BrowserRefresh,
+        BrowserSearch,
+        BrowserFavorites,
+        BrowserHome,
+        Sleep,
+        Zoom,
     ];
     ALL.iter().copied().find(|k| k.vk() == vk)
 }
@@ -548,12 +744,81 @@ mod tests {
         assert_eq!(slot.load(Ordering::SeqCst), before + 2);
 
         mark_released(vk);
-        assert_eq!(slot.load(Ordering::SeqCst), before + 1, "a tap must not clear a held key");
+        assert_eq!(
+            slot.load(Ordering::SeqCst),
+            before + 1,
+            "a tap must not clear a held key"
+        );
 
         mark_released(vk);
         assert_eq!(slot.load(Ordering::SeqCst), before);
 
         mark_released(vk);
-        assert_eq!(slot.load(Ordering::SeqCst), before, "release saturates at zero");
+        assert_eq!(
+            slot.load(Ordering::SeqCst),
+            before,
+            "release saturates at zero"
+        );
+    }
+}
+
+#[cfg(test)]
+mod ownership_regressions {
+    use super::*;
+    #[test]
+    fn tap_and_repeat_never_release_another_holder() {
+        let mut held = KeyPresser::new();
+        let mut tap = KeyPresser::new();
+        w32::take_test_key_events();
+        held.down(Key::A);
+        w32::take_test_key_events();
+        tap.tap(Key::A);
+        tap.tap_repeated(Key::A, 3);
+        held.repeat_tick(Key::A);
+        let events = w32::take_test_key_events();
+        assert_eq!(events.len(), 5);
+        assert!(events
+            .iter()
+            .all(|&(vk, flags)| vk == Key::A.vk() && flags & w32::KEYEVENTF_KEYUP == 0));
+        held.up(Key::A);
+        assert_ne!(
+            w32::take_test_key_events().last().unwrap().1 & w32::KEYEVENTF_KEYUP,
+            0
+        );
+    }
+    #[test]
+    fn separate_pressers_share_modifiers_and_drop_only_their_ownership() {
+        let (mut a, mut b) = (KeyPresser::new(), KeyPresser::new());
+        w32::take_test_key_events();
+        a.down(Key::LControl);
+        b.down(Key::LControl);
+        w32::take_test_key_events();
+        drop(b);
+        assert!(w32::take_test_key_events().is_empty());
+        a.up(Key::LControl);
+        let events = w32::take_test_key_events();
+        assert_eq!(events.len(), 1);
+        assert_ne!(events[0].1 & w32::KEYEVENTF_KEYUP, 0);
+    }
+}
+
+#[cfg(test)]
+mod cleanup_epoch_regressions {
+    use super::*;
+    #[test]
+    fn watchdog_cleanup_invalidates_stale_owners_without_releasing_new_owners() {
+        let mut old = KeyPresser::new();
+        let mut new = KeyPresser::new();
+        old.down(Key::A);
+        release_held_keys();
+        w32::take_test_key_events();
+        new.down(Key::A);
+        w32::take_test_key_events();
+        old.up(Key::A);
+        assert!(w32::take_test_key_events().is_empty());
+        new.up(Key::A);
+        let events = w32::take_test_key_events();
+        assert_eq!(events.len(), 1);
+        assert_ne!(events[0].1 & w32::KEYEVENTF_KEYUP, 0);
     }
 }

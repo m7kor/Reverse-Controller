@@ -77,17 +77,31 @@ fn stick_preview(ui: &mut egui::Ui, title: &str, x: i16, y: i16, dead_zone: u16,
         let radius = 58.0;
         let painter = ui.painter_at(rect);
         painter.circle_filled(center, radius, egui::Color32::from_rgb(24, 31, 42));
-        painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(95, 111, 130)));
+        painter.circle_stroke(
+            center,
+            radius,
+            egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(95, 111, 130)),
+        );
         let threshold = radius * (dead_zone as f32 / 32767.0);
         if threshold > 1.0 {
-            painter.circle_stroke(center, threshold, egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(225, 169, 78)));
+            painter.circle_stroke(
+                center,
+                threshold,
+                egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(225, 169, 78)),
+            );
         }
         painter.line_segment(
-            [egui::pos2(center.x - radius, center.y), egui::pos2(center.x + radius, center.y)],
+            [
+                egui::pos2(center.x - radius, center.y),
+                egui::pos2(center.x + radius, center.y),
+            ],
             egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(55, 68, 82)),
         );
         painter.line_segment(
-            [egui::pos2(center.x, center.y - radius), egui::pos2(center.x, center.y + radius)],
+            [
+                egui::pos2(center.x, center.y - radius),
+                egui::pos2(center.x, center.y + radius),
+            ],
             egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(55, 68, 82)),
         );
         let nx = (x as f32 / 32767.0).clamp(-1.0, 1.0);
@@ -279,113 +293,534 @@ fn action_catalog() -> &'static [CatalogEntry] {
     use Key as K;
     static CATALOG: std::sync::OnceLock<Vec<CatalogEntry>> = std::sync::OnceLock::new();
     CATALOG.get_or_init(|| {
-        let key = |k: Key| Action::Key { key: k, repeat: false };
-        let held = |k: Key| Action::Key { key: k, repeat: true };
+        let key = |k: Key| Action::Key {
+            key: k,
+            repeat: false,
+        };
+        let held = |k: Key| Action::Key {
+            key: k,
+            repeat: true,
+        };
         let combo = |keys: &[Key]| Action::Combo(keys.to_vec());
         vec![
-        (G::Mouse, "Left Click", "النقر الأيسر بالماوس", Action::MouseClick(MouseButton::Left)),
-        (G::Mouse, "Right Click", "النقر الأيمن بالماوس", Action::MouseClick(MouseButton::Right)),
-        (G::Mouse, "Middle Click", "النقر الأوسط بالماوس", Action::MouseClick(MouseButton::Middle)),
-        (G::Mouse, "Double Click", "نقر مزدوج", Action::DoubleClick),
-        (G::Mouse, "Mouse Back (X1)", "زر الماوس الجانبي: رجوع", Action::MouseClick(MouseButton::X1)),
-        (G::Mouse, "Mouse Forward (X2)", "زر الماوس الجانبي: تقدم", Action::MouseClick(MouseButton::X2)),
-        (G::Mouse, "Toggle Drag-Lock (hold left button)", "قفل السحب (تثبيت النقر الأيسر)", Action::ToggleDragLock),
-        (G::Mouse, "Cursor to next monitor", "نقل المؤشر للشاشة التالية", Action::CursorNextMonitor),
-        (G::Mouse, "Center cursor on window", "توسيط المؤشر في النافذة", Action::CenterCursor),
-        (G::Typing, "Toggle On-screen Keyboard", "فتح/إغلاق الكيبورد الافتراضي", Action::ToggleVirtualKeyboard),
-        (G::Typing, "Enter", "إدخال (Enter)", key(K::Enter)),
-        (G::Typing, "Escape", "إلغاء / خروج (Esc)", key(K::Escape)),
-        (G::Typing, "Backspace", "مسح للخلف (Backspace)", held(K::Backspace)),
-        (G::Typing, "Delete", "حذف (Delete)", held(K::Delete)),
-        (G::Typing, "Tab", "Tab", held(K::Tab)),
-        (G::Typing, "Space", "مسافة", held(K::Space)),
-        (G::Typing, "Arrow Left", "سهم يسار", held(K::Left)),
-        (G::Typing, "Arrow Right", "سهم يمين", held(K::Right)),
-        (G::Typing, "Arrow Up", "سهم لأعلى", held(K::Up)),
-        (G::Typing, "Arrow Down", "سهم لأسفل", held(K::Down)),
-        (G::Typing, "Ctrl Modifier", "زر التحكم (Ctrl)", key(K::LControl)),
-        (G::Typing, "Shift Modifier", "زر التبديل (Shift)", key(K::LShift)),
-        (G::Typing, "Alt Modifier", "زر Alt", key(K::LMenu)),
-        (G::Typing, "Copy (Ctrl+C)", "نسخ (Ctrl+C)", combo(&[K::LControl, K::C])),
-        (G::Typing, "Paste (Ctrl+V)", "لصق (Ctrl+V)", combo(&[K::LControl, K::V])),
-        (G::Typing, "Cut (Ctrl+X)", "قص (Ctrl+X)", combo(&[K::LControl, K::X])),
-        (G::Typing, "Undo (Ctrl+Z)", "تراجع (Ctrl+Z)", combo(&[K::LControl, K::Z])),
-        (G::Typing, "Redo (Ctrl+Y)", "إعادة (Ctrl+Y)", combo(&[K::LControl, K::Y])),
-        (G::Typing, "Select All (Ctrl+A)", "تحديد الكل (Ctrl+A)", combo(&[K::LControl, K::A])),
-        (G::Typing, "Save (Ctrl+S)", "حفظ (Ctrl+S)", combo(&[K::LControl, K::S])),
-        (G::Typing, "Find (Ctrl+F)", "بحث في الصفحة (Ctrl+F)", combo(&[K::LControl, K::F])),
-        (G::Typing, "Voice Typing (Win+H)", "الكتابة الصوتية (Win+H)", Action::VoiceDictation),
-        (G::Typing, "Emoji Panel (Win+.)", "لوحة الإيموجي (Win+.)", combo(&[K::LWin, K::OemPeriod])),
-        (G::Typing, "Clipboard History (Win+V)", "سجل الحافظة (Win+V)", combo(&[K::LWin, K::V])),
-        (G::Browser, "Back (Alt+Left)", "رجوع (Alt+Left)", combo(&[K::LMenu, K::Left])),
-        (G::Browser, "Forward (Alt+Right)", "تقدم (Alt+Right)", combo(&[K::LMenu, K::Right])),
-        (G::Browser, "New Tab (Ctrl+T)", "تبويب جديد (Ctrl+T)", combo(&[K::LControl, K::T])),
-        (G::Browser, "Close Tab (Ctrl+W)", "إغلاق التبويب (Ctrl+W)", combo(&[K::LControl, K::W])),
-        (G::Browser, "Reopen Closed Tab (Ctrl+Shift+T)", "استعادة تبويب مغلق (Ctrl+Shift+T)", combo(&[K::LControl, K::LShift, K::T])),
-        (G::Browser, "Next Tab (Ctrl+Tab)", "التبويب التالي (Ctrl+Tab)", combo(&[K::LControl, K::Tab])),
-        (G::Browser, "Previous Tab (Ctrl+Shift+Tab)", "التبويب السابق (Ctrl+Shift+Tab)", combo(&[K::LControl, K::LShift, K::Tab])),
-        (G::Browser, "Refresh (F5)", "تحديث الصفحة (F5)", key(K::F5)),
-        (G::Browser, "Fullscreen (F11)", "ملء الشاشة (F11)", key(K::F11)),
-        (G::Browser, "Zoom In (Ctrl+=)", "تكبير (Ctrl+=)", combo(&[K::LControl, K::OemPlus])),
-        (G::Browser, "Zoom Out (Ctrl+-)", "تصغير (Ctrl+-)", combo(&[K::LControl, K::OemMinus])),
-        (G::Browser, "Reset Zoom (Ctrl+0)", "حجم افتراضي (Ctrl+0)", combo(&[K::LControl, K::D0])),
-        (G::Windows, "Task View (Win+Tab)", "عرض المهام (Win+Tab)", Action::TaskView),
-        (G::Windows, "Window Switcher (Ctrl+Alt+Tab)", "مبدل النوافذ (Ctrl+Alt+Tab)", combo(&[K::LControl, K::LMenu, K::Tab])),
-        (G::Windows, "Show Desktop (Win+D)", "عرض سطح المكتب (Win+D)", Action::ShowDesktop),
-        (G::Windows, "Minimize All (Win+M)", "تصغير الكل (Win+M)", combo(&[K::LWin, K::M])),
-        (G::Windows, "Close Window (Alt+F4)", "إغلاق النافذة الحالية (Alt+F4)", Action::CloseActiveWindow),
-        (G::Windows, "Snap Window Left (Win+Left)", "محاذاة النافذة لليسار (Win+Left)", Action::SnapWindowLeft),
-        (G::Windows, "Snap Window Right (Win+Right)", "محاذاة النافذة لليمين (Win+Right)", Action::SnapWindowRight),
-        (G::Windows, "Maximize Window (Win+Up)", "تكبير النافذة (Win+Up)", Action::MaximizeWindow),
-        (G::Windows, "Minimize Window (Win+Down)", "تصغير النافذة (Win+Down)", Action::MinimizeWindow),
-        (G::Windows, "Next Desktop (Win+Ctrl+Right)", "سطح المكتب التالي (Win+Ctrl+Right)", Action::NextVirtualDesktop),
-        (G::Windows, "Previous Desktop (Win+Ctrl+Left)", "سطح المكتب السابق (Win+Ctrl+Left)", Action::PrevVirtualDesktop),
-        (G::Windows, "Window: Drag & Move", "تحريك وسحب النافذة", Action::WindowDrag),
-        (G::Windows, "Window: Resize", "تغيير حجم النافذة", Action::WindowResize),
-        (G::Windows, "Window: Toggle Always-on-Top", "تثبيت النافذة في المقدمة دائماً", Action::WindowToggleTopmost),
-        (G::Windows, "Window: Roll Up / Shade", "طي النافذة لشريط العنوان", Action::WindowToggleRoll),
-        (G::Windows, "Window: Cycle Transparency", "تبديل شفافية النافذة", Action::WindowCycleTransparency),
-        (G::Windows, "Window: Send to Back", "إرسال النافذة للخلف", Action::WindowLower),
-        (G::Windows, "Window: Close Under Cursor", "إغلاق النافذة تحت المؤشر", Action::WindowCloseUnderCursor),
-        (G::Windows, "Window: Toggle Maximize", "تكبير/استعادة النافذة", Action::WindowToggleMaximizeUnderCursor),
-        (G::Windows, "Window: Minimize Under Cursor", "تصغير النافذة تحت المؤشر", Action::WindowMinimizeUnderCursor),
-        (G::Windows, "Snap Top-Left", "محاذاة لأعلى اليسار", Action::WindowSnapTopLeft),
-        (G::Windows, "Snap Top-Right", "محاذاة لأعلى اليمين", Action::WindowSnapTopRight),
-        (G::Windows, "Snap Bottom-Left", "محاذاة لأسفل اليسار", Action::WindowSnapBottomLeft),
-        (G::Windows, "Snap Bottom-Right", "محاذاة لأسفل اليمين", Action::WindowSnapBottomRight),
-        (G::System, "Windows Start Menu", "قائمة ابدأ (Windows)", key(K::LWin)),
-        (G::System, "Search (Win+S)", "بحث ويندوز (Win+S)", combo(&[K::LWin, K::S])),
-        (G::System, "Run (Win+R)", "تشغيل (Win+R)", combo(&[K::LWin, K::R])),
-        (G::System, "File Explorer (Win+E)", "مستكشف الملفات (Win+E)", combo(&[K::LWin, K::E])),
-        (G::System, "Settings (Win+I)", "إعدادات ويندوز (Win+I)", combo(&[K::LWin, K::I])),
-        (G::System, "Quick Settings (Win+A)", "الإعدادات السريعة (Win+A)", combo(&[K::LWin, K::A])),
-        (G::System, "Notifications (Win+N)", "الإشعارات (Win+N)", combo(&[K::LWin, K::N])),
-        // The hidden-icons flyout is the only door to the system tray, so
-        // anything living there (clipboard managers, cloud clients, chat
-        // apps, antivirus) would otherwise need a physical mouse.
-        (G::System, "System Tray Icons (Win+B)", "أيقونات شريط النظام (Win+B)", combo(&[K::LWin, K::B])),
-        (G::System, "Screenshot Snip (Win+Shift+S)", "لقطة شاشة (Win+Shift+S)", combo(&[K::LWin, K::LShift, K::S])),
-        (G::System, "Magnifier Zoom In (Win+=)", "المكبر: تكبير (Win+=)", combo(&[K::LWin, K::OemPlus])),
-        (G::System, "Magnifier Zoom Out (Win+-)", "المكبر: تصغير (Win+-)", combo(&[K::LWin, K::OemMinus])),
-        (G::System, "Task Manager (Ctrl+Shift+Esc)", "مدير المهام (Ctrl+Shift+Esc)", combo(&[K::LControl, K::LShift, K::Escape])),
-        (G::System, "Lock PC (Win+L)", "قفل الجهاز (Win+L)", combo(&[K::LWin, K::L])),
-        (G::System, "Display: External Only", "الشاشة الخارجية فقط", Action::DisplaySwitch(DisplayMode::External)),
-        (G::System, "Display: PC Screen Only", "شاشة الكمبيوتر فقط", Action::DisplaySwitch(DisplayMode::Internal)),
-        (G::System, "Display: Extend", "توسيع الشاشات", Action::DisplaySwitch(DisplayMode::Extend)),
-        (G::System, "Display: Duplicate", "نسخ الشاشات", Action::DisplaySwitch(DisplayMode::Clone)),
-        (G::Media, "Volume Up", "رفع الصوت", key(K::VolumeUp)),
-        (G::Media, "Volume Down", "خفض الصوت", key(K::VolumeDown)),
-        (G::Media, "Mute", "كتم الصوت", key(K::VolumeMute)),
-        (G::Media, "Media Play/Pause", "تشغيل/إيقاف الوسائط", key(K::MediaPlayPause)),
-        (G::Media, "Next Track", "المقطع التالي", key(K::MediaNextTrack)),
-        (G::Media, "Previous Track", "المقطع السابق", key(K::MediaPreviousTrack)),
-        (G::Media, "Stop Media", "إيقاف الوسائط", key(K::MediaStop)),
-        (G::App, "Radial Menu", "القائمة الدائرية السريعة", Action::RadialMenu),
-        (G::App, "Toggle Desktop Control", "تشغيل/إيقاف التحكم", Action::ToggleEnabled),
-        (G::App, "Next Profile", "البروفايل التالي", Action::NextProfile),
-        (G::App, "Previous Profile", "البروفايل السابق", Action::PrevProfile),
-        (G::App, "Turn Off Controller", "إيقاف تشغيل يد التحكم", Action::TurnOffController),
-        (G::App, "Disabled", "معطل", Action::DoNothing),
+            (
+                G::Mouse,
+                "Left Click",
+                "النقر الأيسر بالماوس",
+                Action::MouseClick(MouseButton::Left),
+            ),
+            (
+                G::Mouse,
+                "Right Click",
+                "النقر الأيمن بالماوس",
+                Action::MouseClick(MouseButton::Right),
+            ),
+            (
+                G::Mouse,
+                "Middle Click",
+                "النقر الأوسط بالماوس",
+                Action::MouseClick(MouseButton::Middle),
+            ),
+            (G::Mouse, "Double Click", "نقر مزدوج", Action::DoubleClick),
+            (
+                G::Mouse,
+                "Mouse Back (X1)",
+                "زر الماوس الجانبي: رجوع",
+                Action::MouseClick(MouseButton::X1),
+            ),
+            (
+                G::Mouse,
+                "Mouse Forward (X2)",
+                "زر الماوس الجانبي: تقدم",
+                Action::MouseClick(MouseButton::X2),
+            ),
+            (
+                G::Mouse,
+                "Toggle Drag-Lock (hold left button)",
+                "قفل السحب (تثبيت النقر الأيسر)",
+                Action::ToggleDragLock,
+            ),
+            (
+                G::Mouse,
+                "Cursor to next monitor",
+                "نقل المؤشر للشاشة التالية",
+                Action::CursorNextMonitor,
+            ),
+            (
+                G::Mouse,
+                "Center cursor on window",
+                "توسيط المؤشر في النافذة",
+                Action::CenterCursor,
+            ),
+            (
+                G::Typing,
+                "Toggle On-screen Keyboard",
+                "فتح/إغلاق الكيبورد الافتراضي",
+                Action::ToggleVirtualKeyboard,
+            ),
+            (G::Typing, "Enter", "إدخال (Enter)", key(K::Enter)),
+            (G::Typing, "Escape", "إلغاء / خروج (Esc)", key(K::Escape)),
+            (
+                G::Typing,
+                "Backspace",
+                "مسح للخلف (Backspace)",
+                held(K::Backspace),
+            ),
+            (G::Typing, "Delete", "حذف (Delete)", held(K::Delete)),
+            (G::Typing, "Tab", "Tab", held(K::Tab)),
+            (G::Typing, "Space", "مسافة", held(K::Space)),
+            (G::Typing, "Arrow Left", "سهم يسار", held(K::Left)),
+            (G::Typing, "Arrow Right", "سهم يمين", held(K::Right)),
+            (G::Typing, "Arrow Up", "سهم لأعلى", held(K::Up)),
+            (G::Typing, "Arrow Down", "سهم لأسفل", held(K::Down)),
+            (
+                G::Typing,
+                "Ctrl Modifier",
+                "زر التحكم (Ctrl)",
+                key(K::LControl),
+            ),
+            (
+                G::Typing,
+                "Shift Modifier",
+                "زر التبديل (Shift)",
+                key(K::LShift),
+            ),
+            (G::Typing, "Alt Modifier", "زر Alt", key(K::LMenu)),
+            (
+                G::Typing,
+                "Copy (Ctrl+C)",
+                "نسخ (Ctrl+C)",
+                combo(&[K::LControl, K::C]),
+            ),
+            (
+                G::Typing,
+                "Paste (Ctrl+V)",
+                "لصق (Ctrl+V)",
+                combo(&[K::LControl, K::V]),
+            ),
+            (
+                G::Typing,
+                "Cut (Ctrl+X)",
+                "قص (Ctrl+X)",
+                combo(&[K::LControl, K::X]),
+            ),
+            (
+                G::Typing,
+                "Undo (Ctrl+Z)",
+                "تراجع (Ctrl+Z)",
+                combo(&[K::LControl, K::Z]),
+            ),
+            (
+                G::Typing,
+                "Redo (Ctrl+Y)",
+                "إعادة (Ctrl+Y)",
+                combo(&[K::LControl, K::Y]),
+            ),
+            (
+                G::Typing,
+                "Select All (Ctrl+A)",
+                "تحديد الكل (Ctrl+A)",
+                combo(&[K::LControl, K::A]),
+            ),
+            (
+                G::Typing,
+                "Save (Ctrl+S)",
+                "حفظ (Ctrl+S)",
+                combo(&[K::LControl, K::S]),
+            ),
+            (
+                G::Typing,
+                "Find (Ctrl+F)",
+                "بحث في الصفحة (Ctrl+F)",
+                combo(&[K::LControl, K::F]),
+            ),
+            (
+                G::Typing,
+                "Voice Typing (Win+H)",
+                "الكتابة الصوتية (Win+H)",
+                Action::VoiceDictation,
+            ),
+            (
+                G::Typing,
+                "Emoji Panel (Win+.)",
+                "لوحة الإيموجي (Win+.)",
+                combo(&[K::LWin, K::OemPeriod]),
+            ),
+            (
+                G::Typing,
+                "Clipboard History (Win+V)",
+                "سجل الحافظة (Win+V)",
+                combo(&[K::LWin, K::V]),
+            ),
+            (
+                G::Browser,
+                "Back (Alt+Left)",
+                "رجوع (Alt+Left)",
+                combo(&[K::LMenu, K::Left]),
+            ),
+            (
+                G::Browser,
+                "Forward (Alt+Right)",
+                "تقدم (Alt+Right)",
+                combo(&[K::LMenu, K::Right]),
+            ),
+            (
+                G::Browser,
+                "New Tab (Ctrl+T)",
+                "تبويب جديد (Ctrl+T)",
+                combo(&[K::LControl, K::T]),
+            ),
+            (
+                G::Browser,
+                "Close Tab (Ctrl+W)",
+                "إغلاق التبويب (Ctrl+W)",
+                combo(&[K::LControl, K::W]),
+            ),
+            (
+                G::Browser,
+                "Reopen Closed Tab (Ctrl+Shift+T)",
+                "استعادة تبويب مغلق (Ctrl+Shift+T)",
+                combo(&[K::LControl, K::LShift, K::T]),
+            ),
+            (
+                G::Browser,
+                "Next Tab (Ctrl+Tab)",
+                "التبويب التالي (Ctrl+Tab)",
+                combo(&[K::LControl, K::Tab]),
+            ),
+            (
+                G::Browser,
+                "Previous Tab (Ctrl+Shift+Tab)",
+                "التبويب السابق (Ctrl+Shift+Tab)",
+                combo(&[K::LControl, K::LShift, K::Tab]),
+            ),
+            (G::Browser, "Refresh (F5)", "تحديث الصفحة (F5)", key(K::F5)),
+            (
+                G::Browser,
+                "Fullscreen (F11)",
+                "ملء الشاشة (F11)",
+                key(K::F11),
+            ),
+            (
+                G::Browser,
+                "Zoom In (Ctrl+=)",
+                "تكبير (Ctrl+=)",
+                combo(&[K::LControl, K::OemPlus]),
+            ),
+            (
+                G::Browser,
+                "Zoom Out (Ctrl+-)",
+                "تصغير (Ctrl+-)",
+                combo(&[K::LControl, K::OemMinus]),
+            ),
+            (
+                G::Browser,
+                "Reset Zoom (Ctrl+0)",
+                "حجم افتراضي (Ctrl+0)",
+                combo(&[K::LControl, K::D0]),
+            ),
+            (
+                G::Windows,
+                "Task View (Win+Tab)",
+                "عرض المهام (Win+Tab)",
+                Action::TaskView,
+            ),
+            (
+                G::Windows,
+                "Window Switcher (Ctrl+Alt+Tab)",
+                "مبدل النوافذ (Ctrl+Alt+Tab)",
+                combo(&[K::LControl, K::LMenu, K::Tab]),
+            ),
+            (
+                G::Windows,
+                "Show Desktop (Win+D)",
+                "عرض سطح المكتب (Win+D)",
+                Action::ShowDesktop,
+            ),
+            (
+                G::Windows,
+                "Minimize All (Win+M)",
+                "تصغير الكل (Win+M)",
+                combo(&[K::LWin, K::M]),
+            ),
+            (
+                G::Windows,
+                "Close Window (Alt+F4)",
+                "إغلاق النافذة الحالية (Alt+F4)",
+                Action::CloseActiveWindow,
+            ),
+            (
+                G::Windows,
+                "Snap Window Left (Win+Left)",
+                "محاذاة النافذة لليسار (Win+Left)",
+                Action::SnapWindowLeft,
+            ),
+            (
+                G::Windows,
+                "Snap Window Right (Win+Right)",
+                "محاذاة النافذة لليمين (Win+Right)",
+                Action::SnapWindowRight,
+            ),
+            (
+                G::Windows,
+                "Maximize Window (Win+Up)",
+                "تكبير النافذة (Win+Up)",
+                Action::MaximizeWindow,
+            ),
+            (
+                G::Windows,
+                "Minimize Window (Win+Down)",
+                "تصغير النافذة (Win+Down)",
+                Action::MinimizeWindow,
+            ),
+            (
+                G::Windows,
+                "Next Desktop (Win+Ctrl+Right)",
+                "سطح المكتب التالي (Win+Ctrl+Right)",
+                Action::NextVirtualDesktop,
+            ),
+            (
+                G::Windows,
+                "Previous Desktop (Win+Ctrl+Left)",
+                "سطح المكتب السابق (Win+Ctrl+Left)",
+                Action::PrevVirtualDesktop,
+            ),
+            (
+                G::Windows,
+                "Window: Drag & Move",
+                "تحريك وسحب النافذة",
+                Action::WindowDrag,
+            ),
+            (
+                G::Windows,
+                "Window: Resize",
+                "تغيير حجم النافذة",
+                Action::WindowResize,
+            ),
+            (
+                G::Windows,
+                "Window: Toggle Always-on-Top",
+                "تثبيت النافذة في المقدمة دائماً",
+                Action::WindowToggleTopmost,
+            ),
+            (
+                G::Windows,
+                "Window: Roll Up / Shade",
+                "طي النافذة لشريط العنوان",
+                Action::WindowToggleRoll,
+            ),
+            (
+                G::Windows,
+                "Window: Cycle Transparency",
+                "تبديل شفافية النافذة",
+                Action::WindowCycleTransparency,
+            ),
+            (
+                G::Windows,
+                "Window: Send to Back",
+                "إرسال النافذة للخلف",
+                Action::WindowLower,
+            ),
+            (
+                G::Windows,
+                "Window: Close Under Cursor",
+                "إغلاق النافذة تحت المؤشر",
+                Action::WindowCloseUnderCursor,
+            ),
+            (
+                G::Windows,
+                "Window: Toggle Maximize",
+                "تكبير/استعادة النافذة",
+                Action::WindowToggleMaximizeUnderCursor,
+            ),
+            (
+                G::Windows,
+                "Window: Minimize Under Cursor",
+                "تصغير النافذة تحت المؤشر",
+                Action::WindowMinimizeUnderCursor,
+            ),
+            (
+                G::Windows,
+                "Snap Top-Left",
+                "محاذاة لأعلى اليسار",
+                Action::WindowSnapTopLeft,
+            ),
+            (
+                G::Windows,
+                "Snap Top-Right",
+                "محاذاة لأعلى اليمين",
+                Action::WindowSnapTopRight,
+            ),
+            (
+                G::Windows,
+                "Snap Bottom-Left",
+                "محاذاة لأسفل اليسار",
+                Action::WindowSnapBottomLeft,
+            ),
+            (
+                G::Windows,
+                "Snap Bottom-Right",
+                "محاذاة لأسفل اليمين",
+                Action::WindowSnapBottomRight,
+            ),
+            (
+                G::System,
+                "Windows Start Menu",
+                "قائمة ابدأ (Windows)",
+                key(K::LWin),
+            ),
+            (
+                G::System,
+                "Search (Win+S)",
+                "بحث ويندوز (Win+S)",
+                combo(&[K::LWin, K::S]),
+            ),
+            (
+                G::System,
+                "Run (Win+R)",
+                "تشغيل (Win+R)",
+                combo(&[K::LWin, K::R]),
+            ),
+            (
+                G::System,
+                "File Explorer (Win+E)",
+                "مستكشف الملفات (Win+E)",
+                combo(&[K::LWin, K::E]),
+            ),
+            (
+                G::System,
+                "Settings (Win+I)",
+                "إعدادات ويندوز (Win+I)",
+                combo(&[K::LWin, K::I]),
+            ),
+            (
+                G::System,
+                "Quick Settings (Win+A)",
+                "الإعدادات السريعة (Win+A)",
+                combo(&[K::LWin, K::A]),
+            ),
+            (
+                G::System,
+                "Notifications (Win+N)",
+                "الإشعارات (Win+N)",
+                combo(&[K::LWin, K::N]),
+            ),
+            // The hidden-icons flyout is the only door to the system tray, so
+            // anything living there (clipboard managers, cloud clients, chat
+            // apps, antivirus) would otherwise need a physical mouse.
+            (
+                G::System,
+                "System Tray Icons (Win+B)",
+                "أيقونات شريط النظام (Win+B)",
+                combo(&[K::LWin, K::B]),
+            ),
+            (
+                G::System,
+                "Screenshot Snip (Win+Shift+S)",
+                "لقطة شاشة (Win+Shift+S)",
+                combo(&[K::LWin, K::LShift, K::S]),
+            ),
+            (
+                G::System,
+                "Magnifier Zoom In (Win+=)",
+                "المكبر: تكبير (Win+=)",
+                combo(&[K::LWin, K::OemPlus]),
+            ),
+            (
+                G::System,
+                "Magnifier Zoom Out (Win+-)",
+                "المكبر: تصغير (Win+-)",
+                combo(&[K::LWin, K::OemMinus]),
+            ),
+            (
+                G::System,
+                "Task Manager (Ctrl+Shift+Esc)",
+                "مدير المهام (Ctrl+Shift+Esc)",
+                combo(&[K::LControl, K::LShift, K::Escape]),
+            ),
+            (
+                G::System,
+                "Lock PC (Win+L)",
+                "قفل الجهاز (Win+L)",
+                combo(&[K::LWin, K::L]),
+            ),
+            (
+                G::System,
+                "Display: External Only",
+                "الشاشة الخارجية فقط",
+                Action::DisplaySwitch(DisplayMode::External),
+            ),
+            (
+                G::System,
+                "Display: PC Screen Only",
+                "شاشة الكمبيوتر فقط",
+                Action::DisplaySwitch(DisplayMode::Internal),
+            ),
+            (
+                G::System,
+                "Display: Extend",
+                "توسيع الشاشات",
+                Action::DisplaySwitch(DisplayMode::Extend),
+            ),
+            (
+                G::System,
+                "Display: Duplicate",
+                "نسخ الشاشات",
+                Action::DisplaySwitch(DisplayMode::Clone),
+            ),
+            (G::Media, "Volume Up", "رفع الصوت", key(K::VolumeUp)),
+            (G::Media, "Volume Down", "خفض الصوت", key(K::VolumeDown)),
+            (G::Media, "Mute", "كتم الصوت", key(K::VolumeMute)),
+            (
+                G::Media,
+                "Media Play/Pause",
+                "تشغيل/إيقاف الوسائط",
+                key(K::MediaPlayPause),
+            ),
+            (
+                G::Media,
+                "Next Track",
+                "المقطع التالي",
+                key(K::MediaNextTrack),
+            ),
+            (
+                G::Media,
+                "Previous Track",
+                "المقطع السابق",
+                key(K::MediaPreviousTrack),
+            ),
+            (G::Media, "Stop Media", "إيقاف الوسائط", key(K::MediaStop)),
+            (
+                G::App,
+                "Radial Menu",
+                "القائمة الدائرية السريعة",
+                Action::RadialMenu,
+            ),
+            (
+                G::App,
+                "Toggle Desktop Control",
+                "تشغيل/إيقاف التحكم",
+                Action::ToggleEnabled,
+            ),
+            (
+                G::App,
+                "Next Profile",
+                "البروفايل التالي",
+                Action::NextProfile,
+            ),
+            (
+                G::App,
+                "Previous Profile",
+                "البروفايل السابق",
+                Action::PrevProfile,
+            ),
+            (
+                G::App,
+                "Turn Off Controller",
+                "إيقاف تشغيل يد التحكم",
+                Action::TurnOffController,
+            ),
+            (G::App, "Disabled", "معطل", Action::DoNothing),
         ]
     })
 }
@@ -413,7 +848,9 @@ fn key_name(k: Key) -> String {
         other => {
             let name = format!("{other:?}");
             match name.strip_prefix('D') {
-                Some(digit) if digit.len() == 1 && digit.chars().all(|c| c.is_ascii_digit()) => digit.to_string(),
+                Some(digit) if digit.len() == 1 && digit.chars().all(|c| c.is_ascii_digit()) => {
+                    digit.to_string()
+                }
                 _ => name,
             }
         }
@@ -421,20 +858,37 @@ fn key_name(k: Key) -> String {
 }
 
 fn format_action(action: &Action, lang: GuiLang) -> String {
-    if let Some((_, en, ar_str, _)) = action_catalog().iter().find(|(_, _, _, a)| same_shortcut(a, action)) {
+    if let Some((_, en, ar_str, _)) = action_catalog()
+        .iter()
+        .find(|(_, _, _, a)| same_shortcut(a, action))
+    {
         return t(en, ar_str, lang);
     }
     match action {
         Action::MouseMove { inverted: false } => t("Mouse Pointer", "تحريك مؤشر الفأرة", lang),
-        Action::MouseMove { inverted: true } => t("Mouse Pointer (Inverted Y)", "تحريك المؤشر (محور Y معكوس)", lang),
+        Action::MouseMove { inverted: true } => t(
+            "Mouse Pointer (Inverted Y)",
+            "تحريك المؤشر (محور Y معكوس)",
+            lang,
+        ),
         Action::MouseScroll { flip_y: false } => t("Scroll Wheel", "التمرير بالبكرة", lang),
-        Action::MouseScroll { flip_y: true } => t("Scroll Wheel (Inverted Y)", "التمرير معكوس عمودياً", lang),
+        Action::MouseScroll { flip_y: true } => {
+            t("Scroll Wheel (Inverted Y)", "التمرير معكوس عمودياً", lang)
+        }
         Action::WindowDrag => t("Window: Drag & Move", "تحريك وسحب النافذة", lang),
         Action::WindowResize => t("Window: Resize", "تغيير حجم النافذة", lang),
-        Action::Modifier(Modifier::Back) => t("Hold Modifier (Back)", "زر الوظائف الإضافية (Back)", lang),
+        Action::Modifier(Modifier::Back) => {
+            t("Hold Modifier (Back)", "زر الوظائف الإضافية (Back)", lang)
+        }
         Action::Key { key, .. } => format!("{}: {}", t("Key", "زر", lang), key_name(*key)),
-        Action::Combo(keys) => keys.iter().map(|k| key_name(*k)).collect::<Vec<_>>().join("+"),
-        Action::ActivateProfile(n) => format!("{}: {n}", t("Activate Profile", "تفعيل بروفايل", lang)),
+        Action::Combo(keys) => keys
+            .iter()
+            .map(|k| key_name(*k))
+            .collect::<Vec<_>>()
+            .join("+"),
+        Action::ActivateProfile(n) => {
+            format!("{}: {n}", t("Activate Profile", "تفعيل بروفايل", lang))
+        }
         Action::Excluded(s) => format!("Excluded ({s})"),
         other => format!("{other:?}"),
     }
@@ -444,10 +898,22 @@ fn format_action(action: &Action, lang: GuiLang) -> String {
 /// pointer to the right stick.
 fn stick_actions(lang: GuiLang) -> Vec<(String, Action)> {
     vec![
-        (t("Mouse Pointer", "تحريك مؤشر الفأرة", lang), Action::MouseMove { inverted: false }),
-        (t("Scroll Wheel", "التمرير بالبكرة", lang), Action::MouseScroll { flip_y: false }),
-        (t("Window: Drag & Move", "تحريك وسحب النافذة", lang), Action::WindowDrag),
-        (t("Window: Resize", "تغيير حجم النافذة", lang), Action::WindowResize),
+        (
+            t("Mouse Pointer", "تحريك مؤشر الفأرة", lang),
+            Action::MouseMove { inverted: false },
+        ),
+        (
+            t("Scroll Wheel", "التمرير بالبكرة", lang),
+            Action::MouseScroll { flip_y: false },
+        ),
+        (
+            t("Window: Drag & Move", "تحريك وسحب النافذة", lang),
+            Action::WindowDrag,
+        ),
+        (
+            t("Window: Resize", "تغيير حجم النافذة", lang),
+            Action::WindowResize,
+        ),
         (t("Disabled", "معطل", lang), Action::DoNothing),
     ]
 }
@@ -455,13 +921,17 @@ fn stick_actions(lang: GuiLang) -> Vec<(String, Action)> {
 fn action_picker(ui: &mut egui::Ui, id: impl std::hash::Hash, current: &mut Action, lang: GuiLang) {
     let current_label = format_action(current, lang);
     let catalog = action_catalog();
-    egui::ComboBox::from_id_source(id)
+    egui::ComboBox::from_id_salt(id)
         .selected_text(current_label)
         .width(300.0)
         .height(420.0)
         .show_ui(ui, |ui| {
             for group in ActionGroup::ALL {
-                ui.label(egui::RichText::new(group.title(lang)).strong().color(egui::Color32::from_rgb(255, 180, 80)));
+                ui.label(
+                    egui::RichText::new(group.title(lang))
+                        .strong()
+                        .color(egui::Color32::from_rgb(255, 180, 80)),
+                );
                 for (_, en, ar_str, act) in catalog.iter().filter(|(g, ..)| *g == group) {
                     let is_sel = same_shortcut(current, act);
                     if ui.selectable_label(is_sel, t(en, ar_str, lang)).clicked() {
@@ -474,7 +944,7 @@ fn action_picker(ui: &mut egui::Ui, id: impl std::hash::Hash, current: &mut Acti
 }
 
 fn stick_picker(ui: &mut egui::Ui, id: impl std::hash::Hash, current: &mut Action, lang: GuiLang) {
-    egui::ComboBox::from_id_source(id)
+    egui::ComboBox::from_id_salt(id)
         .selected_text(format_action(current, lang))
         .width(300.0)
         .show_ui(ui, |ui| {
@@ -509,14 +979,26 @@ const C_INFO: egui::Color32 = egui::Color32::from_rgb(52, 152, 219);
 const C_WINDOW: egui::Color32 = egui::Color32::from_rgb(168, 85, 247);
 
 fn apply_theme(ctx: &egui::Context) {
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.global_style()).clone();
     use egui::{FontFamily, FontId, TextStyle};
     style.text_styles = [
-        (TextStyle::Heading, FontId::new(22.0, FontFamily::Proportional)),
+        (
+            TextStyle::Heading,
+            FontId::new(22.0, FontFamily::Proportional),
+        ),
         (TextStyle::Body, FontId::new(15.0, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(15.0, FontFamily::Proportional)),
-        (TextStyle::Small, FontId::new(12.5, FontFamily::Proportional)),
-        (TextStyle::Monospace, FontId::new(14.0, FontFamily::Monospace)),
+        (
+            TextStyle::Button,
+            FontId::new(15.0, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Small,
+            FontId::new(12.5, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Monospace,
+            FontId::new(14.0, FontFamily::Monospace),
+        ),
     ]
     .into();
     style.spacing.item_spacing = egui::vec2(10.0, 8.0);
@@ -533,9 +1015,14 @@ fn apply_theme(ctx: &egui::Context) {
     v.selection.bg_fill = egui::Color32::from_rgb(120, 82, 0);
     v.selection.stroke = egui::Stroke::new(1.0_f32, C_ACCENT);
     v.hyperlink_color = C_ACCENT;
-    v.window_rounding = egui::Rounding::same(12.0);
-    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-        w.rounding = egui::Rounding::same(8.0);
+    v.window_corner_radius = egui::CornerRadius::same(12);
+    for w in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.corner_radius = egui::CornerRadius::same(8);
     }
     v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, C_CARD_BORDER);
     v.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(40, 43, 51);
@@ -545,7 +1032,7 @@ fn apply_theme(ctx: &egui::Context) {
     v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, C_ACCENT);
     v.widgets.active.weak_bg_fill = egui::Color32::from_rgb(70, 52, 10);
     v.widgets.active.bg_fill = C_ACCENT;
-    ctx.set_style(style);
+    ctx.set_global_style(style);
 }
 
 /// Resolve the saved language setting ("auto", "en", "ar").
@@ -562,15 +1049,25 @@ fn resolve_lang(setting: &str) -> GuiLang {
 }
 
 /// A rounded card with a title and an optional one-line description.
-fn card(ui: &mut egui::Ui, lang: GuiLang, title: &str, subtitle: &str, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::none()
+fn card(
+    ui: &mut egui::Ui,
+    lang: GuiLang,
+    title: &str,
+    subtitle: &str,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    egui::Frame::NONE
         .fill(C_CARD)
         .stroke(egui::Stroke::new(1.0_f32, C_CARD_BORDER))
-        .rounding(egui::Rounding::same(12.0))
-        .inner_margin(egui::Margin::same(16.0))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let align = if lang == GuiLang::Ar { egui::Align::Max } else { egui::Align::Min };
+            let align = if lang == GuiLang::Ar {
+                egui::Align::Max
+            } else {
+                egui::Align::Min
+            };
             ui.with_layout(egui::Layout::top_down(align), |ui| {
                 ui.label(egui::RichText::new(title).size(17.0).strong());
                 if !subtitle.is_empty() {
@@ -584,12 +1081,26 @@ fn card(ui: &mut egui::Ui, lang: GuiLang, title: &str, subtitle: &str, add: impl
 }
 
 /// One setting: label (and help text) on the reading side, control on the other.
-fn row(ui: &mut egui::Ui, lang: GuiLang, label: &str, help: &str, control: impl FnOnce(&mut egui::Ui)) {
+fn row(
+    ui: &mut egui::Ui,
+    lang: GuiLang,
+    label: &str,
+    help: &str,
+    control: impl FnOnce(&mut egui::Ui),
+) {
     let rtl = lang == GuiLang::Ar;
     let (outer, inner, text_align) = if rtl {
-        (egui::Layout::right_to_left(egui::Align::Center), egui::Layout::left_to_right(egui::Align::Center), egui::Align::Max)
+        (
+            egui::Layout::right_to_left(egui::Align::Center),
+            egui::Layout::left_to_right(egui::Align::Center),
+            egui::Align::Max,
+        )
     } else {
-        (egui::Layout::left_to_right(egui::Align::Center), egui::Layout::right_to_left(egui::Align::Center), egui::Align::Min)
+        (
+            egui::Layout::left_to_right(egui::Align::Center),
+            egui::Layout::right_to_left(egui::Align::Center),
+            egui::Align::Min,
+        )
     };
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 0.0), outer, |ui| {
         ui.with_layout(egui::Layout::top_down(text_align), |ui| {
@@ -613,24 +1124,33 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         response.mark_changed();
     }
     let t = ui.ctx().animate_bool(response.id, *on);
-    let track = if *on { C_ACCENT } else { egui::Color32::from_rgb(64, 68, 80) };
+    let track = if *on {
+        C_ACCENT
+    } else {
+        egui::Color32::from_rgb(64, 68, 80)
+    };
     let p = ui.painter();
     p.rect_filled(rect, rect.height() / 2.0, track);
     let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
     p.circle_filled(egui::pos2(x, rect.center().y), 9.0, egui::Color32::WHITE);
     if response.hovered() {
-        p.rect_stroke(rect, rect.height() / 2.0, egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(60)));
+        p.rect_stroke(
+            rect,
+            rect.height() / 2.0,
+            egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(60)),
+            egui::StrokeKind::Inside,
+        );
     }
     response
 }
 
 /// Small coloured badge.
 fn pill(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
-    egui::Frame::none()
+    egui::Frame::NONE
         .fill(color.gamma_multiply(0.22))
         .stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(0.7)))
-        .rounding(egui::Rounding::same(20.0))
-        .inner_margin(egui::Margin::symmetric(10.0, 3.0))
+        .corner_radius(egui::CornerRadius::same(20))
+        .inner_margin(egui::Margin::symmetric(10, 3))
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).color(color).small().strong());
         });
@@ -710,16 +1230,37 @@ impl SettingsPage {
 
     fn subtitle(self, lang: GuiLang) -> String {
         let (en, ar_str) = match self {
-            SettingsPage::Home => ("Status and your controller at a glance", "الحالة ويد التحكم بنظرة سريعة"),
+            SettingsPage::Home => (
+                "Status and your controller at a glance",
+                "الحالة ويد التحكم بنظرة سريعة",
+            ),
             SettingsPage::Pointer => ("Speed, precision and scrolling", "السرعة والدقة والتمرير"),
-            SettingsPage::AltSnap => ("Window dragging, edge snapping, resizing and controls", "سحب النوافذ ومحاذاة الحواف وتغيير الحجم والتحكم"),
-            SettingsPage::Controller => ("Live input, calibration, dead zones and vibration", "الإدخال المباشر والمعايرة ومناطق الخمول والاهتزاز"),
-            SettingsPage::Keyboard => ("On-screen keyboard placement and typing", "مكان الكيبورد على الشاشة والكتابة"),
+            SettingsPage::AltSnap => (
+                "Window dragging, edge snapping, resizing and controls",
+                "سحب النوافذ ومحاذاة الحواف وتغيير الحجم والتحكم",
+            ),
+            SettingsPage::Controller => (
+                "Live input, calibration, dead zones and vibration",
+                "الإدخال المباشر والمعايرة ومناطق الخمول والاهتزاز",
+            ),
+            SettingsPage::Keyboard => (
+                "On-screen keyboard placement and typing",
+                "مكان الكيبورد على الشاشة والكتابة",
+            ),
             SettingsPage::Buttons => ("What every button and stick does", "وظيفة كل زر وعصا"),
-            SettingsPage::Profiles => ("Button sets per app, switched automatically", "مجموعات أزرار لكل برنامج، تتبدل تلقائياً"),
-            SettingsPage::General => ("Language, startup, games and troubleshooting", "اللغة والتشغيل والألعاب وحل المشكلات"),
+            SettingsPage::Profiles => (
+                "Button sets per app, switched automatically",
+                "مجموعات أزرار لكل برنامج، تتبدل تلقائياً",
+            ),
+            SettingsPage::General => (
+                "Language, startup, games and troubleshooting",
+                "اللغة والتشغيل والألعاب وحل المشكلات",
+            ),
             SettingsPage::About => ("Version and privacy", "الإصدار والخصوصية"),
-            SettingsPage::Tutorial => ("Learn the basics in a minute, with your controller", "تعلّم الأساسيات في دقيقة بيد التحكم"),
+            SettingsPage::Tutorial => (
+                "Learn the basics in a minute, with your controller",
+                "تعلّم الأساسيات في دقيقة بيد التحكم",
+            ),
         };
         t(en, ar_str, lang)
     }
@@ -827,6 +1368,8 @@ struct SettingsApp {
     status: String,
     status_error: bool,
     active_profile: String,
+    #[cfg(test)]
+    nav_test_rects: Vec<(SettingsPage, egui::Rect)>,
     profiles_dir: PathBuf,
     profile_list: Vec<crate::profiles::ProfileEntry>,
     new_profile_name: String,
@@ -880,12 +1423,12 @@ fn tutorial_progress(pad: &crate::win32::XINPUT_GAMEPAD, done: &mut [bool; TUTOR
     let left = tilt(pad.sThumbLX, pad.sThumbLY);
     let b = pad.wButtons;
     let hits = [
-        left > 0.6,                                  // move the pointer
-        b & 0x1000 != 0,                             // click with A
-        tilt(pad.sThumbRX, pad.sThumbRY) > 0.6,      // scroll
-        pad.bLeftTrigger > 128 && left > 0.3,        // precision with LT
-        b & 0x0040 != 0,                             // open the keyboard with L3
-        b & 0x0020 != 0 && b & 0x0080 != 0,          // quick menu: Back + R3
+        left > 0.6,                             // move the pointer
+        b & 0x1000 != 0,                        // click with A
+        tilt(pad.sThumbRX, pad.sThumbRY) > 0.6, // scroll
+        pad.bLeftTrigger > 128 && left > 0.3,   // precision with LT
+        b & 0x0040 != 0,                        // open the keyboard with L3
+        b & 0x0020 != 0 && b & 0x0080 != 0,     // quick menu: Back + R3
     ];
     for (d, hit) in done.iter_mut().zip(hits) {
         *d |= hit;
@@ -923,12 +1466,8 @@ fn is_input_pressed(
         Input::Guide => buttons & 0x0400 != 0,
         Input::LeftTrigger => pad.bLeftTrigger >= trigger_threshold,
         Input::RightTrigger => pad.bRightTrigger >= trigger_threshold,
-        Input::LeftStick => {
-            (pad.sThumbLX as f32).hypot(pad.sThumbLY as f32) > l_dz as f32
-        }
-        Input::RightStick => {
-            (pad.sThumbRX as f32).hypot(pad.sThumbRY as f32) > r_dz as f32
-        }
+        Input::LeftStick => (pad.sThumbLX as f32).hypot(pad.sThumbLY as f32) > l_dz as f32,
+        Input::RightStick => (pad.sThumbRX as f32).hypot(pad.sThumbRY as f32) > r_dz as f32,
     }
 }
 
@@ -988,7 +1527,11 @@ impl BlueprintContext<'_> {
 
     fn action_label(&self, action: &Action) -> String {
         if matches!(action, Action::Modifier(_)) {
-            t("Hold for the second layer", "اضغط مطولاً للوظائف الإضافية", self.lang)
+            t(
+                "Hold for the second layer",
+                "اضغط مطولاً للوظائف الإضافية",
+                self.lang,
+            )
         } else {
             format_action(action, self.lang)
         }
@@ -1029,11 +1572,14 @@ fn blueprint_callout_card(ui: &mut egui::Ui, card: &BlueprintCard<'_>) -> (egui:
     let border = if card.pressed { C_GOOD } else { C_CARD_BORDER };
     let mut remove = false;
     let mut remove_rect = None;
-    let frame = egui::Frame::none()
+    let frame = egui::Frame::NONE
         .fill(fill)
-        .stroke(egui::Stroke::new(if card.pressed { 1.6_f32 } else { 1.0_f32 }, border))
-        .rounding(egui::Rounding::same(10.0))
-        .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+        .stroke(egui::Stroke::new(
+            if card.pressed { 1.6_f32 } else { 1.0_f32 },
+            border,
+        ))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let layout = if rtl {
@@ -1043,74 +1589,74 @@ fn blueprint_callout_card(ui: &mut egui::Ui, card: &BlueprintCard<'_>) -> (egui:
             };
             let row_width = ui.available_width();
             let row_height = ui.spacing().interact_size.y.max(24.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(row_width, row_height),
-                layout,
-                |ui| {
-                    egui::Frame::none()
-                        .fill(card.accent.gamma_multiply(0.20))
-                        .stroke(egui::Stroke::new(1.0_f32, card.accent.gamma_multiply(0.65)))
-                        .rounding(egui::Rounding::same(6.0))
-                        .inner_margin(egui::Margin::symmetric(7.0, 3.0))
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(card.badge)
-                                    .size(11.5)
-                                    .strong()
-                                    .color(card.accent),
-                            );
-                        });
-                    // Reserve the remove button's width before the wrapped label,
-                    // otherwise the label eats the whole row and the ✕ is pushed
-                    // out of the card.
-                    let spacing = ui.spacing().item_spacing.x;
-                    let reserve = if card.removable { 26.0 } else { 0.0 };
-                    let label_width = if card.removable {
-                        (ui.available_width() - reserve - spacing).max(60.0)
+            ui.allocate_ui_with_layout(egui::vec2(row_width, row_height), layout, |ui| {
+                egui::Frame::NONE
+                    .fill(card.accent.gamma_multiply(0.20))
+                    .stroke(egui::Stroke::new(1.0_f32, card.accent.gamma_multiply(0.65)))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(7, 3))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(card.badge)
+                                .size(11.5)
+                                .strong()
+                                .color(card.accent),
+                        );
+                    });
+                // Reserve the remove button's width before the wrapped label,
+                // otherwise the label eats the whole row and the ✕ is pushed
+                // out of the card.
+                let spacing = ui.spacing().item_spacing.x;
+                let reserve = if card.removable { 26.0 } else { 0.0 };
+                let label_width = if card.removable {
+                    (ui.available_width() - reserve - spacing).max(60.0)
+                } else {
+                    ui.available_width()
+                };
+                // Fill the label's whole region and align the text toward the
+                // badge (left in LTR, right in RTL). A shrinking label used to
+                // leave the RTL text sitting on top of the remove button.
+                let label_align = if rtl {
+                    egui::Align::Max
+                } else {
+                    egui::Align::Min
+                };
+                ui.allocate_ui_with_layout(
+                    egui::vec2(label_width, row_height),
+                    egui::Layout::top_down(label_align),
+                    |ui| {
+                        ui.label(
+                            egui::RichText::new(card.action)
+                                .size(12.5)
+                                .color(if card.pressed { C_GOOD } else { C_TEXT }),
+                        );
+                    },
+                );
+                if card.removable {
+                    // The button region is exactly the reserved strip at the
+                    // card's outer edge (right in LTR, left in RTL).
+                    let button_layout = if rtl {
+                        egui::Layout::left_to_right(egui::Align::Center)
                     } else {
-                        ui.available_width()
+                        egui::Layout::right_to_left(egui::Align::Center)
                     };
-                    // Fill the label's whole region and align the text toward the
-                    // badge (left in LTR, right in RTL). A shrinking label used to
-                    // leave the RTL text sitting on top of the remove button.
-                    let label_align = if rtl { egui::Align::Max } else { egui::Align::Min };
                     ui.allocate_ui_with_layout(
-                        egui::vec2(label_width, row_height),
-                        egui::Layout::top_down(label_align),
+                        egui::vec2(ui.available_width(), row_height),
+                        button_layout,
                         |ui| {
-                            ui.label(
-                                egui::RichText::new(card.action)
-                                    .size(12.5)
-                                    .color(if card.pressed { C_GOOD } else { C_TEXT }),
-                            );
+                            let remove_button = ui.small_button("✕").on_hover_text(t(
+                                "Remove shortcut",
+                                "إزالة الاختصار",
+                                card.lang,
+                            ));
+                            remove_rect = Some(remove_button.rect);
+                            if remove_button.clicked() {
+                                remove = true;
+                            }
                         },
                     );
-                    if card.removable {
-                        // The button region is exactly the reserved strip at the
-                        // card's outer edge (right in LTR, left in RTL).
-                        let button_layout = if rtl {
-                            egui::Layout::left_to_right(egui::Align::Center)
-                        } else {
-                            egui::Layout::right_to_left(egui::Align::Center)
-                        };
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), row_height),
-                            button_layout,
-                            |ui| {
-                                let remove_button = ui.small_button("✕").on_hover_text(t(
-                                    "Remove shortcut",
-                                    "إزالة الاختصار",
-                                    card.lang,
-                                ));
-                                remove_rect = Some(remove_button.rect);
-                                if remove_button.clicked() {
-                                    remove = true;
-                                }
-                            },
-                        );
-                    }
-                },
-            );
+                }
+            });
         });
 
     let rect = frame.response.rect;
@@ -1118,8 +1664,9 @@ fn blueprint_callout_card(ui: &mut egui::Ui, card: &BlueprintCard<'_>) -> (egui:
     if card.pressed {
         painter.rect_stroke(
             rect.expand(2.0),
-            egui::Rounding::same(12.0),
+            egui::CornerRadius::same(12),
             egui::Stroke::new(3.0_f32, C_GOOD.gamma_multiply(0.16)),
+            egui::StrokeKind::Inside,
         );
     }
     // A small tick pointing toward the controller in the centre column.
@@ -1156,21 +1703,27 @@ fn blueprint_callout_card(ui: &mut egui::Ui, card: &BlueprintCard<'_>) -> (egui:
     if response.hovered() {
         ui.painter().rect_stroke(
             rect,
-            egui::Rounding::same(10.0),
+            egui::CornerRadius::same(10),
             egui::Stroke::new(1.0_f32, card.accent.gamma_multiply(0.8)),
+            egui::StrokeKind::Inside,
         );
     }
     (response, remove)
 }
 
 /// The dashed "+ Add shortcut" card used by the second layer.
-fn blueprint_add_card(ui: &mut egui::Ui, lang: GuiLang, input: Input, accent: egui::Color32) -> bool {
+fn blueprint_add_card(
+    ui: &mut egui::Ui,
+    lang: GuiLang,
+    input: Input,
+    accent: egui::Color32,
+) -> bool {
     let rtl = lang == GuiLang::Ar;
-    let frame = egui::Frame::none()
+    let frame = egui::Frame::NONE
         .fill(egui::Color32::TRANSPARENT)
         .stroke(egui::Stroke::NONE)
-        .rounding(egui::Rounding::same(10.0))
-        .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let layout = if rtl {
@@ -1180,38 +1733,38 @@ fn blueprint_add_card(ui: &mut egui::Ui, lang: GuiLang, input: Input, accent: eg
             };
             let row_width = ui.available_width();
             let row_height = ui.spacing().interact_size.y.max(24.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(row_width, row_height),
-                layout,
-                |ui| {
-                    egui::Frame::none()
-                        .fill(C_DIM.gamma_multiply(0.12))
-                        .stroke(egui::Stroke::new(1.0_f32, C_DIM.gamma_multiply(0.35)))
-                        .rounding(egui::Rounding::same(6.0))
-                        .inner_margin(egui::Margin::symmetric(7.0, 3.0))
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new(input_short(input)).size(11.5).color(C_DIM));
-                        });
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), row_height),
-                        egui::Layout::top_down(if rtl {
-                            egui::Align::Max
-                        } else {
-                            egui::Align::Min
-                        }),
-                        |ui| {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "+ {}",
-                                    t("Add shortcut", "إضافة اختصار", lang)
-                                ))
-                                .size(12.0)
+            ui.allocate_ui_with_layout(egui::vec2(row_width, row_height), layout, |ui| {
+                egui::Frame::NONE
+                    .fill(C_DIM.gamma_multiply(0.12))
+                    .stroke(egui::Stroke::new(1.0_f32, C_DIM.gamma_multiply(0.35)))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(7, 3))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(input_short(input))
+                                .size(11.5)
                                 .color(C_DIM),
-                            );
-                        },
-                    );
-                },
-            );
+                        );
+                    });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), row_height),
+                    egui::Layout::top_down(if rtl {
+                        egui::Align::Max
+                    } else {
+                        egui::Align::Min
+                    }),
+                    |ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "+ {}",
+                                t("Add shortcut", "إضافة اختصار", lang)
+                            ))
+                            .size(12.0)
+                            .color(C_DIM),
+                        );
+                    },
+                );
+            });
         });
 
     let rect = frame.response.rect;
@@ -1234,8 +1787,9 @@ fn blueprint_add_card(ui: &mut egui::Ui, lang: GuiLang, input: Input, accent: eg
     if response.hovered() {
         painter.rect_stroke(
             rect,
-            egui::Rounding::same(10.0),
+            egui::CornerRadius::same(10),
             egui::Stroke::new(1.0_f32, accent),
+            egui::StrokeKind::Inside,
         );
     }
     response.clicked()
@@ -1251,7 +1805,7 @@ fn blueprint_info_card(
     pressed: bool,
 ) {
     let rtl = lang == GuiLang::Ar;
-    let frame = egui::Frame::none()
+    let frame = egui::Frame::NONE
         .fill(if pressed {
             C_GOOD.gamma_multiply(0.10)
         } else {
@@ -1261,8 +1815,8 @@ fn blueprint_info_card(
             if pressed { 1.6_f32 } else { 1.0_f32 },
             if pressed { C_GOOD } else { C_CARD_BORDER },
         ))
-        .rounding(egui::Rounding::same(10.0))
-        .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let layout = if rtl {
@@ -1272,50 +1826,43 @@ fn blueprint_info_card(
             };
             let row_width = ui.available_width();
             let row_height = ui.spacing().interact_size.y.max(24.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(row_width, row_height),
-                layout,
-                |ui| {
-                    egui::Frame::none()
-                        .fill(accent.gamma_multiply(0.14))
-                        .stroke(egui::Stroke::new(1.0_f32, accent.gamma_multiply(0.45)))
-                        .rounding(egui::Rounding::same(6.0))
-                        .inner_margin(egui::Margin::symmetric(7.0, 3.0))
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new(badge).size(11.5).strong().color(accent));
-                        });
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), row_height),
-                        egui::Layout::top_down(if rtl {
-                            egui::Align::Max
+            ui.allocate_ui_with_layout(egui::vec2(row_width, row_height), layout, |ui| {
+                egui::Frame::NONE
+                    .fill(accent.gamma_multiply(0.14))
+                    .stroke(egui::Stroke::new(1.0_f32, accent.gamma_multiply(0.45)))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(7, 3))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(badge).size(11.5).strong().color(accent));
+                    });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), row_height),
+                    egui::Layout::top_down(if rtl {
+                        egui::Align::Max
+                    } else {
+                        egui::Align::Min
+                    }),
+                    |ui| {
+                        ui.label(egui::RichText::new(action).size(12.0).color(if pressed {
+                            C_GOOD
                         } else {
-                            egui::Align::Min
-                        }),
-                        |ui| {
-                            ui.label(
-                                egui::RichText::new(action)
-                                    .size(12.0)
-                                    .color(if pressed { C_GOOD } else { C_DIM }),
-                            );
-                        },
-                    );
-                },
-            );
+                            C_DIM
+                        }));
+                    },
+                );
+            });
         });
     if pressed {
         ui.painter().rect_stroke(
             frame.response.rect.expand(2.0),
-            egui::Rounding::same(12.0),
+            egui::CornerRadius::same(12),
             egui::Stroke::new(3.0_f32, C_GOOD.gamma_multiply(0.16)),
+            egui::StrokeKind::Inside,
         );
     }
 }
 
-fn base_layer_card(
-    ui: &mut egui::Ui,
-    ctx: &BlueprintContext<'_>,
-    input: Input,
-) -> CalloutRequest {
+fn base_layer_card(ui: &mut egui::Ui, ctx: &BlueprintContext<'_>, input: Input) -> CalloutRequest {
     let Some(binding) = ctx
         .bindings
         .iter()
@@ -1384,7 +1931,11 @@ fn second_layer_card(
             ui,
             ctx.lang,
             &badge,
-            &t("Turns desktop control on/off", "يشغّل/يوقف التحكم المكتبي", ctx.lang),
+            &t(
+                "Turns desktop control on/off",
+                "يشغّل/يوقف التحكم المكتبي",
+                ctx.lang,
+            ),
             C_WARN,
             ctx.pressed(input),
         );
@@ -1436,8 +1987,7 @@ fn blueprint_controller_canvas(
     left_dead_zone: u16,
     right_dead_zone: u16,
 ) -> Option<Input> {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(280.0, 220.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(280.0, 220.0), egui::Sense::click());
     let painter = ui.painter_at(rect);
     let origin = rect.min;
     let p = |x: f32, y: f32| origin + egui::vec2(x, y);
@@ -1453,11 +2003,12 @@ fn blueprint_controller_canvas(
             )
         })
     };
-    let glow_rect = |rect: egui::Rect, rounding: egui::Rounding, color: egui::Color32| {
+    let glow_rect = |rect: egui::Rect, rounding: egui::CornerRadius, color: egui::Color32| {
         painter.rect_stroke(
             rect.expand(3.0),
             rounding,
             egui::Stroke::new(3.0_f32, color.gamma_multiply(0.20)),
+            egui::StrokeKind::Inside,
         );
     };
     let glow_circle = |center: egui::Pos2, radius: f32, color: egui::Color32| {
@@ -1471,11 +2022,16 @@ fn blueprint_controller_canvas(
     let mut leaders: Vec<(bool, egui::Pos2)> = Vec::new();
 
     // Blueprint paper and grid.
-    painter.rect_filled(rect, egui::Rounding::same(14.0), egui::Color32::from_rgb(20, 22, 28));
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(14),
+        egui::Color32::from_rgb(20, 22, 28),
+    );
     painter.rect_stroke(
         rect,
-        egui::Rounding::same(14.0),
+        egui::CornerRadius::same(14),
         egui::Stroke::new(1.0_f32, C_CARD_BORDER),
+        egui::StrokeKind::Inside,
     );
     for x in (0..280).step_by(20) {
         painter.line_segment(
@@ -1499,24 +2055,37 @@ fn blueprint_controller_canvas(
     for grip in [left_grip, right_grip] {
         painter.rect_filled(
             grip.translate(egui::vec2(0.0, 5.0)).expand(2.0),
-            egui::Rounding::same(22.0),
+            egui::CornerRadius::same(22),
             egui::Color32::from_black_alpha(80),
         );
-        painter.rect_filled(grip, egui::Rounding::same(22.0), body_fill);
-        painter.rect_stroke(grip, egui::Rounding::same(22.0), body_stroke);
+        painter.rect_filled(grip, egui::CornerRadius::same(22), body_fill);
+        painter.rect_stroke(
+            grip,
+            egui::CornerRadius::same(22),
+            body_stroke,
+            egui::StrokeKind::Inside,
+        );
         painter.line_segment(
-            [grip.center_top() + egui::vec2(0.0, 12.0), grip.center_bottom() - egui::vec2(0.0, 14.0)],
+            [
+                grip.center_top() + egui::vec2(0.0, 12.0),
+                grip.center_bottom() - egui::vec2(0.0, 14.0),
+            ],
             egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(10)),
         );
     }
     let body = egui::Rect::from_min_max(p(38.0, 42.0), p(242.0, 162.0));
     painter.rect_filled(
         body.translate(egui::vec2(0.0, 5.0)).expand(3.0),
-        egui::Rounding::same(36.0),
+        egui::CornerRadius::same(36),
         egui::Color32::from_black_alpha(90),
     );
-    painter.rect_filled(body, egui::Rounding::same(36.0), body_fill);
-    painter.rect_stroke(body, egui::Rounding::same(36.0), body_stroke);
+    painter.rect_filled(body, egui::CornerRadius::same(36), body_fill);
+    painter.rect_stroke(
+        body,
+        egui::CornerRadius::same(36),
+        body_stroke,
+        egui::StrokeKind::Inside,
+    );
     painter.line_segment(
         [p(72.0, 48.0), p(208.0, 48.0)],
         egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(16)),
@@ -1538,13 +2107,18 @@ fn blueprint_controller_canvas(
         let on = pressed(input);
         let color = if on { C_GOOD } else { C_ACCENT };
         if on {
-            glow_rect(rect, egui::Rounding::same(7.0), C_GOOD);
+            glow_rect(rect, egui::CornerRadius::same(7), C_GOOD);
         }
-        painter.rect_filled(rect, egui::Rounding::same(7.0), color.gamma_multiply(0.16));
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(7),
+            color.gamma_multiply(0.16),
+        );
         painter.rect_stroke(
             rect,
-            egui::Rounding::same(7.0),
+            egui::CornerRadius::same(7),
             egui::Stroke::new(1.2_f32, color.gamma_multiply(0.7)),
+            egui::StrokeKind::Inside,
         );
         painter.text(
             rect.center(),
@@ -1573,13 +2147,18 @@ fn blueprint_controller_canvas(
         let on = pressed(input);
         let color = if on { C_GOOD } else { C_DIM };
         if on {
-            glow_rect(rect, egui::Rounding::same(6.0), C_GOOD);
+            glow_rect(rect, egui::CornerRadius::same(6), C_GOOD);
         }
-        painter.rect_filled(rect, egui::Rounding::same(6.0), egui::Color32::from_rgb(38, 42, 51));
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(6),
+            egui::Color32::from_rgb(38, 42, 51),
+        );
         painter.rect_stroke(
             rect,
-            egui::Rounding::same(6.0),
+            egui::CornerRadius::same(6),
             egui::Stroke::new(1.0_f32, if on { C_GOOD } else { C_CARD_BORDER }),
+            egui::StrokeKind::Inside,
         );
         painter.text(
             rect.center(),
@@ -1596,23 +2175,25 @@ fn blueprint_controller_canvas(
     let dpad = p(76.0, 132.0);
     painter.rect_filled(
         egui::Rect::from_center_size(dpad, egui::vec2(34.0, 10.0)),
-        egui::Rounding::same(3.0),
+        egui::CornerRadius::same(3),
         egui::Color32::from_rgb(38, 42, 51),
     );
     painter.rect_filled(
         egui::Rect::from_center_size(dpad, egui::vec2(10.0, 34.0)),
-        egui::Rounding::same(3.0),
+        egui::CornerRadius::same(3),
         egui::Color32::from_rgb(38, 42, 51),
     );
     painter.rect_stroke(
         egui::Rect::from_center_size(dpad, egui::vec2(34.0, 10.0)),
-        egui::Rounding::same(3.0),
+        egui::CornerRadius::same(3),
         egui::Stroke::new(1.0_f32, C_CARD_BORDER),
+        egui::StrokeKind::Inside,
     );
     painter.rect_stroke(
         egui::Rect::from_center_size(dpad, egui::vec2(10.0, 34.0)),
-        egui::Rounding::same(3.0),
+        egui::CornerRadius::same(3),
         egui::Stroke::new(1.0_f32, C_CARD_BORDER),
+        egui::StrokeKind::Inside,
     );
     for (input, offset, glyph) in [
         (Input::DPadUp, egui::vec2(0.0, -12.0), "▲"),
@@ -1624,8 +2205,12 @@ fn blueprint_controller_canvas(
         let arm = egui::Rect::from_center_size(center, egui::vec2(10.0, 10.0));
         let on = pressed(input);
         if on {
-            glow_rect(arm, egui::Rounding::same(2.0), C_GOOD);
-            painter.rect_filled(arm, egui::Rounding::same(2.0), C_GOOD.gamma_multiply(0.55));
+            glow_rect(arm, egui::CornerRadius::same(2), C_GOOD);
+            painter.rect_filled(
+                arm,
+                egui::CornerRadius::same(2),
+                C_GOOD.gamma_multiply(0.55),
+            );
         }
         painter.text(
             center,
@@ -1647,17 +2232,22 @@ fn blueprint_controller_canvas(
         let pill = egui::Rect::from_min_size(p(x, 58.0), egui::vec2(18.0, 10.0));
         let on = pressed(input);
         if on {
-            glow_rect(pill, egui::Rounding::same(5.0), C_GOOD);
+            glow_rect(pill, egui::CornerRadius::same(5), C_GOOD);
         }
         painter.rect_filled(
             pill,
-            egui::Rounding::same(5.0),
-            if on { C_GOOD.gamma_multiply(0.30) } else { egui::Color32::from_rgb(38, 42, 51) },
+            egui::CornerRadius::same(5),
+            if on {
+                C_GOOD.gamma_multiply(0.30)
+            } else {
+                egui::Color32::from_rgb(38, 42, 51)
+            },
         );
         painter.rect_stroke(
             pill,
-            egui::Rounding::same(5.0),
+            egui::CornerRadius::same(5),
             egui::Stroke::new(1.0_f32, if on { C_GOOD } else { C_CARD_BORDER }),
+            egui::StrokeKind::Inside,
         );
         painter.text(
             pill.center(),
@@ -1683,8 +2273,22 @@ fn blueprint_controller_canvas(
         )
     });
     for (input, thumb, center, dx, dy, label) in [
-        (Input::LeftStick, Input::LeftThumb, p(94.0, 88.0), left_x, left_y, "L3"),
-        (Input::RightStick, Input::RightThumb, p(190.0, 132.0), right_x, right_y, "R3"),
+        (
+            Input::LeftStick,
+            Input::LeftThumb,
+            p(94.0, 88.0),
+            left_x,
+            left_y,
+            "L3",
+        ),
+        (
+            Input::RightStick,
+            Input::RightThumb,
+            p(190.0, 132.0),
+            right_x,
+            right_y,
+            "R3",
+        ),
     ] {
         let on = pressed(input);
         let thumb_on = pressed(thumb);
@@ -1695,14 +2299,28 @@ fn blueprint_controller_canvas(
         painter.circle_stroke(
             center,
             19.0,
-            egui::Stroke::new(1.4_f32, if on || thumb_on { C_GOOD } else { C_CARD_BORDER }),
+            egui::Stroke::new(
+                1.4_f32,
+                if on || thumb_on {
+                    C_GOOD
+                } else {
+                    C_CARD_BORDER
+                },
+            ),
         );
         let inner = center + egui::vec2(dx * 6.0, -dy * 6.0);
         painter.circle_filled(inner, 10.0, egui::Color32::from_rgb(52, 57, 69));
         painter.circle_stroke(
             inner,
             10.0,
-            egui::Stroke::new(1.2_f32, if on { C_ACCENT } else { egui::Color32::from_rgb(85, 92, 108) }),
+            egui::Stroke::new(
+                1.2_f32,
+                if on {
+                    C_ACCENT
+                } else {
+                    egui::Color32::from_rgb(85, 92, 108)
+                },
+            ),
         );
         painter.circle_filled(inner, 2.5, if on { C_ACCENT } else { C_DIM });
         painter.text(
@@ -1716,17 +2334,31 @@ fn blueprint_controller_canvas(
             input,
             egui::Rect::from_center_size(center, egui::vec2(40.0, 40.0)),
         ));
-        let thumb_badge = egui::Rect::from_center_size(center + egui::vec2(0.0, 28.0), egui::vec2(18.0, 10.0));
+        let thumb_badge =
+            egui::Rect::from_center_size(center + egui::vec2(0.0, 28.0), egui::vec2(18.0, 10.0));
         hits.push((thumb, thumb_badge.expand(2.0)));
         leaders.push((
             input == Input::LeftStick,
-            center - egui::vec2(if input == Input::LeftStick { 19.0 } else { -19.0 }, 0.0),
+            center
+                - egui::vec2(
+                    if input == Input::LeftStick {
+                        19.0
+                    } else {
+                        -19.0
+                    },
+                    0.0,
+                ),
         ));
     }
 
     // ABXY cluster.
     for (input, offset, label, color) in [
-        (Input::Y, egui::vec2(0.0, -20.0), "Y", egui::Color32::from_rgb(241, 196, 15)),
+        (
+            Input::Y,
+            egui::vec2(0.0, -20.0),
+            "Y",
+            egui::Color32::from_rgb(241, 196, 15),
+        ),
         (Input::A, egui::vec2(0.0, 20.0), "A", C_GOOD),
         (Input::X, egui::vec2(-20.0, 0.0), "X", C_INFO),
         (Input::B, egui::vec2(20.0, 0.0), "B", C_BAD),
@@ -1736,11 +2368,22 @@ fn blueprint_controller_canvas(
         if on {
             glow_circle(center, 9.0, C_GOOD);
         }
-        painter.circle_filled(center, 9.0, color.gamma_multiply(if on { 1.0 } else { 0.72 }));
+        painter.circle_filled(
+            center,
+            9.0,
+            color.gamma_multiply(if on { 1.0 } else { 0.72 }),
+        );
         painter.circle_stroke(
             center,
             9.0,
-            egui::Stroke::new(1.2_f32, if on { C_GOOD } else { color.gamma_multiply(0.9) }),
+            egui::Stroke::new(
+                1.2_f32,
+                if on {
+                    C_GOOD
+                } else {
+                    color.gamma_multiply(0.9)
+                },
+            ),
         );
         painter.text(
             center,
@@ -1790,8 +2433,9 @@ fn blueprint_controller_canvas(
         if let Some((_, rect)) = hits.iter().rev().find(|(i, _)| *i == input) {
             painter.rect_stroke(
                 *rect,
-                egui::Rounding::same(5.0),
+                egui::CornerRadius::same(5),
                 egui::Stroke::new(1.0_f32, C_TEXT.gamma_multiply(0.7)),
+                egui::StrokeKind::Inside,
             );
         }
         let label_rect = egui::Rect::from_center_size(
@@ -1800,7 +2444,7 @@ fn blueprint_controller_canvas(
         );
         painter.rect_filled(
             label_rect,
-            egui::Rounding::same(8.0),
+            egui::CornerRadius::same(8),
             egui::Color32::from_black_alpha(190),
         );
         painter.text(
@@ -1832,7 +2476,8 @@ fn window_mode_diagram(ui: &mut egui::Ui, lang: GuiLang, live: &Live) -> bool {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 250.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     let pad = live.pad;
-    let window_held = pad.is_some_and(|pad| pad.wButtons & 0x0100 != 0 && pad.wButtons & 0x0200 != 0);
+    let window_held =
+        pad.is_some_and(|pad| pad.wButtons & 0x0100 != 0 && pad.wButtons & 0x0200 != 0);
     let (rx, ry) = pad.map_or((0.0, 0.0), |pad| {
         (
             (pad.sThumbRX as f32 / 32767.0).clamp(-1.0, 1.0),
@@ -1846,11 +2491,16 @@ fn window_mode_diagram(ui: &mut egui::Ui, lang: GuiLang, live: &Live) -> bool {
         )
     });
 
-    painter.rect_filled(rect, egui::Rounding::same(14.0), egui::Color32::from_rgb(20, 22, 28));
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(14),
+        egui::Color32::from_rgb(20, 22, 28),
+    );
     painter.rect_stroke(
         rect,
-        egui::Rounding::same(14.0),
+        egui::CornerRadius::same(14),
         egui::Stroke::new(1.0_f32, C_CARD_BORDER),
+        egui::StrokeKind::Inside,
     );
     for x in (0..(width as i32)).step_by(20) {
         painter.line_segment(
@@ -1864,9 +2514,17 @@ fn window_mode_diagram(ui: &mut egui::Ui, lang: GuiLang, live: &Live) -> bool {
 
     // A live status pill at the top.
     let status = if window_held {
-        t("● LB + RB active — move with the right stick, resize with the left", "● LB + RB نشط — حرّك بالعصا اليمنى وغيّر الحجم باليسرى", lang)
+        t(
+            "● LB + RB active — move with the right stick, resize with the left",
+            "● LB + RB نشط — حرّك بالعصا اليمنى وغيّر الحجم باليسرى",
+            lang,
+        )
     } else {
-        t("Hold LB + RB on the controller to try it live", "اضغط LB + RB على يد التحكم لتجربته مباشرة", lang)
+        t(
+            "Hold LB + RB on the controller to try it live",
+            "اضغط LB + RB على يد التحكم لتجربته مباشرة",
+            lang,
+        )
     };
     let status_color = if window_held { C_GOOD } else { C_DIM };
     let status_rect = egui::Rect::from_center_size(
@@ -1875,13 +2533,14 @@ fn window_mode_diagram(ui: &mut egui::Ui, lang: GuiLang, live: &Live) -> bool {
     );
     painter.rect_filled(
         status_rect,
-        egui::Rounding::same(11.0),
+        egui::CornerRadius::same(11),
         status_color.gamma_multiply(0.12),
     );
     painter.rect_stroke(
         status_rect,
-        egui::Rounding::same(11.0),
+        egui::CornerRadius::same(11),
         egui::Stroke::new(1.0_f32, status_color.gamma_multiply(0.5)),
+        egui::StrokeKind::Inside,
     );
     painter.text(
         status_rect.center(),
@@ -1900,7 +2559,12 @@ fn window_mode_diagram(ui: &mut egui::Ui, lang: GuiLang, live: &Live) -> bool {
             rect.center().y + 12.0 + if window_held { -ry * 8.0 } else { 0.0 },
         ),
         egui::vec2(
-            window_w + if window_held { ly.abs().max(lx.abs()) * 14.0 } else { 0.0 },
+            window_w
+                + if window_held {
+                    ly.abs().max(lx.abs()) * 14.0
+                } else {
+                    0.0
+                },
             window_h + if window_held { ly.abs() * 10.0 } else { 0.0 },
         ),
     );
@@ -1908,27 +2572,29 @@ fn window_mode_diagram(ui: &mut egui::Ui, lang: GuiLang, live: &Live) -> bool {
     // Window shadow, frame, title bar and resize handle.
     painter.rect_filled(
         window_rect.translate(egui::vec2(0.0, 5.0)).expand(2.0),
-        egui::Rounding::same(10.0),
+        egui::CornerRadius::same(10),
         egui::Color32::from_black_alpha(100),
     );
     painter.rect_filled(
         window_rect,
-        egui::Rounding::same(10.0),
+        egui::CornerRadius::same(10),
         egui::Color32::from_rgb(32, 35, 44),
     );
     painter.rect_stroke(
         window_rect,
-        egui::Rounding::same(10.0),
+        egui::CornerRadius::same(10),
         egui::Stroke::new(1.5_f32, if window_held { C_WINDOW } else { C_CARD_BORDER }),
+        egui::StrokeKind::Inside,
     );
-    let title_bar = egui::Rect::from_min_size(window_rect.min, egui::vec2(window_rect.width(), 20.0));
+    let title_bar =
+        egui::Rect::from_min_size(window_rect.min, egui::vec2(window_rect.width(), 20.0));
     painter.rect_filled(
         title_bar,
-        egui::Rounding {
-            nw: 10.0,
-            ne: 10.0,
-            sw: 0.0,
-            se: 0.0,
+        egui::CornerRadius {
+            nw: 10,
+            ne: 10,
+            sw: 0,
+            se: 0,
         },
         egui::Color32::from_rgb(42, 46, 58),
     );
@@ -1958,10 +2624,26 @@ fn window_mode_diagram(ui: &mut egui::Ui, lang: GuiLang, live: &Live) -> bool {
 
     // Snap hints around the window.
     for (glyph, offset, color) in [
-        ("←", egui::vec2(-window_rect.width() / 2.0 - 16.0, 0.0), C_WARN),
-        ("→", egui::vec2(window_rect.width() / 2.0 + 16.0, 0.0), C_WARN),
-        ("↑", egui::vec2(0.0, -window_rect.height() / 2.0 - 14.0), C_WARN),
-        ("↓", egui::vec2(0.0, window_rect.height() / 2.0 + 14.0), C_WARN),
+        (
+            "←",
+            egui::vec2(-window_rect.width() / 2.0 - 16.0, 0.0),
+            C_WARN,
+        ),
+        (
+            "→",
+            egui::vec2(window_rect.width() / 2.0 + 16.0, 0.0),
+            C_WARN,
+        ),
+        (
+            "↑",
+            egui::vec2(0.0, -window_rect.height() / 2.0 - 14.0),
+            C_WARN,
+        ),
+        (
+            "↓",
+            egui::vec2(0.0, window_rect.height() / 2.0 + 14.0),
+            C_WARN,
+        ),
     ] {
         painter.text(
             window_rect.center() + offset,
@@ -1975,32 +2657,56 @@ fn window_mode_diagram(ui: &mut egui::Ui, lang: GuiLang, live: &Live) -> bool {
     let badges: Vec<(String, String, egui::Color32)> = vec![
         (
             t("R stick · Move", "العصا اليمنى · تحريك", lang),
-            t("Move the window under the pointer", "حرّك النافذة تحت المؤشر", lang),
+            t(
+                "Move the window under the pointer",
+                "حرّك النافذة تحت المؤشر",
+                lang,
+            ),
             C_INFO,
         ),
         (
             t("A · Pin", "A · تثبيت", lang),
-            t("Keep this window always on top", "أبقِ هذه النافذة في المقدمة دائماً", lang),
+            t(
+                "Keep this window always on top",
+                "أبقِ هذه النافذة في المقدمة دائماً",
+                lang,
+            ),
             C_GOOD,
         ),
         (
             t("B · Close", "B · إغلاق", lang),
-            t("Close the window under the pointer", "أغلق النافذة تحت المؤشر", lang),
+            t(
+                "Close the window under the pointer",
+                "أغلق النافذة تحت المؤشر",
+                lang,
+            ),
             C_BAD,
         ),
         (
             t("D-pad · Snap", "الأسهم · محاذاة", lang),
-            t("Snap left/right or maximize/minimize", "محاذاة يمين/يسار أو تكبير/تصغير", lang),
+            t(
+                "Snap left/right or maximize/minimize",
+                "محاذاة يمين/يسار أو تكبير/تصغير",
+                lang,
+            ),
             C_WARN,
         ),
         (
             t("L stick · Resize", "العصا اليسرى · تغيير الحجم", lang),
-            t("Resize the window under the pointer", "غيّر حجم النافذة تحت المؤشر", lang),
+            t(
+                "Resize the window under the pointer",
+                "غيّر حجم النافذة تحت المؤشر",
+                lang,
+            ),
             C_INFO,
         ),
         (
             t("X · Roll up", "X · طي", lang),
-            t("Roll the window up to its title bar", "اطوِ النافذة إلى شريط العنوان", lang),
+            t(
+                "Roll the window up to its title bar",
+                "اطوِ النافذة إلى شريط العنوان",
+                lang,
+            ),
             C_ACCENT,
         ),
         (
@@ -2010,7 +2716,11 @@ fn window_mode_diagram(ui: &mut egui::Ui, lang: GuiLang, live: &Live) -> bool {
         ),
         (
             t("Start · Maximize", "Start · تكبير", lang),
-            t("Maximize or restore the window", "كبّر النافذة أو استعد حجمها", lang),
+            t(
+                "Maximize or restore the window",
+                "كبّر النافذة أو استعد حجمها",
+                lang,
+            ),
             C_GOOD,
         ),
     ];
@@ -2036,7 +2746,7 @@ fn window_mode_diagram(ui: &mut egui::Ui, lang: GuiLang, live: &Live) -> bool {
         }
         painter.rect_filled(
             badge,
-            egui::Rounding::same(7.0),
+            egui::CornerRadius::same(7),
             if hot {
                 color.gamma_multiply(0.22)
             } else {
@@ -2045,8 +2755,9 @@ fn window_mode_diagram(ui: &mut egui::Ui, lang: GuiLang, live: &Live) -> bool {
         );
         painter.rect_stroke(
             badge,
-            egui::Rounding::same(7.0),
+            egui::CornerRadius::same(7),
             egui::Stroke::new(1.0_f32, if hot { *color } else { C_CARD_BORDER }),
+            egui::StrokeKind::Inside,
         );
         painter.text(
             badge.center(),
@@ -2120,30 +2831,41 @@ fn stick_curve_graph(
 ) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(260.0, 130.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, egui::Rounding::same(10.0), egui::Color32::from_rgb(20, 22, 28));
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(10),
+        egui::Color32::from_rgb(20, 22, 28),
+    );
     painter.rect_stroke(
         rect,
-        egui::Rounding::same(10.0),
+        egui::CornerRadius::same(10),
         egui::Stroke::new(1.0_f32, C_CARD_BORDER),
+        egui::StrokeKind::Inside,
     );
     let plot = egui::Rect::from_min_max(
         rect.min + egui::vec2(12.0, 12.0),
         rect.max - egui::vec2(12.0, 22.0),
     );
-    let x_of = |value: f32| {
-        plot.left() + (value.clamp(0.0, 32767.0) / 32767.0) * plot.width()
-    };
+    let x_of = |value: f32| plot.left() + (value.clamp(0.0, 32767.0) / 32767.0) * plot.width();
     let dead = dead_zone as f32;
     let cruise = mouse.modifier_zone.clamp(0.0, 32767.0);
     let max_zone = mouse.max_zone.clamp(1.0, 32767.0);
     let fine = mouse.altsnap_zone.clamp(0.0, 32767.0);
-    let max_speed = (mouse.speed + mouse.acceleration).max(1.0);
+    let max_speed = ((mouse.speed + mouse.acceleration) * 1.6).max(1.0);
 
     // Zone bands.
     for (from, to, color) in [
         (0.0, dead, C_BAD),
         (cruise, max_zone, C_INFO),
-        (if mouse.altsnap_enabled { fine } else { max_zone }, max_zone, C_GOOD),
+        (
+            if mouse.altsnap_enabled {
+                fine
+            } else {
+                max_zone
+            },
+            max_zone,
+            C_GOOD,
+        ),
         (max_zone, 32767.0, C_ACCENT),
     ] {
         let left = x_of(from);
@@ -2154,7 +2876,7 @@ fn stick_curve_graph(
                     egui::pos2(left, plot.top()),
                     egui::pos2(right, plot.bottom()),
                 ),
-                egui::Rounding::ZERO,
+                egui::CornerRadius::ZERO,
                 color.gamma_multiply(0.10),
             );
         }
@@ -2172,7 +2894,14 @@ fn stick_curve_graph(
         (dead, C_BAD),
         (cruise, C_INFO),
         (max_zone, C_ACCENT),
-        (if mouse.altsnap_enabled { fine } else { max_zone }, C_GOOD),
+        (
+            if mouse.altsnap_enabled {
+                fine
+            } else {
+                max_zone
+            },
+            C_GOOD,
+        ),
     ] {
         let x = x_of(value);
         painter.extend(egui::Shape::dashed_line(
@@ -2183,25 +2912,8 @@ fn stick_curve_graph(
         ));
     }
 
-    let speed_at = |deflection: f32| {
-        let mut speed = if deflection <= dead {
-            0.0
-        } else if cruise <= dead {
-            mouse.speed
-        } else if deflection < cruise {
-            mouse.speed * ((deflection - dead) / (cruise - dead))
-        } else if deflection < max_zone {
-            mouse.speed
-                + (max_speed - mouse.speed)
-                    * ((deflection - cruise) / (max_zone - cruise).max(1.0))
-        } else {
-            max_speed
-        };
-        if mouse.altsnap_enabled && deflection >= fine {
-            speed *= mouse.altsnap_speed.clamp(0.05, 1.0);
-        }
-        speed
-    };
+    let speed_at =
+        |deflection: f32| crate::engine::pointer_preview_speed(deflection, mouse, dead_zone);
 
     let points: Vec<egui::Pos2> = (0..=120)
         .map(|step| {
@@ -2257,8 +2969,7 @@ fn stick_curve_graph(
             3.0,
             3.0,
         ));
-        let y = plot.bottom()
-            - (speed_at(deflection) / max_speed).clamp(0.0, 1.0) * plot.height();
+        let y = plot.bottom() - (speed_at(deflection) / max_speed).clamp(0.0, 1.0) * plot.height();
         let dot = egui::pos2(x, y);
         painter.circle_filled(dot, 5.0, C_GOOD);
         painter.circle_stroke(
@@ -2449,7 +3160,7 @@ fn stick_role_card(
         if selected { 1.6_f32 } else { 1.0_f32 },
         if selected { accent } else { C_CARD_BORDER },
     ))
-    .rounding(egui::Rounding::same(12.0))
+    .corner_radius(egui::CornerRadius::same(12))
     .min_size(egui::vec2(126.0, 70.0));
     ui.with_layout(
         egui::Layout::top_down(if rtl {
@@ -2473,7 +3184,7 @@ fn action_library_card(
 ) -> bool {
     let accent = group.color();
     let label = t(en, ar_str, lang);
-    let frame = egui::Frame::none()
+    let frame = egui::Frame::NONE
         .fill(if selected {
             accent.gamma_multiply(0.14)
         } else {
@@ -2483,8 +3194,8 @@ fn action_library_card(
             if selected { 1.4_f32 } else { 1.0_f32 },
             if selected { accent } else { C_CARD_BORDER },
         ))
-        .rounding(egui::Rounding::same(9.0))
-        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+        .corner_radius(egui::CornerRadius::same(9))
+        .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let rtl = lang == GuiLang::Ar;
@@ -2521,8 +3232,9 @@ fn action_library_card(
     if response.hovered() {
         ui.painter().rect_stroke(
             response.rect,
-            egui::Rounding::same(9.0),
+            egui::CornerRadius::same(9),
             egui::Stroke::new(1.0_f32, accent),
+            egui::StrokeKind::Inside,
         );
     }
     response.clicked()
@@ -2536,11 +3248,11 @@ fn filter_pill(
     selected: bool,
 ) -> egui::Response {
     ui.add(
-        egui::Button::new(
-            egui::RichText::new(label)
-                .size(11.0)
-                .color(if selected { color } else { C_DIM }),
-        )
+        egui::Button::new(egui::RichText::new(label).size(11.0).color(if selected {
+            color
+        } else {
+            C_DIM
+        }))
         .fill(if selected {
             color.gamma_multiply(0.16)
         } else {
@@ -2554,7 +3266,7 @@ fn filter_pill(
                 C_CARD_BORDER
             },
         ))
-        .rounding(egui::Rounding::same(16.0)),
+        .corner_radius(egui::CornerRadius::same(16)),
     )
 }
 
@@ -2567,20 +3279,16 @@ fn check_row(ui: &mut egui::Ui, rtl: bool, value: &mut bool, label: &str) -> boo
     };
     let row_height = ui.spacing().interact_size.y;
     let mut changed = false;
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), row_height),
-        layout,
-        |ui| {
-            if ui.checkbox(value, "").changed() {
-                changed = true;
-            }
-            let label = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
-            if label.clicked() {
-                *value = !*value;
-                changed = true;
-            }
-        },
-    );
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row_height), layout, |ui| {
+        if ui.checkbox(value, "").changed() {
+            changed = true;
+        }
+        let label = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
+        if label.clicked() {
+            *value = !*value;
+            changed = true;
+        }
+    });
     changed
 }
 
@@ -2613,7 +3321,7 @@ fn layer_pill(
             if selected { 1.4_f32 } else { 1.0_f32 },
             if selected { accent } else { C_CARD_BORDER },
         ))
-        .rounding(egui::Rounding::same(18.0)),
+        .corner_radius(egui::CornerRadius::same(18)),
     )
 }
 
@@ -2660,8 +3368,14 @@ fn stick_icon(index: usize) -> &'static str {
 
 impl SettingsApp {
     fn new(engine: Arc<Mutex<Engine>>, config_path: PathBuf, page: Option<&str>) -> Self {
-        let working = engine.lock().map(|e| e.config().clone()).unwrap_or_default();
+        let working = engine
+            .lock()
+            .map(|e| e.config().clone())
+            .unwrap_or_default();
         let dir = crate::config::profiles_dir();
+        if let Err(error) = crate::profiles::migrate_reserved_names(&dir) {
+            crate::platform::log_debug(&format!("[profiles] migration deferred: {error}"));
+        }
         let list = crate::profiles::list(&dir);
         let active_profile = if working.active_profile.is_empty() {
             crate::profiles::DEFAULT_NAME.to_string()
@@ -2669,7 +3383,8 @@ impl SettingsApp {
             working.active_profile.clone()
         };
         let lang = resolve_lang(&working.gui_language);
-        let learned_words = crate::predict::learned_count(&crate::predict::memory_path_for(&config_path));
+        let learned_words =
+            crate::predict::learned_count(&crate::predict::memory_path_for(&config_path));
         // `--page keyboard` opens a page directly (screenshots, docs).
         let page = page
             .and_then(|want| {
@@ -2687,6 +3402,8 @@ impl SettingsApp {
             status: String::new(),
             status_error: false,
             active_profile,
+            #[cfg(test)]
+            nav_test_rects: Vec::new(),
             profiles_dir: dir,
             profile_list: list,
             new_profile_name: String::new(),
@@ -2745,6 +3462,13 @@ impl SettingsApp {
     }
 
     fn refresh_profiles(&mut self) {
+        if let Err(error) = crate::profiles::migrate_reserved_names(&self.profiles_dir) {
+            self.fail(
+                "Could not migrate profile name",
+                "تعذر نقل اسم البروفايل المحجوز",
+                error,
+            );
+        }
         self.profile_list = crate::profiles::list(&self.profiles_dir);
     }
 
@@ -2767,7 +3491,10 @@ impl SettingsApp {
     }
 
     fn toggle_desktop_control(&mut self, enabled: bool) {
-        match self.persist_now(|c| c.enabled = enabled) {
+        match self.persist_now(|c| {
+            c.enabled = enabled;
+            c.enabled_revision = c.enabled_revision.wrapping_add(1);
+        }) {
             Ok(()) => {
                 if let Some(snapshot) = self.runtime_status.as_mut() {
                     snapshot.enabled = enabled;
@@ -2783,7 +3510,11 @@ impl SettingsApp {
                     self.say("Desktop control turned off", "تم إيقاف التحكم المكتبي");
                 }
             }
-            Err(error) => self.fail("Could not change desktop control", "فشل تغيير حالة التحكم المكتبي", error),
+            Err(error) => self.fail(
+                "Could not change desktop control",
+                "فشل تغيير حالة التحكم المكتبي",
+                error,
+            ),
         }
     }
 
@@ -2820,22 +3551,36 @@ impl SettingsApp {
         } else {
             Config::default()
         };
+        // Bindings belong to the profile that was being edited, not to a
+        // different profile selected by another writer while this window was open.
+        if self.working.bindings != self.baseline.bindings
+            && (latest.active_profile != self.baseline.active_profile
+                || latest.bindings != self.baseline.bindings)
+        {
+            self.fail("Profile changed elsewhere", "تغيّر البروفايل من جهة أخرى",
+                "Reselect the intended profile before saving button edits / أعد اختيار البروفايل المقصود قبل حفظ الأزرار");
+            return false;
+        }
         let (Ok(before), Ok(edited), Ok(current)) = (
             serde_json::to_value(&self.baseline),
             serde_json::to_value(&self.working),
             serde_json::to_value(&latest),
         ) else {
-            self.say("Could not prepare settings for saving", "تعذر تحضير الإعدادات للحفظ");
+            self.say(
+                "Could not prepare settings for saving",
+                "تعذر تحضير الإعدادات للحفظ",
+            );
             self.status_error = true;
             return false;
         };
-        let mut merged: Config = match serde_json::from_value(merge_edits(&before, &edited, &current)) {
-            Ok(config) => config,
-            Err(error) => {
-                self.fail("Could not merge settings", "تعذر دمج الإعدادات", error);
-                return false;
-            }
-        };
+        let mut merged: Config =
+            match serde_json::from_value(merge_edits(&before, &edited, &current)) {
+                Ok(config) => config,
+                Err(error) => {
+                    self.fail("Could not merge settings", "تعذر دمج الإعدادات", error);
+                    return false;
+                }
+            };
         // A controller shortcut can toggle the live engine without changing
         // config.json until shutdown. Preserve that state when this window
         // saves an unrelated field.
@@ -2849,7 +3594,23 @@ impl SettingsApp {
                 merged.controller.controller_index = snapshot.controller_index;
             }
         }
-        match merged.save(&self.config_path) {
+        let saved = (|| -> Result<(), String> {
+            merged.validate()?;
+            if self.working.bindings != self.baseline.bindings
+                && !merged.active_profile.is_empty()
+                && merged.active_profile == self.baseline.active_profile
+            {
+                crate::profiles::save_bindings_and_commit(
+                    &self.profiles_dir,
+                    &merged.active_profile,
+                    merged.bindings.clone(),
+                    || merged.save(&self.config_path),
+                )
+            } else {
+                merged.save(&self.config_path).map_err(|e| e.to_string())
+            }
+        })();
+        match saved {
             Ok(()) => {
                 if let Ok(mut e) = self.engine.lock() {
                     e.apply_config(merged.clone());
@@ -2879,15 +3640,41 @@ impl SettingsApp {
         let (bindings, clear_name) = if stem == crate::profiles::DEFAULT_NAME {
             (crate::bindings::default_profile(), true)
         } else {
-            let path = self.profiles_dir.join(format!("{stem}.json"));
+            let json = self.profiles_dir.join(format!("{stem}.json"));
+            let path = if json.exists() {
+                json
+            } else {
+                self.profile_list
+                    .iter()
+                    .find(|p| p.path.file_stem().is_some_and(|s| s == stem))
+                    .map(|p| p.path.clone())
+                    .unwrap_or_else(|| self.profiles_dir.join(format!("{stem}.json")))
+            };
             match crate::profiles::load(&path) {
-                Ok(p) => (p.bindings, false),
+                Ok(p) => {
+                    if path
+                        .extension()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("amgp"))
+                    {
+                        if let Err(error) = crate::profiles::save(&self.profiles_dir, stem, &p) {
+                            self.fail("Could not convert profile", "تعذر تحويل البروفايل", error);
+                            return;
+                        }
+                        self.refresh_profiles();
+                    }
+                    (p.bindings, false)
+                }
                 Err(e) => {
-                    self.fail(&format!("Could not load {stem}"), &format!("تعذر تحميل {stem}"), e);
+                    self.fail(
+                        &format!("Could not load {stem}"),
+                        &format!("تعذر تحميل {stem}"),
+                        e,
+                    );
                     return;
                 }
             }
         };
+        self.working.profile_revision = self.working.profile_revision.wrapping_add(1);
         self.working.bindings = bindings;
         if clear_name {
             self.working.active_profile.clear();
@@ -2896,7 +3683,10 @@ impl SettingsApp {
         }
         self.active_profile = stem.to_string();
         if self.commit() {
-            let (en, ar_str) = (format!("Profile '{stem}' activated"), format!("تم تفعيل البروفايل '{stem}'"));
+            let (en, ar_str) = (
+                format!("Profile '{stem}' activated"),
+                format!("تم تفعيل البروفايل '{stem}'"),
+            );
             self.say(&en, &ar_str);
         }
     }
@@ -2913,7 +3703,11 @@ impl SettingsApp {
             self.last_status_check = Instant::now();
         }
         let snapshot = self.runtime_status.clone();
-        let slot = snapshot.as_ref().map_or(self.working.controller.controller_index, |s| s.controller_index);
+        let slot = snapshot
+            .as_ref()
+            .map_or(self.working.controller.controller_index, |s| {
+                s.controller_index
+            });
         let live_view = matches!(
             self.page,
             SettingsPage::Controller
@@ -2926,7 +3720,11 @@ impl SettingsApp {
         let preview = if need_pad {
             if self.last_pad_poll.elapsed() >= Duration::from_millis(33) {
                 self.last_pad_poll = Instant::now();
-                self.last_preview = self.engine.lock().ok().and_then(|mut e| e.preview_pad(slot));
+                self.last_preview = self
+                    .engine
+                    .lock()
+                    .ok()
+                    .and_then(|mut e| e.preview_pad(slot));
             }
             self.last_preview.clone()
         } else {
@@ -2941,10 +3739,19 @@ impl SettingsApp {
                     e.is_connected() || preview.is_some(),
                     e.is_enabled(),
                     e.battery_info(),
-                    if name.is_empty() { crate::profiles::DEFAULT_NAME.to_string() } else { name },
+                    if name.is_empty() {
+                        crate::profiles::DEFAULT_NAME.to_string()
+                    } else {
+                        name
+                    },
                 )
             })
-            .unwrap_or((false, false, None, crate::profiles::DEFAULT_NAME.to_string()));
+            .unwrap_or((
+                false,
+                false,
+                None,
+                crate::profiles::DEFAULT_NAME.to_string(),
+            ));
         let (pad, local_name) = match preview {
             Some((pad, name)) => (Some(pad), name),
             None => (None, String::new()),
@@ -2954,16 +3761,24 @@ impl SettingsApp {
             enabled: snapshot.as_ref().map_or(enabled, |s| s.enabled),
             battery: match snapshot.as_ref() {
                 Some(s) => s.battery_level,
-                None => battery.filter(|(kind, _)| matches!(kind, 0x02 | 0x03)).map(|(_, level)| level),
+                None => battery
+                    .filter(|(kind, _)| matches!(kind, 0x02 | 0x03))
+                    .map(|(_, level)| level),
             },
-            wired: snapshot.as_ref().map_or(battery.is_some_and(|(kind, _)| kind == 0x01), |s| s.battery_wired),
+            wired: snapshot
+                .as_ref()
+                .map_or(battery.is_some_and(|(kind, _)| kind == 0x01), |s| {
+                    s.battery_wired
+                }),
             pad,
             name: snapshot
                 .as_ref()
                 .map(|s| s.controller_name.clone())
                 .filter(|n| !n.is_empty())
                 .unwrap_or(local_name),
-            profile: snapshot.as_ref().map_or(profile, |s| s.active_profile.clone()),
+            profile: snapshot
+                .as_ref()
+                .map_or(profile, |s| s.active_profile.clone()),
             mode: snapshot.as_ref().map(|s| s.mode),
             slot,
         }
@@ -2972,11 +3787,29 @@ impl SettingsApp {
     fn mode_text(&self, live: &Live) -> (String, egui::Color32) {
         use crate::runtime_status::RuntimeMode as M;
         match live.mode {
-            Some(M::Active) => (self.tr("Desktop control active", "التحكم المكتبي نشط"), C_GOOD),
-            Some(M::PausedFullscreen) => (self.tr("Paused for a fullscreen game", "متوقف مؤقتاً للعبة بملء الشاشة"), C_INFO),
-            Some(M::Disabled) => (self.tr("Desktop control off", "التحكم المكتبي متوقف"), C_BAD),
-            Some(M::Disconnected) => (self.tr("Waiting for a controller", "بانتظار توصيل يد التحكم"), C_DIM),
-            None => (self.tr("Background app not running", "البرنامج لا يعمل في الخلفية"), C_WARN),
+            Some(M::Active) => (
+                self.tr("Desktop control active", "التحكم المكتبي نشط"),
+                C_GOOD,
+            ),
+            Some(M::PausedFullscreen) => (
+                self.tr(
+                    "Paused for a fullscreen game",
+                    "متوقف مؤقتاً للعبة بملء الشاشة",
+                ),
+                C_INFO,
+            ),
+            Some(M::Disabled) => (
+                self.tr("Desktop control off", "التحكم المكتبي متوقف"),
+                C_BAD,
+            ),
+            Some(M::Disconnected) => (
+                self.tr("Waiting for a controller", "بانتظار توصيل يد التحكم"),
+                C_DIM,
+            ),
+            None => (
+                self.tr("Background app not running", "البرنامج لا يعمل في الخلفية"),
+                C_WARN,
+            ),
         }
     }
 
@@ -2987,8 +3820,8 @@ impl SettingsApp {
         // margin on the panel would push the content past the window edge
         // instead of insetting it. Pad the content here so the mirror-image
         // (Arabic) sidebar keeps the same inset on both sides.
-        egui::Frame::none()
-            .inner_margin(egui::Margin::symmetric(14.0, 0.0))
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(14, 0))
             .show(ui, |ui| {
                 // The language switcher sits at the bottom of the rail, which
                 // is taller than the minimum window height. Let the rail
@@ -3000,11 +3833,26 @@ impl SettingsApp {
     }
 
     fn sidebar_contents(&mut self, ui: &mut egui::Ui, live: &Live) {
-        let align = if self.lang == GuiLang::Ar { egui::Align::Max } else { egui::Align::Min };
+        #[cfg(test)]
+        self.nav_test_rects.clear();
+        let align = if self.lang == GuiLang::Ar {
+            egui::Align::Max
+        } else {
+            egui::Align::Min
+        };
         ui.with_layout(egui::Layout::top_down(align), |ui| {
             ui.add_space(14.0);
-            ui.label(egui::RichText::new("🎮 Reverse Controller").size(18.0).strong().color(C_ACCENT));
-            ui.label(egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).small().color(C_DIM));
+            ui.label(
+                egui::RichText::new("🎮 Reverse Controller")
+                    .size(18.0)
+                    .strong()
+                    .color(C_ACCENT),
+            );
+            ui.label(
+                egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                    .small()
+                    .color(C_DIM),
+            );
             ui.add_space(14.0);
             for page in SettingsPage::ALL {
                 let selected = self.page == page;
@@ -3013,15 +3861,30 @@ impl SettingsApp {
                 } else {
                     format!("{}  {}", page.icon(), page.title(self.lang))
                 };
-                let label = egui::RichText::new(&text).size(15.5).color(if selected { C_ON_ACCENT } else { C_TEXT });
+                let label = egui::RichText::new(&text).size(15.5).color(if selected {
+                    C_ON_ACCENT
+                } else {
+                    C_TEXT
+                });
                 let button = egui::Button::new(label)
-                    .fill(if selected { C_ACCENT } else { egui::Color32::TRANSPARENT })
+                    .fill(if selected {
+                        C_ACCENT
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    })
                     .stroke(egui::Stroke::NONE)
                     .min_size(egui::vec2(ui.available_width(), 36.0));
-                if ui.add(button).clicked() {
+                let response = ui
+                    .push_id(("page-navigation", page), |ui| ui.add(button))
+                    .inner;
+                #[cfg(test)]
+                self.nav_test_rects.push((page, response.rect));
+                if response.clicked() {
                     self.page = page;
                     if page == SettingsPage::Keyboard {
-                        self.learned_words = crate::predict::learned_count(&crate::predict::memory_path_for(&self.config_path));
+                        self.learned_words = crate::predict::learned_count(
+                            &crate::predict::memory_path_for(&self.config_path),
+                        );
                     }
                 }
             }
@@ -3029,15 +3892,31 @@ impl SettingsApp {
             let (text, color) = self.mode_text(live);
             pill(ui, &text, color);
             if live.connected && !live.name.is_empty() {
-                ui.label(egui::RichText::new(format!("🎮 {}", live.name)).small().color(C_DIM));
+                ui.label(
+                    egui::RichText::new(format!("🎮 {}", live.name))
+                        .small()
+                        .color(C_DIM),
+                );
             }
             if live.connected && live.wired {
-                ui.label(egui::RichText::new(format!("🔌 {}", self.tr("Wired", "سلكية"))).small().color(C_DIM));
+                ui.label(
+                    egui::RichText::new(format!("🔌 {}", self.tr("Wired", "سلكية")))
+                        .small()
+                        .color(C_DIM),
+                );
             } else if let Some(level) = live.battery.filter(|_| live.connected) {
-                ui.label(egui::RichText::new(format!("🔋 {}", battery_text(level, self.lang))).small().color(C_DIM));
+                ui.label(
+                    egui::RichText::new(format!("🔋 {}", battery_text(level, self.lang)))
+                        .small()
+                        .color(C_DIM),
+                );
             }
             ui.add_space(14.0);
-            ui.label(egui::RichText::new(self.tr("Language", "اللغة")).small().color(C_DIM));
+            ui.label(
+                egui::RichText::new(self.tr("Language", "اللغة"))
+                    .small()
+                    .color(C_DIM),
+            );
             let mut chosen = None;
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -3074,9 +3953,21 @@ impl SettingsApp {
 
     fn header(&mut self, ui: &mut egui::Ui, live: &Live) {
         let rtl = self.lang == GuiLang::Ar;
-        let outer = if rtl { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
-        let inner = if rtl { egui::Layout::left_to_right(egui::Align::Center) } else { egui::Layout::right_to_left(egui::Align::Center) };
-        let align = if rtl { egui::Align::Max } else { egui::Align::Min };
+        let outer = if rtl {
+            egui::Layout::right_to_left(egui::Align::Center)
+        } else {
+            egui::Layout::left_to_right(egui::Align::Center)
+        };
+        let inner = if rtl {
+            egui::Layout::left_to_right(egui::Align::Center)
+        } else {
+            egui::Layout::right_to_left(egui::Align::Center)
+        };
+        let align = if rtl {
+            egui::Align::Max
+        } else {
+            egui::Align::Min
+        };
         ui.add_space(10.0);
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 52.0), outer, |ui| {
             ui.with_layout(egui::Layout::top_down(align), |ui| {
@@ -3085,13 +3976,30 @@ impl SettingsApp {
             });
             ui.with_layout(inner, |ui| {
                 let (label, color) = if live.enabled {
-                    (self.tr("● Desktop control ON", "● التحكم المكتبي يعمل"), C_GOOD)
+                    (
+                        self.tr("● Desktop control ON", "● التحكم المكتبي يعمل"),
+                        C_GOOD,
+                    )
                 } else {
-                    (self.tr("○ Desktop control OFF", "○ التحكم المكتبي متوقف"), C_BAD)
+                    (
+                        self.tr("○ Desktop control OFF", "○ التحكم المكتبي متوقف"),
+                        C_BAD,
+                    )
                 };
-                let button = egui::Button::new(egui::RichText::new(label).strong().color(egui::Color32::WHITE))
-                    .fill(color.gamma_multiply(0.75));
-                if ui.add(button).on_hover_text(self.tr("Also: Back + Start on the controller", "أو: Back + Start على يد التحكم")).clicked() {
+                let button = egui::Button::new(
+                    egui::RichText::new(label)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(color.gamma_multiply(0.75));
+                if ui
+                    .add(button)
+                    .on_hover_text(self.tr(
+                        "Also: Back + Start on the controller",
+                        "أو: Back + Start على يد التحكم",
+                    ))
+                    .clicked()
+                {
                     self.toggle_desktop_control(!live.enabled);
                 }
             });
@@ -3101,18 +4009,33 @@ impl SettingsApp {
 
     fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let rtl = self.lang == GuiLang::Ar;
-        let outer = if rtl { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
-        let inner = if rtl { egui::Layout::left_to_right(egui::Align::Center) } else { egui::Layout::right_to_left(egui::Align::Center) };
+        let outer = if rtl {
+            egui::Layout::right_to_left(egui::Align::Center)
+        } else {
+            egui::Layout::left_to_right(egui::Align::Center)
+        };
+        let inner = if rtl {
+            egui::Layout::left_to_right(egui::Align::Center)
+        } else {
+            egui::Layout::right_to_left(egui::Align::Center)
+        };
         let dirty = self.is_dirty();
         ui.add_space(6.0);
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 36.0), outer, |ui| {
             if dirty {
-                ui.label(egui::RichText::new(self.tr("● Unsaved changes", "● تغييرات غير محفوظة")).color(C_ACCENT).strong());
+                ui.label(
+                    egui::RichText::new(self.tr("● Unsaved changes", "● تغييرات غير محفوظة"))
+                        .color(C_ACCENT)
+                        .strong(),
+                );
             } else if !self.status.is_empty() {
                 let color = if self.status_error { C_BAD } else { C_GOOD };
                 ui.label(egui::RichText::new(&self.status).color(color));
             } else {
-                ui.label(egui::RichText::new(self.tr("All changes saved", "كل التغييرات محفوظة")).color(C_DIM));
+                ui.label(
+                    egui::RichText::new(self.tr("All changes saved", "كل التغييرات محفوظة"))
+                        .color(C_DIM),
+                );
             }
             ui.with_layout(inner, |ui| {
                 if ui.button(self.tr("Close", "إغلاق")).clicked() {
@@ -3125,7 +4048,10 @@ impl SettingsApp {
                         self.lang = resolve_lang(&self.working.gui_language);
                         self.say("Changes discarded", "تم تجاهل التغييرات");
                     }
-                    if ui.add(accent_button(self.tr("Save changes", "حفظ التغييرات"))).clicked() {
+                    if ui
+                        .add(accent_button(self.tr("Save changes", "حفظ التغييرات")))
+                        .clicked()
+                    {
                         self.commit();
                     }
                 }
@@ -3135,23 +4061,44 @@ impl SettingsApp {
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
-        let Some(confirm) = self.confirm.clone() else { return };
+        let Some(confirm) = self.confirm.clone() else {
+            return;
+        };
         let (title, body) = match &confirm {
             Confirm::DeleteProfile(path) => {
-                let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                (self.tr("Delete profile?", "حذف البروفايل؟"), self.tr(&format!("'{name}' will be removed permanently."), &format!("سيتم حذف '{name}' نهائياً.")))
+                let name = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                (
+                    self.tr("Delete profile?", "حذف البروفايل؟"),
+                    self.tr(
+                        &format!("'{name}' will be removed permanently."),
+                        &format!("سيتم حذف '{name}' نهائياً."),
+                    ),
+                )
             }
             Confirm::RestoreDefaults => (
                 self.tr("Restore all defaults?", "استعادة كل الإعدادات الافتراضية؟"),
-                self.tr("Every setting returns to its default. Save to apply.", "ستعود كل الإعدادات لقيمها الافتراضية. اضغط حفظ للتطبيق."),
+                self.tr(
+                    "Every setting returns to its default. Save to apply.",
+                    "ستعود كل الإعدادات لقيمها الافتراضية. اضغط حفظ للتطبيق.",
+                ),
             ),
             Confirm::ForgetWords => (
                 self.tr("Forget learned words?", "حذف الكلمات المحفوظة؟"),
-                self.tr("Suggestions start again from the built-in word list.", "ستبدأ الاقتراحات من جديد من القائمة المدمجة."),
+                self.tr(
+                    "Suggestions start again from the built-in word list.",
+                    "ستبدأ الاقتراحات من جديد من القائمة المدمجة.",
+                ),
             ),
             Confirm::CloseUnsaved => (
                 self.tr("Save your changes?", "حفظ التغييرات؟"),
-                self.tr("You have changes that are not saved yet.", "لديك تغييرات لم تُحفظ بعد."),
+                self.tr(
+                    "You have changes that are not saved yet.",
+                    "لديك تغييرات لم تُحفظ بعد.",
+                ),
             ),
         };
         egui::Window::new(title)
@@ -3164,7 +4111,9 @@ impl SettingsApp {
                 ui.horizontal(|ui| {
                     let primary = match confirm {
                         Confirm::CloseUnsaved => self.tr("Save", "حفظ"),
-                        Confirm::DeleteProfile(_) | Confirm::ForgetWords => self.tr("Delete", "حذف"),
+                        Confirm::DeleteProfile(_) | Confirm::ForgetWords => {
+                            self.tr("Delete", "حذف")
+                        }
                         Confirm::RestoreDefaults => self.tr("Restore", "استعادة"),
                     };
                     if ui.add(accent_button(primary)).clicked() {
@@ -3179,17 +4128,30 @@ impl SettingsApp {
                             },
                             Confirm::RestoreDefaults => {
                                 let language = self.working.gui_language.clone();
-                                self.working = Config { gui_language: language, ..Config::default() };
+                                self.working = Config {
+                                    gui_language: language,
+                                    ..Config::default()
+                                };
                                 self.hotkey_text = self.working.toggle_hotkey.clone();
-                                self.say("Defaults are ready. Save to apply them.", "الإعدادات الافتراضية جاهزة. اضغط حفظ للتطبيق.");
+                                self.say(
+                                    "Defaults are ready. Save to apply them.",
+                                    "الإعدادات الافتراضية جاهزة. اضغط حفظ للتطبيق.",
+                                );
                             }
                             Confirm::ForgetWords => {
-                                match crate::predict::forget_all(&crate::predict::memory_path_for(&self.config_path)) {
+                                match crate::predict::forget_all(&crate::predict::memory_path_for(
+                                    &self.config_path,
+                                )) {
                                     Ok(()) => {
                                         self.learned_words = 0;
-                                        self.say("Learned words forgotten", "تم حذف الكلمات المحفوظة");
+                                        self.say(
+                                            "Learned words forgotten",
+                                            "تم حذف الكلمات المحفوظة",
+                                        );
                                     }
-                                    Err(e) => self.fail("Could not delete words", "تعذر حذف الكلمات", e),
+                                    Err(e) => {
+                                        self.fail("Could not delete words", "تعذر حذف الكلمات", e)
+                                    }
                                 }
                             }
                             Confirm::CloseUnsaved => {
@@ -3200,7 +4162,9 @@ impl SettingsApp {
                             }
                         }
                     }
-                    if confirm == Confirm::CloseUnsaved && ui.button(self.tr("Don't save", "عدم الحفظ")).clicked() {
+                    if confirm == Confirm::CloseUnsaved
+                        && ui.button(self.tr("Don't save", "عدم الحفظ")).clicked()
+                    {
                         self.confirm = None;
                         self.allow_close = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -3217,60 +4181,132 @@ impl SettingsApp {
     fn page_home(&mut self, ui: &mut egui::Ui, live: &Live) {
         let lang = self.lang;
         let (mode, color) = self.mode_text(live);
-        card(ui, lang, &mode, &self.tr("Live state of the background app", "الحالة المباشرة للبرنامج في الخلفية"), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let connection = if !live.connected {
-                    t("No controller", "لا توجد يد تحكم", lang)
-                } else if live.name.is_empty() {
-                    t("Controller connected", "يد التحكم متصلة", lang)
-                } else {
-                    format!("🎮 {}", live.name)
-                };
-                pill(ui, &connection, if live.connected { C_GOOD } else { C_DIM });
-                pill(ui, &format!("{}: {}", t("Profile", "البروفايل", lang), live.profile), C_ACCENT);
-                pill(ui, &format!("{} {}", t("Slot", "المنفذ", lang), live.slot), C_INFO);
-                if live.connected && live.wired {
-                    pill(ui, &format!("🔌 {}", t("Wired", "سلكية", lang)), C_GOOD);
-                } else if let Some(level) = live.battery.filter(|_| live.connected) {
-                    let c = if level <= 1 { C_WARN } else { C_GOOD };
-                    pill(ui, &format!("🔋 {}", battery_text(level, lang)), c);
-                }
-                let _ = color;
-            });
-        });
+        card(
+            ui,
+            lang,
+            &mode,
+            &self.tr(
+                "Live state of the background app",
+                "الحالة المباشرة للبرنامج في الخلفية",
+            ),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let connection = if !live.connected {
+                        t("No controller", "لا توجد يد تحكم", lang)
+                    } else if live.name.is_empty() {
+                        t("Controller connected", "يد التحكم متصلة", lang)
+                    } else {
+                        format!("🎮 {}", live.name)
+                    };
+                    pill(ui, &connection, if live.connected { C_GOOD } else { C_DIM });
+                    pill(
+                        ui,
+                        &format!("{}: {}", t("Profile", "البروفايل", lang), live.profile),
+                        C_ACCENT,
+                    );
+                    pill(
+                        ui,
+                        &format!("{} {}", t("Slot", "المنفذ", lang), live.slot),
+                        C_INFO,
+                    );
+                    if live.connected && live.wired {
+                        pill(ui, &format!("🔌 {}", t("Wired", "سلكية", lang)), C_GOOD);
+                    } else if let Some(level) = live.battery.filter(|_| live.connected) {
+                        let c = if level <= 1 { C_WARN } else { C_GOOD };
+                        pill(ui, &format!("🔋 {}", battery_text(level, lang)), c);
+                    }
+                    let _ = color;
+                });
+            },
+        );
 
         let conflicts = crate::config::binding_conflicts(&self.working.bindings);
         if !conflicts.is_empty() {
             let second = modifier_prefix(&self.working.bindings);
-            card(ui, lang, &t("⚠ Button conflicts", "⚠ تعارض في الأزرار", lang), &t("Only the first of these bindings works. Fix them on the Buttons page.", "يعمل أول تعيين فقط من هذه. أصلحها من صفحة الأزرار.", lang), |ui| {
-                for (input, modifier) in &conflicts {
-                    let prefix = if modifier.is_some() { second.as_str() } else { "" };
-                    ui.label(egui::RichText::new(format!("{prefix}{}", format_input(*input, lang))).color(C_WARN));
-                }
-            });
+            card(
+                ui,
+                lang,
+                &t("⚠ Button conflicts", "⚠ تعارض في الأزرار", lang),
+                &t(
+                    "Only the first of these bindings works. Fix them on the Buttons page.",
+                    "يعمل أول تعيين فقط من هذه. أصلحها من صفحة الأزرار.",
+                    lang,
+                ),
+                |ui| {
+                    for (input, modifier) in &conflicts {
+                        let prefix = if modifier.is_some() {
+                            second.as_str()
+                        } else {
+                            ""
+                        };
+                        ui.label(
+                            egui::RichText::new(format!("{prefix}{}", format_input(*input, lang)))
+                                .color(C_WARN),
+                        );
+                    }
+                },
+            );
         }
 
-        card(ui, lang, &t("Your controller", "أزرار يد التحكم", lang), &t("What each button does right now", "وظيفة كل زر الآن", lang), |ui| {
-            for input in INPUT_ORDER.iter().chain([Input::LeftStick, Input::RightStick].iter()) {
-                if let Some(b) = self.working.bindings.iter().find(|b| b.input == *input && b.modifier.is_none()) {
-                    let action = if matches!(b.action, Action::Modifier(_)) {
-                        t("Hold for the second layer", "اضغط مطولاً للوظائف الإضافية", lang)
-                    } else {
-                        format_action(&b.action, lang)
-                    };
-                    row(ui, lang, &format_input(*input, lang), "", |ui| {
-                        ui.label(egui::RichText::new(action).color(C_ACCENT));
-                    });
+        card(
+            ui,
+            lang,
+            &t("Your controller", "أزرار يد التحكم", lang),
+            &t("What each button does right now", "وظيفة كل زر الآن", lang),
+            |ui| {
+                for input in INPUT_ORDER
+                    .iter()
+                    .chain([Input::LeftStick, Input::RightStick].iter())
+                {
+                    if let Some(b) = self
+                        .working
+                        .bindings
+                        .iter()
+                        .find(|b| b.input == *input && b.modifier.is_none())
+                    {
+                        let action = if matches!(b.action, Action::Modifier(_)) {
+                            t(
+                                "Hold for the second layer",
+                                "اضغط مطولاً للوظائف الإضافية",
+                                lang,
+                            )
+                        } else {
+                            format_action(&b.action, lang)
+                        };
+                        row(ui, lang, &format_input(*input, lang), "", |ui| {
+                            ui.label(egui::RichText::new(action).color(C_ACCENT));
+                        });
+                    }
                 }
-            }
-            ui.separator();
-            row(ui, lang, "Back + Start", "", |ui| {
-                ui.label(egui::RichText::new(t("Turn desktop control on/off", "تشغيل/إيقاف التحكم المكتبي", lang)).color(C_ACCENT));
-            });
-            row(ui, lang, &t("Hold Guide 2.5 s", "اضغط Guide مطولاً 2.5 ث", lang), "", |ui| {
-                ui.label(egui::RichText::new(t("Turn the controller off", "إطفاء يد التحكم", lang)).color(C_ACCENT));
-            });
-        });
+                ui.separator();
+                row(ui, lang, "Back + Start", "", |ui| {
+                    ui.label(
+                        egui::RichText::new(t(
+                            "Turn desktop control on/off",
+                            "تشغيل/إيقاف التحكم المكتبي",
+                            lang,
+                        ))
+                        .color(C_ACCENT),
+                    );
+                });
+                row(
+                    ui,
+                    lang,
+                    &t("Hold Guide 2.5 s", "اضغط Guide مطولاً 2.5 ث", lang),
+                    "",
+                    |ui| {
+                        ui.label(
+                            egui::RichText::new(t(
+                                "Turn the controller off",
+                                "إطفاء يد التحكم",
+                                lang,
+                            ))
+                            .color(C_ACCENT),
+                        );
+                    },
+                );
+            },
+        );
     }
 
     fn page_tutorial(&mut self, ui: &mut egui::Ui, live: &Live) {
@@ -3294,12 +4330,42 @@ impl SettingsApp {
             );
         });
         let steps: [(&str, &str, &str, &str); TUTORIAL_STEPS] = [
-            ("Move the pointer", "حرّك المؤشر", "Push the left stick in any direction.", "ادفع العصا اليسرى في أي اتجاه."),
-            ("Click", "انقر", "Press A to left-click (X right-clicks).", "اضغط A للنقر الأيسر، وX للنقر الأيمن."),
-            ("Scroll", "مرّر", "Push the right stick up or down.", "ادفع العصا اليمنى للأعلى أو الأسفل."),
-            ("Aim precisely", "صوّب بدقة", "Hold LT while moving the left stick to slow the pointer.", "اضغط LT وأنت تحرك العصا اليسرى لإبطاء المؤشر."),
-            ("Type", "اكتب", "Press L3 (click the left stick) to open the keyboard; B closes it.", "اضغط على العصا اليسرى L3 لفتح الكيبورد، وB لإغلاقه."),
-            ("Quick menu", "القائمة السريعة", "Hold Back and press R3 for volume, desktop, screenshot and more.", "اضغط Back مطولاً ثم R3 للصوت وسطح المكتب ولقطة الشاشة وغيرها."),
+            (
+                "Move the pointer",
+                "حرّك المؤشر",
+                "Push the left stick in any direction.",
+                "ادفع العصا اليسرى في أي اتجاه.",
+            ),
+            (
+                "Click",
+                "انقر",
+                "Press A to left-click (X right-clicks).",
+                "اضغط A للنقر الأيسر، وX للنقر الأيمن.",
+            ),
+            (
+                "Scroll",
+                "مرّر",
+                "Push the right stick up or down.",
+                "ادفع العصا اليمنى للأعلى أو الأسفل.",
+            ),
+            (
+                "Aim precisely",
+                "صوّب بدقة",
+                "Hold LT while moving the left stick to slow the pointer.",
+                "اضغط LT وأنت تحرك العصا اليسرى لإبطاء المؤشر.",
+            ),
+            (
+                "Type",
+                "اكتب",
+                "Press L3 (click the left stick) to open the keyboard; B closes it.",
+                "اضغط على العصا اليسرى L3 لفتح الكيبورد، وB لإغلاقه.",
+            ),
+            (
+                "Quick menu",
+                "القائمة السريعة",
+                "Hold Back and press R3 for volume, desktop, screenshot and more.",
+                "اضغط Back مطولاً ثم R3 للصوت وسطح المكتب ولقطة الشاشة وغيرها.",
+            ),
         ];
         for (i, (en, ar_title, en_help, ar_help)) in steps.iter().enumerate() {
             let ok = self.tutorial[i];
@@ -3313,19 +4379,31 @@ impl SettingsApp {
             ui.add_space(4.0);
         }
         if done == TUTORIAL_STEPS {
-            card(ui, lang, &t("🎉 You're all set", "🎉 أصبحت جاهزاً", lang), "", |ui| {
-                ui.label(t(
+            card(
+                ui,
+                lang,
+                &t("🎉 You're all set", "🎉 أصبحت جاهزاً", lang),
+                "",
+                |ui| {
+                    ui.label(t(
                     "Two things to remember: Back + Start turns desktop control on or off (games get the controller back), and holding Guide for 2.5 seconds turns a wireless controller off.",
                     "شيئان للتذكر: Back + Start يشغّل أو يوقف التحكم المكتبي (وتعود اليد للألعاب)، والضغط المطوّل على Guide لمدة 2.5 ثانية يطفئ اليد اللاسلكية.",
                     lang,
                 ));
-            });
+                },
+            );
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button(t("↺ Start over", "↺ البدء من جديد", lang)).clicked() {
+            if ui
+                .button(t("↺ Start over", "↺ البدء من جديد", lang))
+                .clicked()
+            {
                 self.tutorial = [false; TUTORIAL_STEPS];
             }
-            if ui.button(t("Every button →", "كل الأزرار ←", lang)).clicked() {
+            if ui
+                .button(t("Every button →", "كل الأزرار ←", lang))
+                .clicked()
+            {
                 self.page = SettingsPage::Home;
             }
         });
@@ -3333,22 +4411,32 @@ impl SettingsApp {
 
     fn page_pointer(&mut self, ui: &mut egui::Ui, live: &Live) {
         let lang = self.lang;
-        card(ui, lang, &t("Presets", "إعدادات جاهزة", lang), &t("Speed and acceleration only; the rest of the page is left as it is", "السرعة والتسارع فقط؛ بقية الصفحة تبقى كما هي", lang), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (en, ar_str, speed, accel) in [
-                    ("🎯 Precision", "🎯 دقيق", 450.0, 200.0),
-                    ("⚖ Balanced", "⚖ متوازن", 1100.0, 800.0),
-                    ("🖥 Large display", "🖥 شاشات كبيرة", 1800.0, 1200.0),
-                    ("🚀 Fast", "🚀 سريع", 2400.0, 1800.0),
-                ] {
-                    if ui.button(t(en, ar_str, lang)).clicked() {
-                        let m = &mut self.working.mouse;
-                        m.speed = speed;
-                        m.acceleration = accel;
+        card(
+            ui,
+            lang,
+            &t("Presets", "إعدادات جاهزة", lang),
+            &t(
+                "Speed and acceleration only; the rest of the page is left as it is",
+                "السرعة والتسارع فقط؛ بقية الصفحة تبقى كما هي",
+                lang,
+            ),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (en, ar_str, speed, accel) in [
+                        ("🎯 Precision", "🎯 دقيق", 450.0, 200.0),
+                        ("⚖ Balanced", "⚖ متوازن", 1100.0, 800.0),
+                        ("🖥 Large display", "🖥 شاشات كبيرة", 1800.0, 1200.0),
+                        ("🚀 Fast", "🚀 سريع", 2400.0, 1800.0),
+                    ] {
+                        if ui.button(t(en, ar_str, lang)).clicked() {
+                            let m = &mut self.working.mouse;
+                            m.speed = speed;
+                            m.acceleration = accel;
+                        }
                     }
-                }
-            });
-        });
+                });
+            },
+        );
         card(
             ui,
             lang,
@@ -3370,78 +4458,305 @@ impl SettingsApp {
         );
         let m = &mut self.working.mouse;
         card(ui, lang, &t("Speed", "السرعة", lang), "", |ui| {
-            row(ui, lang, &t("Pointer speed", "سرعة المؤشر", lang), &t("Pixels per second at full tilt", "بكسل في الثانية عند أقصى ميل", lang), |ui| {
-                ui.add(egui::Slider::new(&mut m.speed, 50.0..=3000.0).suffix(" px/s"));
-            });
-            row(ui, lang, &t("Acceleration", "التسارع", lang), &t("Extra speed pushed onto the pointer while the stick stays near the edge", "سرعة إضافية تُضاف للمؤشر ما دامت العصا قرب الحافة", lang), |ui| {
-                ui.add(egui::Slider::new(&mut m.acceleration, 0.0..=8000.0).suffix(" px/s"));
-            });
-            row(ui, lang, &t("Acceleration starts at", "يبدأ التسارع عند", lang), &t("Of full deflection; below it the pointer keeps its base speed", "من أقصى ميل؛ وتحته يحافظ المؤشر على سرعته الأساسية", lang), |ui| {
-                ui.add(egui::Slider::new(&mut m.acceleration_threshold, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
-            });
-            row(ui, lang, &t("Horizontal speed", "السرعة الأفقية", lang), &t("0 = same as pointer speed", "0 = مثل سرعة المؤشر", lang), |ui| {
-                ui.add(egui::DragValue::new(&mut m.speed_x).speed(10.0).clamp_range(0.0..=4000.0).suffix(" px/s"));
-            });
-            row(ui, lang, &t("Vertical speed", "السرعة العمودية", lang), &t("0 = same as pointer speed", "0 = مثل سرعة المؤشر", lang), |ui| {
-                ui.add(egui::DragValue::new(&mut m.speed_y).speed(10.0).clamp_range(0.0..=4000.0).suffix(" px/s"));
-            });
+            row(
+                ui,
+                lang,
+                &t("Pointer speed", "سرعة المؤشر", lang),
+                &t(
+                    "Pixels per second at full tilt",
+                    "بكسل في الثانية عند أقصى ميل",
+                    lang,
+                ),
+                |ui| {
+                    ui.add(egui::Slider::new(&mut m.speed, 50.0..=3000.0).suffix(" px/s"));
+                },
+            );
+            row(
+                ui,
+                lang,
+                &t("Acceleration", "التسارع", lang),
+                &t(
+                    "Extra speed pushed onto the pointer while the stick stays near the edge",
+                    "سرعة إضافية تُضاف للمؤشر ما دامت العصا قرب الحافة",
+                    lang,
+                ),
+                |ui| {
+                    ui.add(egui::Slider::new(&mut m.acceleration, 0.0..=8000.0).suffix(" px/s"));
+                },
+            );
+            row(
+                ui,
+                lang,
+                &t("Acceleration starts at", "يبدأ التسارع عند", lang),
+                &t(
+                    "Of full deflection; below it the pointer keeps its base speed",
+                    "من أقصى ميل؛ وتحته يحافظ المؤشر على سرعته الأساسية",
+                    lang,
+                ),
+                |ui| {
+                    ui.add(
+                        egui::Slider::new(&mut m.acceleration_threshold, 0.0..=1.0)
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                    );
+                },
+            );
+            row(
+                ui,
+                lang,
+                &t("Horizontal speed", "السرعة الأفقية", lang),
+                &t("0 = same as pointer speed", "0 = مثل سرعة المؤشر", lang),
+                |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut m.speed_x)
+                            .speed(10.0)
+                            .range(0.0..=4000.0)
+                            .suffix(" px/s"),
+                    );
+                },
+            );
+            row(
+                ui,
+                lang,
+                &t("Vertical speed", "السرعة العمودية", lang),
+                &t("0 = same as pointer speed", "0 = مثل سرعة المؤشر", lang),
+                |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut m.speed_y)
+                            .speed(10.0)
+                            .range(0.0..=4000.0)
+                            .suffix(" px/s"),
+                    );
+                },
+            );
         });
         card(ui, lang, &t("Precision", "الدقة", lang), "", |ui| {
-            row(ui, lang, &t("Sniper mode (LT)", "وضع القناص (LT)", lang), &t("Squeeze LT to slow the pointer for small targets", "اضغط LT لإبطاء المؤشر للأهداف الصغيرة", lang), |ui| {
-                toggle(ui, &mut m.sniper_enabled);
-            });
+            row(
+                ui,
+                lang,
+                &t("Sniper mode (LT)", "وضع القناص (LT)", lang),
+                &t(
+                    "Squeeze LT to slow the pointer for small targets",
+                    "اضغط LT لإبطاء المؤشر للأهداف الصغيرة",
+                    lang,
+                ),
+                |ui| {
+                    toggle(ui, &mut m.sniper_enabled);
+                },
+            );
             if m.sniper_enabled {
-                row(ui, lang, &t("Sniper speed at full squeeze", "سرعة القناص عند الضغط الكامل", lang), &t("Of the pointer speed", "من سرعة المؤشر", lang), |ui| {
-                    ui.add(egui::Slider::new(&mut m.sniper_scale, 0.05..=0.8).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
-                });
+                row(
+                    ui,
+                    lang,
+                    &t(
+                        "Sniper speed at full squeeze",
+                        "سرعة القناص عند الضغط الكامل",
+                        lang,
+                    ),
+                    &t("Of the pointer speed", "من سرعة المؤشر", lang),
+                    |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut m.sniper_scale, 0.05..=0.8)
+                                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                        );
+                    },
+                );
             }
-            row(ui, lang, &t("Smart pointer", "المؤشر الذكي", lang), &t("Slows down over links and buttons; a full push still sweeps past", "يبطئ فوق الروابط والأزرار؛ الدفع الكامل يمر بسرعة", lang), |ui| {
-                toggle(ui, &mut m.smart_pointer);
-            });
+            row(
+                ui,
+                lang,
+                &t("Smart pointer", "المؤشر الذكي", lang),
+                &t(
+                    "Slows down over links and buttons; a full push still sweeps past",
+                    "يبطئ فوق الروابط والأزرار؛ الدفع الكامل يمر بسرعة",
+                    lang,
+                ),
+                |ui| {
+                    toggle(ui, &mut m.smart_pointer);
+                },
+            );
             if m.smart_pointer {
-                row(ui, lang, &t("Speed over a link or button", "السرعة فوق رابط أو زر", lang), &t("Of the pointer speed", "من سرعة المؤشر", lang), |ui| {
-                    ui.add(egui::Slider::new(&mut m.smart_pointer_speed, 0.15..=0.9).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
-                });
+                row(
+                    ui,
+                    lang,
+                    &t("Speed over a link or button", "السرعة فوق رابط أو زر", lang),
+                    &t("Of the pointer speed", "من سرعة المؤشر", lang),
+                    |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut m.smart_pointer_speed, 0.15..=0.9)
+                                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                        );
+                    },
+                );
             }
-            row(ui, lang, &t("Fine movement at full tilt", "حركة دقيقة عند أقصى ميل", lang), &t("Pushing the stick all the way becomes fine movement", "دفع العصا للنهاية يتحول لحركة دقيقة", lang), |ui| {
-                toggle(ui, &mut m.altsnap_enabled);
-            });
+            row(
+                ui,
+                lang,
+                &t(
+                    "Fine movement at full tilt",
+                    "حركة دقيقة عند أقصى ميل",
+                    lang,
+                ),
+                &t(
+                    "Pushing the stick all the way becomes fine movement",
+                    "دفع العصا للنهاية يتحول لحركة دقيقة",
+                    lang,
+                ),
+                |ui| {
+                    toggle(ui, &mut m.altsnap_enabled);
+                },
+            );
             if m.altsnap_enabled {
-                row(ui, lang, &t("Starts at", "يبدأ عند", lang), &t("Of full deflection", "من أقصى ميل", lang), |ui| {
-                    ui.add(egui::Slider::new(&mut m.altsnap_zone, 1000.0..=32000.0).custom_formatter(|v, _| stick_pct(v)));
-                });
-                row(ui, lang, &t("Fine movement speed", "سرعة الحركة الدقيقة", lang), &t("Of the pointer speed", "من سرعة المؤشر", lang), |ui| {
-                    ui.add(egui::Slider::new(&mut m.altsnap_speed, 0.05..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
-                });
+                row(
+                    ui,
+                    lang,
+                    &t("Starts at", "يبدأ عند", lang),
+                    &t("Of full deflection", "من أقصى ميل", lang),
+                    |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut m.altsnap_zone, 1000.0..=32000.0)
+                                .custom_formatter(|v, _| stick_pct(v)),
+                        );
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &t("Fine movement speed", "سرعة الحركة الدقيقة", lang),
+                    &t("Of the pointer speed", "من سرعة المؤشر", lang),
+                    |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut m.altsnap_speed, 0.05..=1.0)
+                                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                        );
+                    },
+                );
             }
         });
-        card(ui, lang, &t("Stick curve", "منحنى العصا", lang), &t("Advanced shaping of the stick response", "تشكيل متقدم لاستجابة العصا", lang), |ui| {
-            row(ui, lang, &t("8-way gate near centre", "قفل 8 اتجاهات قرب المركز", lang), &t("Stops slow diagonal drift; 0 = free analog", "يمنع الانحراف القطري البطيء؛ 0 = حركة حرة", lang), |ui| {
-                ui.add(egui::Slider::new(&mut m.diagonal_range, 0.0..=100.0).suffix("%"));
-            });
-            row(ui, lang, &t("Cruise zone", "منطقة الاندفاع", lang), &t("Holding past this speeds up over time; 0 = the whole stick", "التثبيت بعدها يزيد السرعة تدريجياً؛ 0 = العصا كلها", lang), |ui| {
-                ui.add(egui::Slider::new(&mut m.modifier_zone, 0.0..=32767.0).custom_formatter(|v, _| stick_pct(v)));
-            });
-            row(ui, lang, &t("Max zone", "منطقة التشبع", lang), &t("Deflection that counts as full speed", "الميل الذي يُعتبر سرعة كاملة", lang), |ui| {
-                ui.add(egui::Slider::new(&mut m.max_zone, 8000.0..=32767.0).custom_formatter(|v, _| stick_pct(v)));
-            });
-        });
+        card(
+            ui,
+            lang,
+            &t("Stick curve", "منحنى العصا", lang),
+            &t(
+                "Advanced shaping of the stick response",
+                "تشكيل متقدم لاستجابة العصا",
+                lang,
+            ),
+            |ui| {
+                row(
+                    ui,
+                    lang,
+                    &t("8-way gate near centre", "قفل 8 اتجاهات قرب المركز", lang),
+                    &t(
+                        "Stops slow diagonal drift; 0 = free analog",
+                        "يمنع الانحراف القطري البطيء؛ 0 = حركة حرة",
+                        lang,
+                    ),
+                    |ui| {
+                        ui.add(egui::Slider::new(&mut m.diagonal_range, 0.0..=100.0).suffix("%"));
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &t("Cruise zone", "منطقة الاندفاع", lang),
+                    &t(
+                        "Holding past this speeds up over time; 0 = the whole stick",
+                        "التثبيت بعدها يزيد السرعة تدريجياً؛ 0 = العصا كلها",
+                        lang,
+                    ),
+                    |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut m.modifier_zone, 0.0..=32767.0)
+                                .custom_formatter(|v, _| stick_pct(v)),
+                        );
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &t("Max zone", "منطقة التشبع", lang),
+                    &t(
+                        "Deflection that counts as full speed",
+                        "الميل الذي يُعتبر سرعة كاملة",
+                        lang,
+                    ),
+                    |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut m.max_zone, 8000.0..=32767.0)
+                                .custom_formatter(|v, _| stick_pct(v)),
+                        );
+                    },
+                );
+            },
+        );
         card(ui, lang, &t("Scrolling", "التمرير", lang), "", |ui| {
-            row(ui, lang, &t("Scroll speed", "سرعة التمرير", lang), &t("Wheel ticks per second at full tilt", "نبضات العجلة في الثانية عند أقصى ميل", lang), |ui| {
-                ui.add(egui::Slider::new(&mut m.wheel_speed, 0.0..=20000.0).suffix(" ticks/s"));
-            });
-            row(ui, lang, &t("Horizontal scroll speed", "سرعة التمرير الأفقي", lang), &t("0 = 80% of scroll speed", "0 = 80% من سرعة التمرير", lang), |ui| {
-                ui.add(egui::DragValue::new(&mut m.wheel_speed_x).speed(10.0).clamp_range(0.0..=20000.0).suffix(" ticks/s"));
-            });
-            row(ui, lang, &t("Vertical scroll speed", "سرعة التمرير العمودي", lang), &t("0 = same as scroll speed", "0 = مثل سرعة التمرير", lang), |ui| {
-                ui.add(egui::DragValue::new(&mut m.wheel_speed_y).speed(10.0).clamp_range(0.0..=20000.0).suffix(" ticks/s"));
-            });
-            row(ui, lang, &t("Lock to 4 directions", "تثبيت على 4 اتجاهات", lang), &t("Scroll straight up/down or left/right", "تمرير مستقيم للأعلى/الأسفل أو اليمين/اليسار", lang), |ui| {
-                toggle(ui, &mut m.scroll_four_way);
-            });
-            row(ui, lang, &t("Invert vertical scrolling", "عكس التمرير العمودي", lang), &t("Turn on if pushing up scrolls down", "فعّلها إذا كان الدفع للأعلى ينزل الصفحة", lang), |ui| {
-                toggle(ui, &mut m.scroll_flip_y);
-            });
+            row(
+                ui,
+                lang,
+                &t("Scroll speed", "سرعة التمرير", lang),
+                &t(
+                    "Wheel ticks per second at full tilt",
+                    "نبضات العجلة في الثانية عند أقصى ميل",
+                    lang,
+                ),
+                |ui| {
+                    ui.add(egui::Slider::new(&mut m.wheel_speed, 0.0..=20000.0).suffix(" ticks/s"));
+                },
+            );
+            row(
+                ui,
+                lang,
+                &t("Horizontal scroll speed", "سرعة التمرير الأفقي", lang),
+                &t("0 = 80% of scroll speed", "0 = 80% من سرعة التمرير", lang),
+                |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut m.wheel_speed_x)
+                            .speed(10.0)
+                            .range(0.0..=20000.0)
+                            .suffix(" ticks/s"),
+                    );
+                },
+            );
+            row(
+                ui,
+                lang,
+                &t("Vertical scroll speed", "سرعة التمرير العمودي", lang),
+                &t("0 = same as scroll speed", "0 = مثل سرعة التمرير", lang),
+                |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut m.wheel_speed_y)
+                            .speed(10.0)
+                            .range(0.0..=20000.0)
+                            .suffix(" ticks/s"),
+                    );
+                },
+            );
+            row(
+                ui,
+                lang,
+                &t("Lock to 4 directions", "تثبيت على 4 اتجاهات", lang),
+                &t(
+                    "Scroll straight up/down or left/right",
+                    "تمرير مستقيم للأعلى/الأسفل أو اليمين/اليسار",
+                    lang,
+                ),
+                |ui| {
+                    toggle(ui, &mut m.scroll_four_way);
+                },
+            );
+            row(
+                ui,
+                lang,
+                &t("Invert vertical scrolling", "عكس التمرير العمودي", lang),
+                &t(
+                    "Turn on if pushing up scrolls down",
+                    "فعّلها إذا كان الدفع للأعلى ينزل الصفحة",
+                    lang,
+                ),
+                |ui| {
+                    toggle(ui, &mut m.scroll_flip_y);
+                },
+            );
         });
     }
 
@@ -3449,23 +4764,30 @@ impl SettingsApp {
         let lang = self.lang;
         let s = &mut self.working.altsnap;
 
-        card(ui, lang, &t("Window Management", "إدارة النوافذ", lang),
-            &t("Move, resize, snap and arrange windows with the controller",
-               "تحريك وتغيير حجم ومحاذاة وترتيب النوافذ بيد التحكم", lang), |ui| {
-            row(ui, lang, &t("Window control", "التحكم بالنوافذ", lang),
+        card(
+            ui,
+            lang,
+            &t("Window Management", "إدارة النوافذ", lang),
+            &t(
+                "Move, resize, snap and arrange windows with the controller",
+                "تحريك وتغيير حجم ومحاذاة وترتيب النوافذ بيد التحكم",
+                lang,
+            ),
+            |ui| {
+                row(ui, lang, &t("Window control", "التحكم بالنوافذ", lang),
                 &t("Hold LB + RB: right stick moves, left stick resizes, D-pad snaps. The same move and resize can also be bound to the second layer",
                    "اضغط LB + RB معاً: العصا اليمنى للتحريك، واليسرى لتغيير الحجم، والأسهم للمحاذاة. ويمكن أيضاً تعيين التحريك وتغيير الحجم على الوظائف الإضافية", lang), |ui| {
                 toggle(ui, &mut s.enabled);
             });
-            if s.enabled {
-                row(ui, lang, &t("Let a physical mouse & keyboard use window control too", "السماح للماوس ولوحة المفاتيح بالتحكم بالنوافذ أيضاً", lang),
+                if s.enabled {
+                    row(ui, lang, &t("Let a physical mouse & keyboard use window control too", "السماح للماوس ولوحة المفاتيح بالتحكم بالنوافذ أيضاً", lang),
                     &t("Off = controller only. Leave off if you already run AltSnap or PowerToys", "معطّل = يد التحكم فقط. اتركه معطّلاً إذا كنت تستخدم AltSnap أو PowerToys", lang), |ui| {
                     toggle(ui, &mut s.allow_physical_input);
                 });
-                if s.allow_physical_input {
-                    row(ui, lang, &t("Mouse activation modifier", "زر التفعيل للماوس", lang),
+                    if s.allow_physical_input {
+                        row(ui, lang, &t("Mouse activation modifier", "زر التفعيل للماوس", lang),
                         &t("Keyboard key held while clicking or dragging with the mouse (Alt is the AltSnap default)", "الزر المضغوط على لوحة المفاتيح أثناء النقر أو السحب بالماوس (Alt هو الافتراضي)", lang), |ui| {
-                        egui::ComboBox::from_id_source("altsnap_mod_select")
+                        egui::ComboBox::from_id_salt("altsnap_mod_select")
                             .selected_text(&s.modifier)
                             .show_ui(ui, |ui| {
                                 for m in ["Alt", "Win", "Ctrl", "Shift"] {
@@ -3475,9 +4797,10 @@ impl SettingsApp {
                                 }
                             });
                     });
+                    }
                 }
-            }
-        });
+            },
+        );
 
         ui.add_enabled_ui(s.enabled, |ui| {
             card(ui, lang, &t("Magnetic Edge Snapping", "المحاذاة المغناطيسية للحواف", lang),
@@ -3506,8 +4829,13 @@ impl SettingsApp {
             });
         });
 
-        card(ui, lang, &t("Window Shortcuts Reference", "دليل اختصارات النوافذ", lang), "", |ui| {
-            ui.label(t(
+        card(
+            ui,
+            lang,
+            &t("Window Shortcuts Reference", "دليل اختصارات النوافذ", lang),
+            "",
+            |ui| {
+                ui.label(t(
                 "• Hold LB + RB: window mode — right stick moves, left stick resizes\n\
                  • Window mode: A pin · B close · X roll up · Y cycle transparency · Start maximize/restore\n\
                  • Window mode: D-pad ←/→ snap left/right · ↑/↓ maximize/minimize\n\
@@ -3522,106 +4850,330 @@ impl SettingsApp {
                  • الماوس (عند تفعيله): زر التعديل + السحب للتحريك، والسحب الأيمن لتغيير الحجم، والعجلة للشفافية",
                 lang
             ));
-        });
+            },
+        );
     }
 
     fn page_controller(&mut self, ui: &mut egui::Ui, live: &Live) {
         let lang = self.lang;
-        card(ui, lang, &t("Supported controllers", "أيادي التحكم المدعومة", lang), &t("No extra drivers needed", "بدون تعريفات إضافية", lang), |ui| {
-            for (name, how) in [
-                ("Xbox Series / One / 360", t("XInput, with vibration and battery", "XInput مع الاهتزاز والبطارية", lang)),
-                ("PlayStation 5 (DualSense, Edge)", t("Analog triggers; PS = Guide", "زنادات تناظرية؛ زر PS = Guide", lang)),
-                ("PlayStation 4 (DualShock 4)", t("Analog triggers; PS = Guide", "زنادات تناظرية؛ زر PS = Guide", lang)),
-                ("Nintendo Switch Pro", t("Buttons by position (bottom = A)", "الأزرار حسب مكانها (السفلي = A)", lang)),
-                (&*t("Other USB / Bluetooth gamepads", "أيادٍ أخرى USB / بلوتوث", lang), t("Standard layout", "التخطيط القياسي", lang)),
-            ] {
-                row(ui, lang, name, "", |ui| {
-                    ui.label(egui::RichText::new(how).color(C_DIM));
-                });
-            }
-            ui.label(egui::RichText::new(t(
+        card(
+            ui,
+            lang,
+            &t("Supported controllers", "أيادي التحكم المدعومة", lang),
+            &t("No extra drivers needed", "بدون تعريفات إضافية", lang),
+            |ui| {
+                for (name, how) in [
+                    (
+                        "Xbox Series / One / 360",
+                        t(
+                            "XInput, with vibration and battery",
+                            "XInput مع الاهتزاز والبطارية",
+                            lang,
+                        ),
+                    ),
+                    (
+                        "PlayStation 5 (DualSense, Edge)",
+                        t(
+                            "Analog triggers; PS = Guide",
+                            "زنادات تناظرية؛ زر PS = Guide",
+                            lang,
+                        ),
+                    ),
+                    (
+                        "PlayStation 4 (DualShock 4)",
+                        t(
+                            "Analog triggers; PS = Guide",
+                            "زنادات تناظرية؛ زر PS = Guide",
+                            lang,
+                        ),
+                    ),
+                    (
+                        "Nintendo Switch Pro",
+                        t(
+                            "Buttons by position (bottom = A)",
+                            "الأزرار حسب مكانها (السفلي = A)",
+                            lang,
+                        ),
+                    ),
+                    (
+                        &*t(
+                            "Other USB / Bluetooth gamepads",
+                            "أيادٍ أخرى USB / بلوتوث",
+                            lang,
+                        ),
+                        t("Standard layout", "التخطيط القياسي", lang),
+                    ),
+                ] {
+                    row(ui, lang, name, "", |ui| {
+                        ui.label(egui::RichText::new(how).color(C_DIM));
+                    });
+                }
+                ui.label(egui::RichText::new(t(
                 "An Xbox-type pad is used first when several are connected. Vibration and battery level are available on Xbox-type pads only.",
                 "عند توصيل أكثر من يد تُستخدم يد Xbox أولاً. الاهتزاز ومستوى البطارية متاحان في أيادي Xbox فقط.",
                 lang,
             )).small().color(C_DIM));
-        });
+            },
+        );
 
-        card(ui, lang, &t("Live input", "الإدخال المباشر", lang), &if live.name.is_empty() { t("Press buttons and move the sticks to test them", "اضغط الأزرار وحرك العصي لاختبارها", lang) } else { format!("{} · {}", live.name, t("press buttons and move the sticks", "اضغط الأزرار وحرك العصي", lang)) }, |ui| {
-            let Some(pad) = live.pad else {
-                ui.label(egui::RichText::new(t("Connect a controller to see its input.", "وصّل يد التحكم لرؤية الإدخال.", lang)).color(C_DIM));
-                return;
-            };
-            ui.horizontal_wrapped(|ui| {
-                let b = pad.wButtons;
-                for (name, bit) in [
-                    ("A", 0x1000), ("B", 0x2000), ("X", 0x4000), ("Y", 0x8000), ("LB", 0x0100), ("RB", 0x0200),
-                    ("L3", 0x0040), ("R3", 0x0080), ("↑", 0x0001), ("↓", 0x0002), ("←", 0x0004), ("→", 0x0008),
-                    ("Back", 0x0020), ("Start", 0x0010), ("Guide", 0x0400),
-                ] {
-                    let down = b & bit != 0;
-                    pill(ui, name, if down { C_ACCENT } else { C_DIM });
-                }
-            });
-            ui.add_space(6.0);
-            for (name, value) in [("LT", pad.bLeftTrigger), ("RT", pad.bRightTrigger)] {
-                ui.horizontal(|ui| {
-                    ui.label(name);
-                    ui.add(egui::ProgressBar::new(value as f32 / 255.0).desired_width(260.0).fill(C_ACCENT).text(format!("{:.0}%", value as f32 / 2.55)));
+        card(
+            ui,
+            lang,
+            &t("Live input", "الإدخال المباشر", lang),
+            &if live.name.is_empty() {
+                t(
+                    "Press buttons and move the sticks to test them",
+                    "اضغط الأزرار وحرك العصي لاختبارها",
+                    lang,
+                )
+            } else {
+                format!(
+                    "{} · {}",
+                    live.name,
+                    t(
+                        "press buttons and move the sticks",
+                        "اضغط الأزرار وحرك العصي",
+                        lang
+                    )
+                )
+            },
+            |ui| {
+                let Some(pad) = live.pad else {
+                    ui.label(
+                        egui::RichText::new(t(
+                            "Connect a controller to see its input.",
+                            "وصّل يد التحكم لرؤية الإدخال.",
+                            lang,
+                        ))
+                        .color(C_DIM),
+                    );
+                    return;
+                };
+                ui.horizontal_wrapped(|ui| {
+                    let b = pad.wButtons;
+                    for (name, bit) in [
+                        ("A", 0x1000),
+                        ("B", 0x2000),
+                        ("X", 0x4000),
+                        ("Y", 0x8000),
+                        ("LB", 0x0100),
+                        ("RB", 0x0200),
+                        ("L3", 0x0040),
+                        ("R3", 0x0080),
+                        ("↑", 0x0001),
+                        ("↓", 0x0002),
+                        ("←", 0x0004),
+                        ("→", 0x0008),
+                        ("Back", 0x0020),
+                        ("Start", 0x0010),
+                        ("Guide", 0x0400),
+                    ] {
+                        let down = b & bit != 0;
+                        pill(ui, name, if down { C_ACCENT } else { C_DIM });
+                    }
                 });
-            }
-            // Always left stick on the left, like the physical controller.
-            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 180.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                stick_preview(ui, &t("Left stick", "العصا اليسرى", lang), pad.sThumbLX, pad.sThumbLY, self.working.controller.left_stick_dead_zone, lang);
-                stick_preview(ui, &t("Right stick", "العصا اليمنى", lang), pad.sThumbRX, pad.sThumbRY, self.working.controller.right_stick_dead_zone, lang);
-            });
-        });
+                ui.add_space(6.0);
+                for (name, value) in [("LT", pad.bLeftTrigger), ("RT", pad.bRightTrigger)] {
+                    ui.horizontal(|ui| {
+                        ui.label(name);
+                        ui.add(
+                            egui::ProgressBar::new(value as f32 / 255.0)
+                                .desired_width(260.0)
+                                .fill(C_ACCENT)
+                                .text(format!("{:.0}%", value as f32 / 2.55)),
+                        );
+                    });
+                }
+                // Always left stick on the left, like the physical controller.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 180.0),
+                    egui::Layout::left_to_right(egui::Align::Min),
+                    |ui| {
+                        stick_preview(
+                            ui,
+                            &t("Left stick", "العصا اليسرى", lang),
+                            pad.sThumbLX,
+                            pad.sThumbLY,
+                            self.working.controller.left_stick_dead_zone,
+                            lang,
+                        );
+                        stick_preview(
+                            ui,
+                            &t("Right stick", "العصا اليمنى", lang),
+                            pad.sThumbRX,
+                            pad.sThumbRY,
+                            self.working.controller.right_stick_dead_zone,
+                            lang,
+                        );
+                    },
+                );
+            },
+        );
 
         self.mapping_card(ui);
 
         let slot = live.slot;
-        card(ui, lang, &t("Drift calibration", "معايرة الانجراف", lang), &t("Leave both sticks untouched for 4 seconds; we suggest dead zones", "اترك العصيين دون لمس 4 ثوانٍ وسنقترح مناطق الخمول", lang), |ui| {
-            if let Some((started, _)) = &self.calibration {
-                ui.add(egui::ProgressBar::new((started.elapsed().as_secs_f32() / 4.0).min(1.0)).fill(C_ACCENT).text(t("Keep both sticks released", "اترك العصيين ثابتتين", lang)));
-                if ui.button(t("Cancel", "إلغاء", lang)).clicked() {
-                    self.calibration = None;
-                }
-            } else if ui.add_enabled(live.pad.is_some(), accent_button(t("Measure stick drift", "قياس الانجراف", lang))).clicked() {
-                self.calibration_result = None;
-                self.calibration = Some((Instant::now(), crate::calibration::RestCalibration::new(slot)));
-            }
-            if let Some((_, [left, right])) = self.calibration_result {
-                ui.label(format!("{}: {left} · {right}", t("Suggested dead zones (left · right)", "مناطق الخمول المقترحة (يسار · يمين)", lang)));
-                if ui.button(t("Use suggested dead zones", "استخدام القيم المقترحة", lang)).clicked() {
-                    self.working.controller.left_stick_dead_zone = left;
-                    self.working.controller.right_stick_dead_zone = right;
+        card(
+            ui,
+            lang,
+            &t("Drift calibration", "معايرة الانجراف", lang),
+            &t(
+                "Leave both sticks untouched for 4 seconds; we suggest dead zones",
+                "اترك العصيين دون لمس 4 ثوانٍ وسنقترح مناطق الخمول",
+                lang,
+            ),
+            |ui| {
+                if let Some((started, _)) = &self.calibration {
+                    ui.add(
+                        egui::ProgressBar::new((started.elapsed().as_secs_f32() / 4.0).min(1.0))
+                            .fill(C_ACCENT)
+                            .text(t("Keep both sticks released", "اترك العصيين ثابتتين", lang)),
+                    );
+                    if ui.button(t("Cancel", "إلغاء", lang)).clicked() {
+                        self.calibration = None;
+                    }
+                } else if ui
+                    .add_enabled(
+                        live.pad.is_some(),
+                        accent_button(t("Measure stick drift", "قياس الانجراف", lang)),
+                    )
+                    .clicked()
+                {
                     self.calibration_result = None;
+                    self.calibration = Some((
+                        Instant::now(),
+                        crate::calibration::RestCalibration::new(slot),
+                    ));
                 }
-            }
-        });
+                if let Some((_, [left, right])) = self.calibration_result {
+                    ui.label(format!(
+                        "{}: {left} · {right}",
+                        t(
+                            "Suggested dead zones (left · right)",
+                            "مناطق الخمول المقترحة (يسار · يمين)",
+                            lang
+                        )
+                    ));
+                    if ui
+                        .button(t(
+                            "Use suggested dead zones",
+                            "استخدام القيم المقترحة",
+                            lang,
+                        ))
+                        .clicked()
+                    {
+                        self.working.controller.left_stick_dead_zone = left;
+                        self.working.controller.right_stick_dead_zone = right;
+                        self.calibration_result = None;
+                    }
+                }
+            },
+        );
 
         let c = &mut self.working.controller;
-        card(ui, lang, &t("Sensitivity", "الحساسية", lang), "", |ui| {
-            row(ui, lang, &t("Left stick dead zone", "منطقة خمول العصا اليسرى", lang), &t("Higher ignores more drift", "القيمة الأعلى تتجاهل انجرافاً أكثر", lang), |ui| {
-                ui.add(egui::Slider::new(&mut c.left_stick_dead_zone, 0..=20000).custom_formatter(|v, _| stick_pct(v)));
-            });
-            row(ui, lang, &t("Right stick dead zone", "منطقة خمول العصا اليمنى", lang), &t("Higher ignores more drift", "القيمة الأعلى تتجاهل انجرافاً أكثر", lang), |ui| {
-                ui.add(egui::Slider::new(&mut c.right_stick_dead_zone, 0..=20000).custom_formatter(|v, _| stick_pct(v)));
-            });
-            row(ui, lang, &t("Trigger press point", "نقطة ضغط الزناد", lang), &t("How far LT/RT must travel to count as pressed", "المسافة اللازمة لاعتبار LT/RT مضغوطاً", lang), |ui| {
-                ui.add(egui::Slider::new(&mut c.trigger_threshold, 5..=250).custom_formatter(|v, _| trigger_pct(v)));
-            });
-            row(ui, lang, &t("Controller slot", "منفذ يد التحكم", lang), &t("Another connected pad is picked automatically", "يتم اختيار يد أخرى متصلة تلقائياً", lang), |ui| {
-                ui.add(egui::Slider::new(&mut c.controller_index, 0..=3));
-            });
-        });
-        card(ui, lang, &t("Feedback", "التنبيهات", lang), "", |ui| {
-            row(ui, lang, &t("Vibration feedback", "الاهتزاز عند الضغط", lang), &t("Short taps on clicks and shortcuts", "اهتزازات قصيرة عند النقر والاختصارات", lang), |ui| {
-                toggle(ui, &mut self.working.controller.haptic_feedback);
-            });
-            row(ui, lang, &t("Low battery warning", "تنبيه البطارية المنخفضة", lang), &t("Notify once when a wireless pad runs low", "تنبيه مرة واحدة عند انخفاض بطارية اليد اللاسلكية", lang), |ui| {
-                toggle(ui, &mut self.working.low_battery_warning);
-            });
-        });
+        card(
+            ui,
+            lang,
+            &t("Sensitivity", "الحساسية", lang),
+            "",
+            |ui| {
+                row(
+                    ui,
+                    lang,
+                    &t("Left stick dead zone", "منطقة خمول العصا اليسرى", lang),
+                    &t(
+                        "Higher ignores more drift",
+                        "القيمة الأعلى تتجاهل انجرافاً أكثر",
+                        lang,
+                    ),
+                    |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut c.left_stick_dead_zone, 0..=20000)
+                                .custom_formatter(|v, _| stick_pct(v)),
+                        );
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &t("Right stick dead zone", "منطقة خمول العصا اليمنى", lang),
+                    &t(
+                        "Higher ignores more drift",
+                        "القيمة الأعلى تتجاهل انجرافاً أكثر",
+                        lang,
+                    ),
+                    |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut c.right_stick_dead_zone, 0..=20000)
+                                .custom_formatter(|v, _| stick_pct(v)),
+                        );
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &t("Trigger press point", "نقطة ضغط الزناد", lang),
+                    &t(
+                        "How far LT/RT must travel to count as pressed",
+                        "المسافة اللازمة لاعتبار LT/RT مضغوطاً",
+                        lang,
+                    ),
+                    |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut c.trigger_threshold, 5..=250)
+                                .custom_formatter(|v, _| trigger_pct(v)),
+                        );
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &t("Controller slot", "منفذ يد التحكم", lang),
+                    &t(
+                        "Another connected pad is picked automatically",
+                        "يتم اختيار يد أخرى متصلة تلقائياً",
+                        lang,
+                    ),
+                    |ui| {
+                        ui.add(egui::Slider::new(&mut c.controller_index, 0..=3));
+                    },
+                );
+            },
+        );
+        card(
+            ui,
+            lang,
+            &t("Feedback", "التنبيهات", lang),
+            "",
+            |ui| {
+                row(
+                    ui,
+                    lang,
+                    &t("Vibration feedback", "الاهتزاز عند الضغط", lang),
+                    &t(
+                        "Short taps on clicks and shortcuts",
+                        "اهتزازات قصيرة عند النقر والاختصارات",
+                        lang,
+                    ),
+                    |ui| {
+                        toggle(ui, &mut self.working.controller.haptic_feedback);
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &t("Low battery warning", "تنبيه البطارية المنخفضة", lang),
+                    &t(
+                        "Notify once when a wireless pad runs low",
+                        "تنبيه مرة واحدة عند انخفاض بطارية اليد اللاسلكية",
+                        lang,
+                    ),
+                    |ui| {
+                        toggle(ui, &mut self.working.low_battery_warning);
+                    },
+                );
+            },
+        );
     }
 
     /// Teach the app the buttons of a controller it does not know.
@@ -3632,7 +5184,10 @@ impl SettingsApp {
                 Some(raw) => wizard.observe(&raw),
                 None => {
                     self.wizard = None;
-                    self.say("The controller was disconnected; mapping cancelled", "انفصلت يد التحكم؛ أُلغي الربط");
+                    self.say(
+                        "The controller was disconnected; mapping cancelled",
+                        "انفصلت يد التحكم؛ أُلغي الربط",
+                    );
                     return;
                 }
             }
@@ -3717,11 +5272,16 @@ impl SettingsApp {
             self.wizard = None;
         }
         if let Some(learned) = finished {
-            self.working.custom_pad_layouts.retain(|o| !(o.vendor == learned.vendor && o.product == learned.product));
+            self.working
+                .custom_pad_layouts
+                .retain(|o| !(o.vendor == learned.vendor && o.product == learned.product));
             self.working.custom_pad_layouts.push(learned);
             self.wizard = None;
             if self.commit() {
-                self.say("Layout saved; the controller uses it now", "تم حفظ التخطيط؛ اليد تستخدمه الآن");
+                self.say(
+                    "Layout saved; the controller uses it now",
+                    "تم حفظ التخطيط؛ اليد تستخدمه الآن",
+                );
             }
         }
     }
@@ -3729,78 +5289,267 @@ impl SettingsApp {
     fn page_keyboard(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         let k = &mut self.working.keyboard;
-        card(ui, lang, &t("Placement", "المكان والحجم", lang), "", |ui| {
-            row(ui, lang, &t("Position", "المكان", lang), &t("Edge of the active monitor", "حافة الشاشة النشطة", lang), |ui| {
-                use crate::config::KeyboardPosition as KP;
-                let options = [
-                    (KP::Bottom, t("Bottom", "أسفل", lang)),
-                    (KP::FloatBottom, t("Floating", "عائم", lang)),
-                    (KP::Top, t("Top", "أعلى", lang)),
-                    (KP::Left, t("Left", "يسار", lang)),
-                    (KP::Right, t("Right", "يمين", lang)),
-                    (KP::Custom, t("Where I left it", "آخر مكان وضعته فيه", lang)),
-                ];
-                let current = options.iter().find(|(v, _)| *v == k.position).map(|(_, l)| l.clone()).unwrap_or_default();
-                egui::ComboBox::from_id_source("kb_pos").selected_text(current).width(200.0).show_ui(ui, |ui| {
-                    for (v, label) in options {
-                        ui.selectable_value(&mut k.position, v, label);
-                    }
-                });
-            });
-            row(ui, lang, &t("Size", "الحجم", lang), "", |ui| {
-                ui.add(egui::Slider::new(&mut k.scale, crate::config::KB_SCALE_MIN..=crate::config::KB_SCALE_MAX).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
-            });
-            row(ui, lang, &t("Remember where I move it", "تذكر المكان الذي أنقله إليه", lang), &t("R3 or drag to move; kept after restart", "R3 أو السحب للنقل؛ يبقى بعد إعادة التشغيل", lang), |ui| {
-                toggle(ui, &mut k.remember_position);
-            });
-            if k.last_position.is_some() {
-                row(ui, lang, &t("Saved position", "المكان المحفوظ", lang), "", |ui| {
-                    if ui.button(t("Forget it", "نسيان المكان", lang)).clicked() {
-                        k.last_position = None;
-                    }
-                });
-            }
-            row(ui, lang, &t("Avoid the text cursor", "تجنب مؤشر الكتابة", lang), &t("Move to the top when typing near the bottom", "الانتقال للأعلى عند الكتابة قرب الأسفل", lang), |ui| {
-                toggle(ui, &mut k.smart_caret_avoidance);
-            });
-        });
+        card(
+            ui,
+            lang,
+            &t("Placement", "المكان والحجم", lang),
+            "",
+            |ui| {
+                row(
+                    ui,
+                    lang,
+                    &t("Position", "المكان", lang),
+                    &t("Edge of the active monitor", "حافة الشاشة النشطة", lang),
+                    |ui| {
+                        use crate::config::KeyboardPosition as KP;
+                        let options = [
+                            (KP::Bottom, t("Bottom", "أسفل", lang)),
+                            (KP::FloatBottom, t("Floating", "عائم", lang)),
+                            (KP::Top, t("Top", "أعلى", lang)),
+                            (KP::Left, t("Left", "يسار", lang)),
+                            (KP::Right, t("Right", "يمين", lang)),
+                            (KP::Custom, t("Where I left it", "آخر مكان وضعته فيه", lang)),
+                        ];
+                        let current = options
+                            .iter()
+                            .find(|(v, _)| *v == k.position)
+                            .map(|(_, l)| l.clone())
+                            .unwrap_or_default();
+                        egui::ComboBox::from_id_salt("kb_pos")
+                            .selected_text(current)
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                for (v, label) in options {
+                                    ui.selectable_value(&mut k.position, v, label);
+                                }
+                            });
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &t("Size preset", "أحجام جاهزة", lang),
+                    "",
+                    |ui| {
+                        let options = [
+                            (0.75, "Small", "صغير"),
+                            (1.0, "Medium", "متوسط"),
+                            (1.25, "Large", "كبير"),
+                            (1.5, "Extra large", "كبير جدًا"),
+                        ];
+                        let selected = options
+                            .iter()
+                            .find(|(scale, _, _)| (k.scale - *scale).abs() < 0.001)
+                            .map(|(_, en, ar)| t(en, ar, lang))
+                            .unwrap_or_else(|| t("Custom", "مخصص", lang));
+                        egui::ComboBox::from_id_salt("kb_size_preset")
+                            .selected_text(selected)
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                for (scale, en, ar) in options {
+                                    ui.selectable_value(&mut k.scale, scale, t(en, ar, lang));
+                                }
+                            });
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &t("Custom size", "تخصيص الحجم", lang),
+                    "",
+                    |ui| {
+                        ui.add(
+                            egui::Slider::new(
+                                &mut k.scale,
+                                crate::config::KB_SCALE_MIN..=crate::config::KB_SCALE_MAX,
+                            )
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                        );
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &t(
+                        "Remember where I move it",
+                        "تذكر المكان الذي أنقله إليه",
+                        lang,
+                    ),
+                    &t(
+                        "R3 or drag to move; kept after restart",
+                        "R3 أو السحب للنقل؛ يبقى بعد إعادة التشغيل",
+                        lang,
+                    ),
+                    |ui| {
+                        toggle(ui, &mut k.remember_position);
+                    },
+                );
+                if k.last_position.is_some() {
+                    row(
+                        ui,
+                        lang,
+                        &t("Saved position", "المكان المحفوظ", lang),
+                        "",
+                        |ui| {
+                            if ui.button(t("Forget it", "نسيان المكان", lang)).clicked()
+                            {
+                                k.last_position = None;
+                            }
+                        },
+                    );
+                }
+                row(
+                    ui,
+                    lang,
+                    &t("Avoid the text cursor", "تجنب مؤشر الكتابة", lang),
+                    &t(
+                        "Move to the top when typing near the bottom",
+                        "الانتقال للأعلى عند الكتابة قرب الأسفل",
+                        lang,
+                    ),
+                    |ui| {
+                        toggle(ui, &mut k.smart_caret_avoidance);
+                    },
+                );
+            },
+        );
         card(ui, lang, &t("Typing", "الكتابة", lang), "", |ui| {
-            row(ui, lang, &t("Open on text fields", "الفتح عند النقر على حقل نصي", lang), &t("Clicking a text box with A shows the keyboard", "النقر على حقل نصي بزر A يظهر الكيبورد", lang), |ui| {
-                toggle(ui, &mut self.working.vk_auto_show);
-            });
-            row(ui, lang, &t("Start in Arabic", "البدء بالعربية", lang), &t("Otherwise follows the Windows input language", "وإلا يتبع لغة الإدخال في ويندوز", lang), |ui| {
-                toggle(ui, &mut self.working.keyboard.start_arabic);
-            });
-            row(ui, lang, &t("Split keyboard by default", "الكيبورد المنقسم افتراضياً", lang), &t("Both sticks move cursors; LT/RT type. L3+R3 switches", "العصيان تحركان المؤشرين وLT/RT للكتابة. L3+R3 للتبديل", lang), |ui| {
-                toggle(ui, &mut self.working.keyboard.split_mode);
-            });
-            row(ui, lang, &t("Show controls when opened", "عرض الاختصارات عند الفتح", lang), "", |ui| {
-                toggle(ui, &mut self.working.keyboard.show_hints_on_open);
-            });
-            row(ui, lang, &t("Sound effects", "المؤثرات الصوتية", lang), &t("Key clicks and menu sounds", "نقرات المفاتيح وأصوات القوائم", lang), |ui| {
-                toggle(ui, &mut self.working.keyboard.mechanical_sfx);
-            });
+            row(
+                ui,
+                lang,
+                &t(
+                    "Open with controller clicks",
+                    "الفتح بنقرات الكنترولر",
+                    lang,
+                ),
+                &t(
+                    "Click a text box with A; physical mouse clicks do not open it",
+                    "انقر حقل نص بزر A؛ الماوس الأصلي لا يفتح الكيبورد",
+                    lang,
+                ),
+                |ui| {
+                    toggle(ui, &mut self.working.vk_auto_show);
+                },
+            );
+            row(
+                ui,
+                lang,
+                &t("Start in Arabic", "البدء بالعربية", lang),
+                &t(
+                    "Otherwise follows the Windows input language",
+                    "وإلا يتبع لغة الإدخال في ويندوز",
+                    lang,
+                ),
+                |ui| {
+                    toggle(ui, &mut self.working.keyboard.start_arabic);
+                },
+            );
+            row(
+                ui,
+                lang,
+                &t(
+                    "Split keyboard by default",
+                    "الكيبورد المنقسم افتراضياً",
+                    lang,
+                ),
+                &t(
+                    "Both sticks move cursors; LT/RT type. L3+R3 switches",
+                    "العصيان تحركان المؤشرين وLT/RT للكتابة. L3+R3 للتبديل",
+                    lang,
+                ),
+                |ui| {
+                    toggle(ui, &mut self.working.keyboard.split_mode);
+                },
+            );
+            row(
+                ui,
+                lang,
+                &t("Show controls when opened", "عرض الاختصارات عند الفتح", lang),
+                "",
+                |ui| {
+                    toggle(ui, &mut self.working.keyboard.show_hints_on_open);
+                },
+            );
+            row(
+                ui,
+                lang,
+                &t("Sound effects", "المؤثرات الصوتية", lang),
+                &t(
+                    "Key clicks and menu sounds",
+                    "نقرات المفاتيح وأصوات القوائم",
+                    lang,
+                ),
+                |ui| {
+                    toggle(ui, &mut self.working.keyboard.mechanical_sfx);
+                },
+            );
         });
         let learned = self.learned_words;
-        card(ui, lang, &t("Word suggestions", "اقتراح الكلمات", lang), &t("Learned words never leave this PC", "الكلمات المحفوظة لا تغادر هذا الجهاز", lang), |ui| {
-            row(ui, lang, &t("Learn my words", "تعلّم كلماتي", lang), &t("Words you type twice appear as suggestions", "الكلمات التي تكتبها مرتين تظهر كاقتراحات", lang), |ui| {
-                toggle(ui, &mut self.working.keyboard.learn_words);
-            });
-            row(ui, lang, &format!("{}: {learned}", t("Words remembered", "كلمات محفوظة", lang)), "", |ui| {
-                if ui.add_enabled(learned > 0, egui::Button::new(t("Forget all", "حذف الكل", lang))).clicked() {
-                    self.confirm = Some(Confirm::ForgetWords);
+        card(
+            ui,
+            lang,
+            &t("Word suggestions", "اقتراح الكلمات", lang),
+            &t(
+                "Learned words never leave this PC",
+                "الكلمات المحفوظة لا تغادر هذا الجهاز",
+                lang,
+            ),
+            |ui| {
+                row(
+                    ui,
+                    lang,
+                    &t("Learn my words", "تعلّم كلماتي", lang),
+                    &t(
+                        "Words you type twice appear as suggestions",
+                        "الكلمات التي تكتبها مرتين تظهر كاقتراحات",
+                        lang,
+                    ),
+                    |ui| {
+                        toggle(ui, &mut self.working.keyboard.learn_words);
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &format!("{}: {learned}", t("Words remembered", "كلمات محفوظة", lang)),
+                    "",
+                    |ui| {
+                        if ui
+                            .add_enabled(
+                                learned > 0,
+                                egui::Button::new(t("Forget all", "حذف الكل", lang)),
+                            )
+                            .clicked()
+                        {
+                            self.confirm = Some(Confirm::ForgetWords);
+                        }
+                    },
+                );
+            },
+        );
+        card(
+            ui,
+            lang,
+            &t("Keyboard controls", "اختصارات الكيبورد", lang),
+            "",
+            |ui| {
+                let hints = if lang == GuiLang::Ar {
+                    crate::vkeyboard::render::HINTS_AR
+                } else {
+                    crate::vkeyboard::render::HINTS
+                };
+                for (button, what) in hints {
+                    let (button, what) = if lang == GuiLang::Ar {
+                        (ar(button), ar(what))
+                    } else {
+                        (button.to_string(), what.to_string())
+                    };
+                    row(ui, lang, &button, "", |ui| {
+                        ui.label(egui::RichText::new(what).color(C_ACCENT));
+                    });
                 }
-            });
-        });
-        card(ui, lang, &t("Keyboard controls", "اختصارات الكيبورد", lang), "", |ui| {
-            let hints = if lang == GuiLang::Ar { crate::vkeyboard::render::HINTS_AR } else { crate::vkeyboard::render::HINTS };
-            for (button, what) in hints {
-                let (button, what) = if lang == GuiLang::Ar { (ar(button), ar(what)) } else { (button.to_string(), what.to_string()) };
-                row(ui, lang, &button, "", |ui| {
-                    ui.label(egui::RichText::new(what).color(C_ACCENT));
-                });
-            }
-        });
+            },
+        );
     }
 
     /// Swap the two base stick actions for left-handed use.
@@ -3819,7 +5568,10 @@ impl SettingsApp {
             let action = self.working.bindings[left].action.clone();
             self.working.bindings[left].action = self.working.bindings[right].action.clone();
             self.working.bindings[right].action = action;
-            self.say("Sticks swapped. Save to apply.", "تم تبديل العصيين. اضغط حفظ للتطبيق.");
+            self.say(
+                "Sticks swapped. Save to apply.",
+                "تم تبديل العصيين. اضغط حفظ للتطبيق.",
+            );
         }
     }
 
@@ -3919,11 +5671,11 @@ impl SettingsApp {
                     egui::vec2(ui.available_width(), header_height),
                     header_outer,
                     |ui| {
-                        egui::Frame::none()
+                        egui::Frame::NONE
                             .fill(accent.gamma_multiply(0.18))
                             .stroke(egui::Stroke::new(1.0_f32, accent.gamma_multiply(0.6)))
-                            .rounding(egui::Rounding::same(7.0))
-                            .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+                            .corner_radius(egui::CornerRadius::same(7))
+                            .inner_margin(egui::Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 ui.label(
                                     egui::RichText::new(&badge)
@@ -4055,7 +5807,7 @@ impl SettingsApp {
                                         .color(C_ON_ACCENT),
                                 )
                                 .fill(accent)
-                                .rounding(egui::Rounding::same(8.0)),
+                                .corner_radius(egui::CornerRadius::same(8)),
                             )
                             .clicked()
                         {
@@ -4064,11 +5816,11 @@ impl SettingsApp {
                     });
                 } else {
                     if self.binding_recording {
-                        egui::Frame::none()
+                        egui::Frame::NONE
                             .fill(C_GOOD.gamma_multiply(0.10))
                             .stroke(egui::Stroke::new(1.4_f32, C_GOOD))
-                            .rounding(egui::Rounding::same(10.0))
-                            .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                            .corner_radius(egui::CornerRadius::same(10))
+                            .inner_margin(egui::Margin::symmetric(12, 10))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 let banner_layout = if rtl {
@@ -4137,7 +5889,7 @@ impl SettingsApp {
                         )
                         .fill(accent.gamma_multiply(0.10))
                         .stroke(egui::Stroke::new(1.0_f32, accent.gamma_multiply(0.5)))
-                        .rounding(egui::Rounding::same(9.0))
+                        .corner_radius(egui::CornerRadius::same(9))
                         .min_size(egui::vec2(ui.available_width(), 30.0));
                         if ui.add(record).clicked() {
                             self.binding_recording = true;
@@ -4250,7 +6002,7 @@ impl SettingsApp {
                         })
                         .collect();
                     let catalog_height =
-                        (ctx.screen_rect().height() - 460.0).clamp(140.0, 300.0);
+                        (ctx.content_rect().height() - 460.0).clamp(140.0, 300.0);
                     egui::ScrollArea::vertical()
                         .min_scrolled_height(catalog_height)
                         .max_height(catalog_height)
@@ -4356,26 +6108,26 @@ impl SettingsApp {
             )
         };
         card(ui, lang, &title, &subtitle, |ui| {
-                if show_blueprint {
-                    ui.horizontal_wrapped(|ui| {
-                        for tab in ButtonsLayerTab::ALL {
-                            let is_live = pad.is_some() && tab == physical;
-                            if layer_pill(
-                                ui,
-                                &tab.title(lang, &modifier_name),
-                                tab.accent(),
-                                self.buttons_layer_tab == tab,
-                                is_live,
-                            )
-                            .clicked()
-                            {
-                                self.buttons_layer_tab = tab;
-                            }
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
+            if show_blueprint {
                 ui.horizontal_wrapped(|ui| {
+                    for tab in ButtonsLayerTab::ALL {
+                        let is_live = pad.is_some() && tab == physical;
+                        if layer_pill(
+                            ui,
+                            &tab.title(lang, &modifier_name),
+                            tab.accent(),
+                            self.buttons_layer_tab == tab,
+                            is_live,
+                        )
+                        .clicked()
+                        {
+                            self.buttons_layer_tab = tab;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            ui.horizontal_wrapped(|ui| {
                     let (badge, color) = if pad.is_none() {
                         (
                             t("○ No controller connected", "○ لا توجد يد تحكم موصولة", lang),
@@ -4402,7 +6154,7 @@ impl SettingsApp {
                             )
                             .fill(C_ACCENT.gamma_multiply(0.12))
                             .stroke(egui::Stroke::new(1.0_f32, C_ACCENT.gamma_multiply(0.55)))
-                            .rounding(egui::Rounding::same(16.0)),
+                            .corner_radius(egui::CornerRadius::same(16)),
                         )
                         .on_hover_text(t(
                             "Left stick moves the pointer, right stick scrolls — or the other way round",
@@ -4426,7 +6178,7 @@ impl SettingsApp {
                             )
                             .fill(C_WARN.gamma_multiply(0.10))
                             .stroke(egui::Stroke::new(1.0_f32, C_WARN.gamma_multiply(0.45)))
-                            .rounding(egui::Rounding::same(16.0)),
+                            .corner_radius(egui::CornerRadius::same(16)),
                         )
                         .clicked()
                     {
@@ -4462,14 +6214,13 @@ impl SettingsApp {
                             1.0_f32,
                             if selected { C_ACCENT } else { C_CARD_BORDER },
                         ))
-                        .rounding(egui::Rounding::same(16.0));
+                        .corner_radius(egui::CornerRadius::same(16));
                         if ui.add(button).clicked() {
                             self.buttons_view_mode = mode;
                         }
                     }
                 });
-            },
-        );
+        });
 
         // The three-column blueprint needs room for two readable callout
         // columns around the fixed 280 px controller. Below that, fall back to
@@ -4493,7 +6244,11 @@ impl SettingsApp {
                 |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (input, modifier) in &conflicts {
-                            let prefix = if modifier.is_some() { second.as_str() } else { "" };
+                            let prefix = if modifier.is_some() {
+                                second.as_str()
+                            } else {
+                                ""
+                            };
                             pill(
                                 ui,
                                 &format!("{prefix}{}", format_input(*input, lang)),
@@ -4575,7 +6330,11 @@ impl SettingsApp {
                     if pad.is_some() {
                         pill(
                             ui,
-                            &t("● Live controller data", "● بيانات مباشرة من يد التحكم", lang),
+                            &t(
+                                "● Live controller data",
+                                "● بيانات مباشرة من يد التحكم",
+                                lang,
+                            ),
                             C_GOOD,
                         );
                     }
@@ -4641,157 +6400,350 @@ impl SettingsApp {
         let conflicts = crate::config::binding_conflicts(&self.working.bindings);
         if !conflicts.is_empty() {
             let second = modifier_prefix(&self.working.bindings);
-            card(ui, lang, &t("⚠ Conflicts", "⚠ تعارضات", lang), &t("These buttons are bound twice; the second binding never runs", "هذه الأزرار معيّنة مرتين؛ التعيين الثاني لا يعمل", lang), |ui| {
-                for (input, modifier) in &conflicts {
-                    let prefix = if modifier.is_some() { second.as_str() } else { "" };
-                    ui.label(egui::RichText::new(format!("{prefix}{}", format_input(*input, lang))).color(C_WARN));
-                }
-            });
+            card(
+                ui,
+                lang,
+                &t("⚠ Conflicts", "⚠ تعارضات", lang),
+                &t(
+                    "These buttons are bound twice; the second binding never runs",
+                    "هذه الأزرار معيّنة مرتين؛ التعيين الثاني لا يعمل",
+                    lang,
+                ),
+                |ui| {
+                    for (input, modifier) in &conflicts {
+                        let prefix = if modifier.is_some() {
+                            second.as_str()
+                        } else {
+                            ""
+                        };
+                        ui.label(
+                            egui::RichText::new(format!("{prefix}{}", format_input(*input, lang)))
+                                .color(C_WARN),
+                        );
+                    }
+                },
+            );
         }
 
-        card(ui, lang, &t("Sticks", "العصي", lang), &t("Swap them for left-handed use", "بدّلها للاستخدام باليد اليسرى", lang), |ui| {
-            for input in [Input::LeftStick, Input::RightStick] {
-                if let Some(b) = self.working.bindings.iter_mut().find(|b| b.input == input && b.modifier.is_none()) {
-                    row(ui, lang, &format_input(input, lang), "", |ui| {
-                        stick_picker(ui, ("stick", input), &mut b.action, lang);
-                    });
+        card(
+            ui,
+            lang,
+            &t("Sticks", "العصي", lang),
+            &t(
+                "Swap them for left-handed use",
+                "بدّلها للاستخدام باليد اليسرى",
+                lang,
+            ),
+            |ui| {
+                for input in [Input::LeftStick, Input::RightStick] {
+                    if let Some(b) = self
+                        .working
+                        .bindings
+                        .iter_mut()
+                        .find(|b| b.input == input && b.modifier.is_none())
+                    {
+                        row(ui, lang, &format_input(input, lang), "", |ui| {
+                            stick_picker(ui, ("stick", input), &mut b.action, lang);
+                        });
+                    }
                 }
-            }
-            if ui.button(t("⇄ Swap sticks", "⇄ تبديل العصيين", lang)).clicked() {
-                let left = self.working.bindings.iter().position(|b| b.input == Input::LeftStick && b.modifier.is_none());
-                let right = self.working.bindings.iter().position(|b| b.input == Input::RightStick && b.modifier.is_none());
-                if let (Some(l), Some(r)) = (left, right) {
-                    let a = self.working.bindings[l].action.clone();
-                    self.working.bindings[l].action = self.working.bindings[r].action.clone();
-                    self.working.bindings[r].action = a;
+                if ui
+                    .button(t("⇄ Swap sticks", "⇄ تبديل العصيين", lang))
+                    .clicked()
+                {
+                    let left = self
+                        .working
+                        .bindings
+                        .iter()
+                        .position(|b| b.input == Input::LeftStick && b.modifier.is_none());
+                    let right = self
+                        .working
+                        .bindings
+                        .iter()
+                        .position(|b| b.input == Input::RightStick && b.modifier.is_none());
+                    if let (Some(l), Some(r)) = (left, right) {
+                        let a = self.working.bindings[l].action.clone();
+                        self.working.bindings[l].action = self.working.bindings[r].action.clone();
+                        self.working.bindings[r].action = a;
+                    }
                 }
-            }
-        });
+            },
+        );
 
-        card(ui, lang, &t("Buttons", "الأزرار", lang), &t("Pick from the shortcut library", "اختر من مكتبة الاختصارات", lang), |ui| {
-            for input in INPUT_ORDER {
-                if let Some(b) = self.working.bindings.iter_mut().find(|b| b.input == input && b.modifier.is_none()) {
-                    row(ui, lang, &format_input(input, lang), "", |ui| {
-                        if matches!(b.action, Action::Modifier(_)) {
-                            ui.label(egui::RichText::new(t("Hold for the second layer", "اضغط مطولاً للوظائف الإضافية", lang)).color(C_DIM));
-                        } else {
-                            action_picker(ui, ("base", input), &mut b.action, lang);
-                        }
-                    });
+        card(
+            ui,
+            lang,
+            &t("Buttons", "الأزرار", lang),
+            &t(
+                "Pick from the shortcut library",
+                "اختر من مكتبة الاختصارات",
+                lang,
+            ),
+            |ui| {
+                for input in INPUT_ORDER {
+                    if let Some(b) = self
+                        .working
+                        .bindings
+                        .iter_mut()
+                        .find(|b| b.input == input && b.modifier.is_none())
+                    {
+                        row(ui, lang, &format_input(input, lang), "", |ui| {
+                            if matches!(b.action, Action::Modifier(_)) {
+                                ui.label(
+                                    egui::RichText::new(t(
+                                        "Hold for the second layer",
+                                        "اضغط مطولاً للوظائف الإضافية",
+                                        lang,
+                                    ))
+                                    .color(C_DIM),
+                                );
+                            } else {
+                                action_picker(ui, ("base", input), &mut b.action, lang);
+                            }
+                        });
+                    }
                 }
-            }
-        });
+            },
+        );
 
         let mut remove: Option<usize> = None;
         let modifier = modifier_input(&self.working.bindings);
         let second = modifier_prefix(&self.working.bindings);
         let modifier_name = input_short(modifier);
-        card(ui, lang,
-            &t(&format!("Second layer (hold {modifier_name})"), &format!("الوظائف الإضافية (مع {modifier_name})"), lang),
-            &t(&format!("Hold {modifier_name}, then press a button"), &format!("اضغط {modifier_name} مطولاً ثم زراً آخر"), lang), |ui| {
-            // Back + Start is handled by the engine itself, so its binding never runs.
-            for input in INPUT_ORDER.iter().filter(|i| **i != Input::Start).chain([Input::LeftStick, Input::RightStick].iter()) {
-                let Some(index) = self.working.bindings.iter().position(|b| b.input == *input && b.modifier.is_some()) else {
-                    continue;
-                };
-                row(ui, lang, &format!("{second}{}", format_input(*input, lang)), "", |ui| {
-                    if ui.small_button("🗑").on_hover_text(t("Remove", "إزالة", lang)).clicked() {
-                        remove = Some(index);
-                    }
-                    let b = &mut self.working.bindings[index];
-                    if input.is_stick() {
-                        stick_picker(ui, ("mod_stick", *input), &mut b.action, lang);
-                    } else {
-                        action_picker(ui, ("mod", *input), &mut b.action, lang);
-                    }
-                });
-            }
-            row(ui, lang, "Back + Start", &t("Reserved: always turns desktop control on/off", "محجوز: يشغّل/يوقف التحكم المكتبي دائماً", lang), |_| {});
-            ui.separator();
-            let free: Vec<Input> = INPUT_ORDER
-                .iter()
-                .copied()
-                .filter(|i| !matches!(i, Input::Start) && *i != modifier)
-                .filter(|i| !self.working.bindings.iter().any(|b| b.input == *i && b.modifier.is_some()))
-                .collect();
-            if !free.is_empty() {
-                ui.horizontal(|ui| {
-                    let selected = self.add_back_input.filter(|i| free.contains(i)).unwrap_or(free[0]);
-                    egui::ComboBox::from_id_source("add_back").selected_text(format!("{second}{}", format_input(selected, lang))).show_ui(ui, |ui| {
-                        for i in &free {
-                            if ui.selectable_label(*i == selected, format!("{second}{}", format_input(*i, lang))).clicked() {
-                                self.add_back_input = Some(*i);
+        card(
+            ui,
+            lang,
+            &t(
+                &format!("Second layer (hold {modifier_name})"),
+                &format!("الوظائف الإضافية (مع {modifier_name})"),
+                lang,
+            ),
+            &t(
+                &format!("Hold {modifier_name}, then press a button"),
+                &format!("اضغط {modifier_name} مطولاً ثم زراً آخر"),
+                lang,
+            ),
+            |ui| {
+                // Back + Start is handled by the engine itself, so its binding never runs.
+                for input in INPUT_ORDER
+                    .iter()
+                    .filter(|i| **i != Input::Start)
+                    .chain([Input::LeftStick, Input::RightStick].iter())
+                {
+                    let Some(index) = self
+                        .working
+                        .bindings
+                        .iter()
+                        .position(|b| b.input == *input && b.modifier.is_some())
+                    else {
+                        continue;
+                    };
+                    row(
+                        ui,
+                        lang,
+                        &format!("{second}{}", format_input(*input, lang)),
+                        "",
+                        |ui| {
+                            if ui
+                                .small_button("🗑")
+                                .on_hover_text(t("Remove", "إزالة", lang))
+                                .clicked()
+                            {
+                                remove = Some(index);
                             }
+                            let b = &mut self.working.bindings[index];
+                            if input.is_stick() {
+                                stick_picker(ui, ("mod_stick", *input), &mut b.action, lang);
+                            } else {
+                                action_picker(ui, ("mod", *input), &mut b.action, lang);
+                            }
+                        },
+                    );
+                }
+                row(
+                    ui,
+                    lang,
+                    "Back + Start",
+                    &t(
+                        "Reserved: always turns desktop control on/off",
+                        "محجوز: يشغّل/يوقف التحكم المكتبي دائماً",
+                        lang,
+                    ),
+                    |_| {},
+                );
+                ui.separator();
+                let free: Vec<Input> = INPUT_ORDER
+                    .iter()
+                    .copied()
+                    .filter(|i| !matches!(i, Input::Start) && *i != modifier)
+                    .filter(|i| {
+                        !self
+                            .working
+                            .bindings
+                            .iter()
+                            .any(|b| b.input == *i && b.modifier.is_some())
+                    })
+                    .collect();
+                if !free.is_empty() {
+                    ui.horizontal(|ui| {
+                        let selected = self
+                            .add_back_input
+                            .filter(|i| free.contains(i))
+                            .unwrap_or(free[0]);
+                        egui::ComboBox::from_id_salt("add_back")
+                            .selected_text(format!("{second}{}", format_input(selected, lang)))
+                            .show_ui(ui, |ui| {
+                                for i in &free {
+                                    if ui
+                                        .selectable_label(
+                                            *i == selected,
+                                            format!("{second}{}", format_input(*i, lang)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.add_back_input = Some(*i);
+                                    }
+                                }
+                            });
+                        if ui
+                            .button(t("➕ Add shortcut", "➕ إضافة اختصار", lang))
+                            .clicked()
+                        {
+                            self.working.bindings.push(PadBindingDef {
+                                input: selected,
+                                modifier: Some(Modifier::Back),
+                                action: Action::DoNothing,
+                            });
+                            self.add_back_input = None;
                         }
                     });
-                    if ui.button(t("➕ Add shortcut", "➕ إضافة اختصار", lang)).clicked() {
-                        self.working.bindings.push(PadBindingDef {
-                            input: selected,
-                            modifier: Some(Modifier::Back),
-                            action: Action::DoNothing,
-                        });
-                        self.add_back_input = None;
-                    }
-                });
-            }
-        });
+                }
+            },
+        );
         if let Some(index) = remove {
             self.working.bindings.remove(index);
         }
-        if ui.button(t("↺ Restore default buttons", "↺ استعادة الأزرار الافتراضية", lang)).clicked() {
+        if ui
+            .button(t(
+                "↺ Restore default buttons",
+                "↺ استعادة الأزرار الافتراضية",
+                lang,
+            ))
+            .clicked()
+        {
             self.working.bindings = crate::bindings::default_profile();
-            self.say("Default buttons ready. Save to apply.", "الأزرار الافتراضية جاهزة. اضغط حفظ للتطبيق.");
+            self.say(
+                "Default buttons ready. Save to apply.",
+                "الأزرار الافتراضية جاهزة. اضغط حفظ للتطبيق.",
+            );
         }
     }
 
     fn page_profiles(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
-        card(ui, lang, &t("Automatic switching", "التبديل التلقائي", lang), "", |ui| {
-            row(ui, lang, &t("Switch by focused app", "التبديل حسب البرنامج المفتوح", lang), &t("A profile with matching programs takes over; leaving returns to yours", "البروفايل المطابق يتولى، وعند الخروج يعود بروفايلك", lang), |ui| {
-                toggle(ui, &mut self.working.auto_profile_switch);
-            });
-        });
+        card(
+            ui,
+            lang,
+            &t("Automatic switching", "التبديل التلقائي", lang),
+            "",
+            |ui| {
+                row(
+                    ui,
+                    lang,
+                    &t(
+                        "Switch by focused app",
+                        "التبديل حسب البرنامج المفتوح",
+                        lang,
+                    ),
+                    &t(
+                        "A profile with matching programs takes over; leaving returns to yours",
+                        "البروفايل المطابق يتولى، وعند الخروج يعود بروفايلك",
+                        lang,
+                    ),
+                    |ui| {
+                        toggle(ui, &mut self.working.auto_profile_switch);
+                    },
+                );
+            },
+        );
 
         let mut activate: Option<String> = None;
         let mut duplicate: Option<(PathBuf, String, String)> = None;
         let active = self.active_profile.clone();
         let list = self.profile_list.clone();
-        card(ui, lang, &t("Your profiles", "بروفايلاتك", lang), &t("Click one to make it active", "انقر على بروفايل لتفعيله", lang), |ui| {
-            let is_default = active == crate::profiles::DEFAULT_NAME;
-            row(ui, lang, &format!("★ {}", t("Default", "الافتراضي", lang)), &t("Built in, always available", "مدمج ومتاح دائماً", lang), |ui| {
-                if is_default {
-                    pill(ui, &t("Active", "نشط", lang), C_GOOD);
-                } else if ui.button(t("Use", "تفعيل", lang)).clicked() {
-                    activate = Some(crate::profiles::DEFAULT_NAME.to_string());
-                }
-            });
-            for p in &list {
-                let stem = p.path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                let rules = p.processes.join(", ");
-                let help = if rules.is_empty() { t("Manual only", "يدوي فقط", lang) } else { format!("↳ {rules}") };
-                row(ui, lang, &format!("🎮 {}", p.name), &help, |ui| {
-                    if ui.small_button("🗑").on_hover_text(t("Delete", "حذف", lang)).clicked() {
-                        if active == stem {
-                            self.status = t("The active profile cannot be deleted", "لا يمكن حذف البروفايل النشط", lang);
-                            self.status_error = true;
-                        } else {
-                            self.confirm = Some(Confirm::DeleteProfile(p.path.clone()));
+        card(
+            ui,
+            lang,
+            &t("Your profiles", "بروفايلاتك", lang),
+            &t(
+                "Click one to make it active",
+                "انقر على بروفايل لتفعيله",
+                lang,
+            ),
+            |ui| {
+                let is_default = active == crate::profiles::DEFAULT_NAME;
+                row(
+                    ui,
+                    lang,
+                    &format!("★ {}", t("Default", "الافتراضي", lang)),
+                    &t("Built in, always available", "مدمج ومتاح دائماً", lang),
+                    |ui| {
+                        if is_default {
+                            pill(ui, &t("Active", "نشط", lang), C_GOOD);
+                        } else if ui.button(t("Use", "تفعيل", lang)).clicked() {
+                            activate = Some(crate::profiles::DEFAULT_NAME.to_string());
                         }
-                    }
-                    if ui.small_button("⧉").on_hover_text(t("Duplicate", "نسخ", lang)).clicked() {
-                        duplicate = Some((p.path.clone(), stem.clone(), p.name.clone()));
-                    }
-                    if p.legacy {
-                        pill(ui, "AMGP", C_WARN);
-                    }
-                    if active == stem {
-                        pill(ui, &t("Active", "نشط", lang), C_GOOD);
-                    } else if ui.button(t("Use", "تفعيل", lang)).clicked() {
-                        activate = Some(stem.clone());
-                    }
-                });
-            }
-        });
+                    },
+                );
+                for p in &list {
+                    let stem = p
+                        .path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    let rules = p.processes.join(", ");
+                    let help = if rules.is_empty() {
+                        t("Manual only", "يدوي فقط", lang)
+                    } else {
+                        format!("↳ {rules}")
+                    };
+                    row(ui, lang, &format!("🎮 {}", p.name), &help, |ui| {
+                        if ui
+                            .small_button("🗑")
+                            .on_hover_text(t("Delete", "حذف", lang))
+                            .clicked()
+                        {
+                            if active == stem {
+                                self.status = t(
+                                    "The active profile cannot be deleted",
+                                    "لا يمكن حذف البروفايل النشط",
+                                    lang,
+                                );
+                                self.status_error = true;
+                            } else {
+                                self.confirm = Some(Confirm::DeleteProfile(p.path.clone()));
+                            }
+                        }
+                        if ui
+                            .small_button("⧉")
+                            .on_hover_text(t("Duplicate", "نسخ", lang))
+                            .clicked()
+                        {
+                            duplicate = Some((p.path.clone(), stem.clone(), p.name.clone()));
+                        }
+                        if p.legacy {
+                            pill(ui, "AMGP", C_WARN);
+                        }
+                        if active == stem {
+                            pill(ui, &t("Active", "نشط", lang), C_GOOD);
+                        } else if ui.button(t("Use", "تفعيل", lang)).clicked() {
+                            activate = Some(stem.clone());
+                        }
+                    });
+                }
+            },
+        );
         if let Some(stem) = activate {
             self.activate_profile(&stem);
         }
@@ -4803,7 +6755,10 @@ impl SettingsApp {
                     match crate::profiles::save(&self.profiles_dir, &target, &copy) {
                         Ok(_) => {
                             self.refresh_profiles();
-                            self.say(&format!("Duplicated to '{target}'"), &format!("تم النسخ إلى '{target}'"));
+                            self.say(
+                                &format!("Duplicated to '{target}'"),
+                                &format!("تم النسخ إلى '{target}'"),
+                            );
                         }
                         Err(e) => self.fail("Duplicate failed", "فشل النسخ", e),
                     }
@@ -4812,241 +6767,524 @@ impl SettingsApp {
             }
         }
 
-        card(ui, lang, &t("New profile from current buttons", "بروفايل جديد من الأزرار الحالية", lang), "", |ui| {
-            row(ui, lang, &t("Name", "الاسم", lang), "", |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.new_profile_name).desired_width(240.0));
-            });
-            row(ui, lang, &t("Programs", "البرامج", lang), &t("Comma separated, e.g. chrome.exe, vlc.exe", "مفصولة بفاصلة، مثل chrome.exe, vlc.exe", lang), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.new_profile_processes).hint_text("chrome.exe").desired_width(240.0));
-            });
-            if ui.add(accent_button(t("Save profile", "حفظ البروفايل", lang))).clicked() {
-                let raw = self.new_profile_name.trim().to_string();
-                let stem = crate::profiles::unique_stem(&self.profiles_dir, if raw.is_empty() { "profile" } else { &raw });
-                let processes: Vec<String> = self
-                    .new_profile_processes
-                    .split(',')
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                let prof = crate::profiles::Profile {
-                    name: Some(if raw.is_empty() { stem.clone() } else { raw }),
-                    processes,
-                    bindings: self.working.bindings.clone(),
-                };
-                match crate::profiles::save(&self.profiles_dir, &stem, &prof) {
-                    Ok(_) => {
-                        self.refresh_profiles();
-                        self.new_profile_name.clear();
-                        self.new_profile_processes.clear();
-                        self.say(&format!("Saved profile '{stem}'"), &format!("تم حفظ البروفايل '{stem}'"));
+        card(
+            ui,
+            lang,
+            &t(
+                "New profile from current buttons",
+                "بروفايل جديد من الأزرار الحالية",
+                lang,
+            ),
+            "",
+            |ui| {
+                row(ui, lang, &t("Name", "الاسم", lang), "", |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_profile_name).desired_width(240.0),
+                    );
+                });
+                row(
+                    ui,
+                    lang,
+                    &t("Programs", "البرامج", lang),
+                    &t(
+                        "Comma separated. The last added or changed program rule takes priority.",
+                        "مفصولة بفاصلة؛ الأولوية لآخر قاعدة برامج أُضيفت أو عُدّلت.",
+                        lang,
+                    ),
+                    |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.new_profile_processes)
+                                .hint_text("chrome.exe")
+                                .desired_width(240.0),
+                        );
+                    },
+                );
+                if ui
+                    .add(accent_button(t("Save profile", "حفظ البروفايل", lang)))
+                    .clicked()
+                {
+                    let raw = self.new_profile_name.trim().to_string();
+                    let stem = crate::profiles::unique_stem(
+                        &self.profiles_dir,
+                        if raw.is_empty() { "profile" } else { &raw },
+                    );
+                    let processes: Vec<String> = self
+                        .new_profile_processes
+                        .split(',')
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let prof = crate::profiles::Profile {
+                        rule_order: 0,
+                        name: Some(if raw.is_empty() { stem.clone() } else { raw }),
+                        processes,
+                        bindings: self.working.bindings.clone(),
+                    };
+                    match crate::profiles::save(&self.profiles_dir, &stem, &prof) {
+                        Ok(_) => {
+                            self.refresh_profiles();
+                            self.new_profile_name.clear();
+                            self.new_profile_processes.clear();
+                            self.say(
+                                &format!("Saved profile '{stem}'"),
+                                &format!("تم حفظ البروفايل '{stem}'"),
+                            );
+                        }
+                        Err(e) => self.fail("Save failed", "فشل الحفظ", e),
                     }
-                    Err(e) => self.fail("Save failed", "فشل الحفظ", e),
                 }
-            }
-        });
+            },
+        );
 
-        card(ui, lang, &t("Import", "استيراد", lang), &t("AntiMicroX profiles (.amgp) from Downloads or the Desktop", "بروفايلات AntiMicroX (.amgp) من التنزيلات أو سطح المكتب", lang), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(t("🔍 Find .amgp files", "🔍 البحث عن ملفات .amgp", lang)).clicked() {
-                    self.amgp_candidates = find_amgp_files();
-                    if self.amgp_candidates.is_empty() {
-                        self.say("No .amgp files found", "لم يتم العثور على ملفات .amgp");
+        card(
+            ui,
+            lang,
+            &t("Import", "استيراد", lang),
+            &t(
+                "AntiMicroX profiles (.amgp) from Downloads or the Desktop",
+                "بروفايلات AntiMicroX (.amgp) من التنزيلات أو سطح المكتب",
+                lang,
+            ),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(t("🔍 Find .amgp files", "🔍 البحث عن ملفات .amgp", lang))
+                        .clicked()
+                    {
+                        self.amgp_candidates = find_amgp_files();
+                        if self.amgp_candidates.is_empty() {
+                            self.say("No .amgp files found", "لم يتم العثور على ملفات .amgp");
+                        }
                     }
-                }
-                if ui.button(t("📂 Open profiles folder", "📂 فتح مجلد البروفايلات", lang)).clicked() {
-                    crate::platform::shell_open_folder(&self.profiles_dir);
-                }
-                if ui.button(t("↻ Refresh", "↻ تحديث", lang)).clicked() {
-                    self.refresh_profiles();
-                }
-            });
-            let mut imported = None;
-            for path in &self.amgp_candidates {
-                let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                row(ui, lang, &name, &path.display().to_string(), |ui| {
-                    if ui.button(t("Import as profile", "استيراد كبروفايل", lang)).clicked() {
-                        imported = Some(path.clone());
+                    if ui
+                        .button(t("📂 Open profiles folder", "📂 فتح مجلد البروفايلات", lang))
+                        .clicked()
+                    {
+                        crate::platform::shell_open_folder(&self.profiles_dir);
+                    }
+                    if ui.button(t("↻ Refresh", "↻ تحديث", lang)).clicked() {
+                        self.refresh_profiles();
                     }
                 });
-            }
-            if let Some(path) = imported {
-                let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                let target = crate::profiles::unique_stem(&self.profiles_dir, &stem);
-                let out = self.profiles_dir.join(format!("{target}.json"));
-                match crate::amgp::convert_amgp_file(&path, &out) {
-                    Ok(()) => {
-                        self.refresh_profiles();
-                        self.say(&format!("Imported '{target}'"), &format!("تم استيراد '{target}'"));
-                    }
-                    Err(e) => self.fail("Import failed", "فشل الاستيراد", e),
+                let mut imported = None;
+                for path in &self.amgp_candidates {
+                    let name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    row(ui, lang, &name, &path.display().to_string(), |ui| {
+                        if ui
+                            .button(t("Import as profile", "استيراد كبروفايل", lang))
+                            .clicked()
+                        {
+                            imported = Some(path.clone());
+                        }
+                    });
                 }
-            }
-        });
+                if let Some(path) = imported {
+                    let stem = path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    let target = crate::profiles::unique_stem(&self.profiles_dir, &stem);
+                    let out = self.profiles_dir.join(format!("{target}.json"));
+                    match crate::amgp::convert_amgp_file(&path, &out) {
+                        Ok(()) => {
+                            self.refresh_profiles();
+                            self.say(
+                                &format!("Imported '{target}'"),
+                                &format!("تم استيراد '{target}'"),
+                            );
+                        }
+                        Err(e) => self.fail("Import failed", "فشل الاستيراد", e),
+                    }
+                }
+            },
+        );
     }
 
     fn page_general(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         let mut language = None;
-        card(ui, lang, &t("Language", "اللغة", lang), &t("Applies to this window right away", "تُطبق على هذه النافذة فوراً", lang), |ui| {
-            let row = if lang == GuiLang::Ar {
-                egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true)
-            } else {
-                egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)
-            };
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
-                row,
-                |ui| {
-                    for (setting, en, ar_str) in [("auto", "Auto (same as Windows)", "تلقائي (مثل ويندوز)"), ("en", "English", "English"), ("ar", "العربية", "العربية")] {
-                        let on = self.working.gui_language.eq_ignore_ascii_case(setting);
-                        // Each language is named in its own script, so the Arabic
-                        // entry has to be reshaped even while the window is English.
-                        let label = if setting == "ar" { ar(ar_str) } else { t(en, ar_str, lang) };
-                        if ui.radio(on, label).clicked() {
-                            language = Some(setting);
+        card(
+            ui,
+            lang,
+            &t("Language", "اللغة", lang),
+            &t(
+                "Applies to this window right away",
+                "تُطبق على هذه النافذة فوراً",
+                lang,
+            ),
+            |ui| {
+                let row = if lang == GuiLang::Ar {
+                    egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true)
+                } else {
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)
+                };
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                    row,
+                    |ui| {
+                        for (setting, en, ar_str) in [
+                            ("auto", "Auto (same as Windows)", "تلقائي (مثل ويندوز)"),
+                            ("en", "English", "English"),
+                            ("ar", "العربية", "العربية"),
+                        ] {
+                            let on = self.working.gui_language.eq_ignore_ascii_case(setting);
+                            // Each language is named in its own script, so the Arabic
+                            // entry has to be reshaped even while the window is English.
+                            let label = if setting == "ar" {
+                                ar(ar_str)
+                            } else {
+                                t(en, ar_str, lang)
+                            };
+                            if ui.radio(on, label).clicked() {
+                                language = Some(setting);
+                            }
                         }
-                    }
-                },
-            );
-        });
+                    },
+                );
+            },
+        );
         if let Some(setting) = language {
             self.set_language(setting);
         }
 
         let mut autostart = self.working.autostart;
-        card(ui, lang, &t("Startup", "بدء التشغيل", lang), "", |ui| {
-            row(ui, lang, &t("Start with Windows", "التشغيل مع ويندوز", lang), &t("Applies at once. Starts elevated at sign-in, then stays in the tray", "يُطبّق فوراً. يبدأ بصلاحيات المسؤول عند تسجيل الدخول ثم يبقى في شريط المهام", lang), |ui| {
-                toggle(ui, &mut autostart);
-            });
-        });
+        card(
+            ui,
+            lang,
+            &t("Startup", "بدء التشغيل", lang),
+            "",
+            |ui| {
+                row(
+                    ui,
+                    lang,
+                    &t("Start with Windows", "التشغيل مع ويندوز", lang),
+                    &t(
+                        "Applies at once. Starts elevated at sign-in, then stays in the tray",
+                        "يُطبّق فوراً. يبدأ بصلاحيات المسؤول عند تسجيل الدخول ثم يبقى في شريط المهام",
+                        lang,
+                    ),
+                    |ui| {
+                        toggle(ui, &mut autostart);
+                    },
+                );
+            },
+        );
         if autostart != self.working.autostart {
             self.set_autostart(autostart);
         }
 
-        card(ui, lang, &t("Games and fullscreen", "الألعاب وملء الشاشة", lang), &t("Give the controller back to games automatically", "إرجاع يد التحكم للألعاب تلقائياً", lang), |ui| {
-            row(ui, lang, &t("Pause in fullscreen apps", "الإيقاف في تطبيقات ملء الشاشة", lang), &t("Games get the controller; Back + Start still works", "تحصل الألعاب على اليد؛ Back + Start يعمل دائماً", lang), |ui| {
-                toggle(ui, &mut self.working.disable_in_fullscreen);
-            });
-            ui.label(egui::RichText::new(t("Keep control in these fullscreen programs:", "استمرار التحكم في برامج ملء الشاشة هذه:", lang)).small().color(C_DIM));
-            let mut remove = None;
-            ui.horizontal_wrapped(|ui| {
-                for (i, name) in self.working.fullscreen_exceptions.iter().enumerate() {
-                    if ui.button(format!("{name}  ✕")).on_hover_text(t("Remove", "إزالة", lang)).clicked() {
-                        remove = Some(i);
+        card(
+            ui,
+            lang,
+            &t("Games and fullscreen", "الألعاب وملء الشاشة", lang),
+            &t(
+                "Give the controller back to games automatically",
+                "إرجاع يد التحكم للألعاب تلقائياً",
+                lang,
+            ),
+            |ui| {
+                row(
+                    ui,
+                    lang,
+                    &t(
+                        "Pause in fullscreen apps",
+                        "الإيقاف في تطبيقات ملء الشاشة",
+                        lang,
+                    ),
+                    &t(
+                        "Games get the controller; Back + Start still works",
+                        "تحصل الألعاب على اليد؛ Back + Start يعمل دائماً",
+                        lang,
+                    ),
+                    |ui| {
+                        toggle(ui, &mut self.working.disable_in_fullscreen);
+                    },
+                );
+                ui.label(
+                    egui::RichText::new(t(
+                        "Keep control in these fullscreen programs:",
+                        "استمرار التحكم في برامج ملء الشاشة هذه:",
+                        lang,
+                    ))
+                    .small()
+                    .color(C_DIM),
+                );
+                let mut remove = None;
+                ui.horizontal_wrapped(|ui| {
+                    for (i, name) in self.working.fullscreen_exceptions.iter().enumerate() {
+                        if ui
+                            .button(format!("{name}  ✕"))
+                            .on_hover_text(t("Remove", "إزالة", lang))
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
                     }
+                });
+                if let Some(i) = remove {
+                    self.working.fullscreen_exceptions.remove(i);
                 }
-            });
-            if let Some(i) = remove {
-                self.working.fullscreen_exceptions.remove(i);
-            }
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.exception_input).hint_text("program.exe").desired_width(200.0));
-                let name = self.exception_input.trim().to_ascii_lowercase();
-                let valid = !name.is_empty() && !name.contains(['/', '\\', ':']);
-                if ui.add_enabled(valid, egui::Button::new(t("➕ Add", "➕ إضافة", lang))).clicked() {
-                    let name = if name.contains('.') { name } else { format!("{name}.exe") };
-                    if !self.working.is_fullscreen_exception(&name) {
-                        self.working.fullscreen_exceptions.push(name);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.exception_input)
+                            .hint_text("program.exe")
+                            .desired_width(200.0),
+                    );
+                    let name = self.exception_input.trim().to_ascii_lowercase();
+                    let valid = !name.is_empty() && !name.contains(['/', '\\', ':']);
+                    if ui
+                        .add_enabled(valid, egui::Button::new(t("➕ Add", "➕ إضافة", lang)))
+                        .clicked()
+                    {
+                        let name = if name.contains('.') {
+                            name
+                        } else {
+                            format!("{name}.exe")
+                        };
+                        if !self.working.is_fullscreen_exception(&name) {
+                            self.working.fullscreen_exceptions.push(name);
+                        }
+                        self.exception_input.clear();
                     }
-                    self.exception_input.clear();
-                }
-                if ui.button(t("Restore list", "استعادة القائمة", lang)).clicked() {
-                    self.working.fullscreen_exceptions = crate::config::d_fullscreen_exceptions();
-                }
-            });
-        });
+                    if ui
+                        .button(t("Restore list", "استعادة القائمة", lang))
+                        .clicked()
+                    {
+                        self.working.fullscreen_exceptions =
+                            crate::config::d_fullscreen_exceptions();
+                    }
+                });
+            },
+        );
 
-        card(ui, lang, &t("Notifications and shortcut", "الإشعارات والاختصار", lang), "", |ui| {
-            row(ui, lang, &t("On-screen notifications", "الإشعارات على الشاشة", lang), &t("Volume, battery, profile and snap messages", "رسائل الصوت والبطارية والبروفايل والمحاذاة", lang), |ui| {
-                toggle(ui, &mut self.working.osd_enabled);
-            });
-            row(ui, lang, &t("Keyboard shortcut to toggle control", "اختصار لوحة المفاتيح للتشغيل/الإيقاف", lang), &t("For example Ctrl+K or Ctrl+Alt+F8; empty turns it off", "مثل Ctrl+K أو Ctrl+Alt+F8؛ اتركه فارغاً لإيقافه", lang), |ui| {
-                if ui.add(egui::TextEdit::singleline(&mut self.hotkey_text).hint_text("Ctrl+K").desired_width(140.0)).changed() {
-                    let trimmed = self.hotkey_text.trim().to_string();
-                    self.hotkey_error = !(trimmed.is_empty() || crate::config::parse_hotkey(&trimmed).is_some());
-                    if !self.hotkey_error {
-                        self.working.toggle_hotkey = trimmed;
-                    }
-                }
-                if self.hotkey_error {
-                    ui.label(egui::RichText::new(t("Not a valid shortcut", "اختصار غير صالح", lang)).color(C_BAD));
-                }
-            });
-        });
+        card(
+            ui,
+            lang,
+            &t("Notifications and shortcut", "الإشعارات والاختصار", lang),
+            "",
+            |ui| {
+                row(
+                    ui,
+                    lang,
+                    &t("On-screen notifications", "الإشعارات على الشاشة", lang),
+                    &t(
+                        "Volume, battery, profile and snap messages",
+                        "رسائل الصوت والبطارية والبروفايل والمحاذاة",
+                        lang,
+                    ),
+                    |ui| {
+                        toggle(ui, &mut self.working.osd_enabled);
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &t(
+                        "Keyboard shortcut to toggle control",
+                        "اختصار لوحة المفاتيح للتشغيل/الإيقاف",
+                        lang,
+                    ),
+                    &t(
+                        "For example Ctrl+K or Ctrl+Alt+F8; empty turns it off",
+                        "مثل Ctrl+K أو Ctrl+Alt+F8؛ اتركه فارغاً لإيقافه",
+                        lang,
+                    ),
+                    |ui| {
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.hotkey_text)
+                                    .hint_text("Ctrl+K")
+                                    .desired_width(140.0),
+                            )
+                            .changed()
+                        {
+                            let trimmed = self.hotkey_text.trim().to_string();
+                            self.hotkey_error = !(trimmed.is_empty()
+                                || crate::config::parse_hotkey(&trimmed).is_some());
+                            if !self.hotkey_error {
+                                self.working.toggle_hotkey = trimmed;
+                            }
+                        }
+                        if self.hotkey_error {
+                            ui.label(
+                                egui::RichText::new(t(
+                                    "Not a valid shortcut",
+                                    "اختصار غير صالح",
+                                    lang,
+                                ))
+                                .color(C_BAD),
+                            );
+                        }
+                    },
+                );
+            },
+        );
 
         let installed = crate::install::running_installed();
-        card(ui, lang, &t("Installation", "التثبيت", lang), "", |ui| {
-            if installed {
-                let dir = crate::install::install_dir().map(|d| d.display().to_string()).unwrap_or_default();
-                row(ui, lang, &t("Installed for all users", "مثبّت لكل المستخدمين", lang), &dir, |ui| {
-                    if ui.button(t("Uninstall…", "إزالة…", lang)).clicked() {
-                        let _ = crate::platform::spawn_self(&["--uninstall".to_string()]);
-                    }
-                });
-            } else {
-                row(ui, lang, &t("Running without installing", "يعمل بدون تثبيت", lang), &t("Install to get a Start-menu entry and uninstall from Windows Settings", "ثبّته ليظهر في قائمة ابدأ ويمكن إزالته من إعدادات ويندوز", lang), |ui| {
-                    if ui.add(accent_button(t("Install", "تثبيت", lang))).clicked() {
-                        let _ = crate::platform::spawn_self(&["--install".to_string()]);
-                    }
-                });
-            }
-        });
+        card(
+            ui,
+            lang,
+            &t("Installation", "التثبيت", lang),
+            "",
+            |ui| {
+                if installed {
+                    let dir = crate::install::install_dir()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_default();
+                    row(
+                        ui,
+                        lang,
+                        &t("Installed for all users", "مثبّت لكل المستخدمين", lang),
+                        &dir,
+                        |ui| {
+                            if ui.button(t("Uninstall…", "إزالة…", lang)).clicked() {
+                                let _ = crate::platform::spawn_self(&["--uninstall".to_string()]);
+                            }
+                        },
+                    );
+                } else {
+                    row(
+                        ui,
+                        lang,
+                        &t("Running without installing", "يعمل بدون تثبيت", lang),
+                        &t(
+                            "Install to get a Start-menu entry and uninstall from Windows Settings",
+                            "ثبّته ليظهر في قائمة ابدأ ويمكن إزالته من إعدادات ويندوز",
+                            lang,
+                        ),
+                        |ui| {
+                            if ui.add(accent_button(t("Install", "تثبيت", lang))).clicked() {
+                                let _ = crate::platform::spawn_self(&["--install".to_string()]);
+                            }
+                        },
+                    );
+                }
+            },
+        );
 
-        card(ui, lang, &t("Troubleshooting", "حل المشكلات", lang), &t("Something not working? Start here", "هل هناك مشكلة؟ ابدأ من هنا", lang), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(t("🎓 Tutorial", "🎓 الدليل التعليمي", lang)).clicked() {
-                    self.tutorial = [false; TUTORIAL_STEPS];
-                    self.page = SettingsPage::Tutorial;
-                }
-                if ui.add(accent_button(t("🩺 Diagnostics report", "🩺 تقرير التشخيص", lang))).clicked() {
-                    crate::doctor::open_report(&self.config_path);
-                }
-                if ui.button(t("📂 Open settings folder", "📂 فتح مجلد الإعدادات", lang)).clicked() {
-                    if let Some(dir) = self.config_path.parent() {
-                        crate::platform::shell_open_folder(dir);
+        card(
+            ui,
+            lang,
+            &t("Troubleshooting", "حل المشكلات", lang),
+            &t(
+                "Something not working? Start here",
+                "هل هناك مشكلة؟ ابدأ من هنا",
+                lang,
+            ),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(t("🎓 Tutorial", "🎓 الدليل التعليمي", lang))
+                        .clicked()
+                    {
+                        self.tutorial = [false; TUTORIAL_STEPS];
+                        self.page = SettingsPage::Tutorial;
                     }
-                }
-                if ui.button(t("↻ Reload saved settings", "↻ إعادة تحميل الإعدادات", lang)).clicked() {
-                    match Config::try_load(&self.config_path) {
-                        Ok(config) => {
-                            self.baseline = config.clone();
-                            self.working = config;
-                            self.hotkey_text = self.working.toggle_hotkey.clone();
-                            self.lang = resolve_lang(&self.working.gui_language);
-                            self.say("Reloaded from disk", "تمت إعادة التحميل");
+                    if ui
+                        .add(accent_button(t(
+                            "🩺 Diagnostics report",
+                            "🩺 تقرير التشخيص",
+                            lang,
+                        )))
+                        .clicked()
+                    {
+                        crate::doctor::open_report(&self.config_path);
+                    }
+                    if ui
+                        .button(t("📂 Open settings folder", "📂 فتح مجلد الإعدادات", lang))
+                        .clicked()
+                    {
+                        if let Some(dir) = self.config_path.parent() {
+                            crate::platform::shell_open_folder(dir);
                         }
-                        Err(error) => self.fail("Reload failed", "فشلت إعادة التحميل", error),
                     }
-                }
-                if ui.button(t("⟲ Restore all defaults", "⟲ استعادة كل الافتراضيات", lang)).clicked() {
-                    self.confirm = Some(Confirm::RestoreDefaults);
-                }
-            });
-        });
+                    if ui
+                        .button(t("↻ Reload saved settings", "↻ إعادة تحميل الإعدادات", lang))
+                        .clicked()
+                    {
+                        match Config::try_load(&self.config_path) {
+                            Ok(config) => {
+                                self.baseline = config.clone();
+                                self.working = config;
+                                self.hotkey_text = self.working.toggle_hotkey.clone();
+                                self.lang = resolve_lang(&self.working.gui_language);
+                                self.say("Reloaded from disk", "تمت إعادة التحميل");
+                            }
+                            Err(error) => self.fail("Reload failed", "فشلت إعادة التحميل", error),
+                        }
+                    }
+                    if ui
+                        .button(t("⟲ Restore all defaults", "⟲ استعادة كل الافتراضيات", lang))
+                        .clicked()
+                    {
+                        self.confirm = Some(Confirm::RestoreDefaults);
+                    }
+                });
+            },
+        );
     }
 
     fn page_about(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
-        card(ui, lang, "Reverse Controller", &format!("{} {}", t("Version", "الإصدار", lang), env!("CARGO_PKG_VERSION")), |ui| {
-            ui.label(t(
+        card(
+            ui,
+            lang,
+            "Reverse Controller",
+            &format!(
+                "{} {}",
+                t("Version", "الإصدار", lang),
+                env!("CARGO_PKG_VERSION")
+            ),
+            |ui| {
+                ui.label(t(
                 "Use a game controller as a complete mouse and keyboard for Windows: pointer, scrolling, Arabic and English typing, window management and hundreds of shortcuts.",
                 "استخدم يد الألعاب كماوس وكيبورد كاملين لويندوز: المؤشر والتمرير والكتابة بالعربية والإنجليزية وإدارة النوافذ ومئات الاختصارات.",
                 lang,
             ));
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(t(
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(t(
                 "🔒 Private: no internet connection, no telemetry. Settings and learned words stay on this PC.",
                 "🔒 خصوصية: بدون إنترنت وبدون جمع بيانات. الإعدادات والكلمات المحفوظة تبقى على هذا الجهاز.",
                 lang,
             )).color(C_GOOD));
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(t("🌐 Project page", "🌐 صفحة المشروع", lang)).clicked() {
-                    crate::platform::shell_open(crate::install::PROJECT_URL);
-                }
-                ui.label(egui::RichText::new(t("PolyForm Noncommercial 1.0.0", "رخصة PolyForm للاستخدام غير التجاري 1.0.0", lang)).color(C_DIM));
-            });
-        });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(t("🌐 Project page", "🌐 صفحة المشروع", lang))
+                        .clicked()
+                    {
+                        crate::platform::shell_open(crate::install::PROJECT_URL);
+                    }
+                    ui.label(
+                        egui::RichText::new(t(
+                            "PolyForm Noncommercial 1.0.0",
+                            "رخصة PolyForm للاستخدام غير التجاري 1.0.0",
+                            lang,
+                        ))
+                        .color(C_DIM),
+                    );
+                    if ui
+                        .button(t("License notices", "إشعارات الترخيص", lang))
+                        .clicked()
+                    {
+                        let directory = self.config_path.with_file_name("license-notices");
+                        match crate::notices::write_to(&directory) {
+                            Ok(()) => {
+                                crate::platform::shell_open_folder(&directory);
+                            }
+                            Err(error) => {
+                                self.fail("Could not open notices", "تعذر فتح الإشعارات", error)
+                            }
+                        }
+                    }
+                });
+            },
+        );
     }
 }
 
@@ -5059,7 +7297,10 @@ fn find_amgp_files() -> Vec<PathBuf> {
     for dir in ["Downloads", "Desktop", "Documents"] {
         if let Ok(entries) = std::fs::read_dir(home.join(dir)) {
             for e in entries.flatten() {
-                if e.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("amgp")) {
+                if e.path()
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("amgp"))
+                {
                     found.push(e.path());
                 }
             }
@@ -5069,14 +7310,18 @@ fn find_amgp_files() -> Vec<PathBuf> {
     found
 }
 
-impl eframe::App for SettingsApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl SettingsApp {
+    fn render_settings(&mut self, root_ui: &mut egui::Ui) {
+        let ctx = &root_ui.ctx().clone();
         static THEMED: AtomicBool = AtomicBool::new(false);
-        if !THEMED.load(Ordering::Relaxed) && crate::platform::enforce_window_modern_theme(SETTINGS_TITLE) {
+        if !cfg!(test)
+            && !THEMED.load(Ordering::Relaxed)
+            && crate::platform::enforce_window_modern_theme(SETTINGS_TITLE)
+        {
             THEMED.store(true, Ordering::Relaxed);
         }
         self.frame_count = self.frame_count.saturating_add(1);
-        if self.frame_count == 3 || self.frame_count.is_multiple_of(900) {
+        if !cfg!(test) && (self.frame_count == 3 || self.frame_count.is_multiple_of(900)) {
             crate::platform::trim_working_set();
         }
 
@@ -5093,7 +7338,7 @@ impl eframe::App for SettingsApp {
                 self.binding_recording = false;
             } else if self.editing_binding.is_some() {
                 self.editing_binding = None;
-            } else if self.confirm.is_none() && !ctx.wants_keyboard_input() {
+            } else if self.confirm.is_none() && !ctx.egui_wants_keyboard_input() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
@@ -5118,11 +7363,21 @@ impl eframe::App for SettingsApp {
             SettingsPage::General,
             SettingsPage::About,
         ];
-        let prev_page = ctx.input(|i| i.key_pressed(egui::Key::PageUp) || (i.modifiers.ctrl && i.key_pressed(egui::Key::Tab) && i.modifiers.shift));
-        let next_page = ctx.input(|i| i.key_pressed(egui::Key::PageDown) || (i.modifiers.ctrl && i.key_pressed(egui::Key::Tab) && !i.modifiers.shift));
+        let prev_page = ctx.input(|i| {
+            i.key_pressed(egui::Key::PageUp)
+                || (i.modifiers.ctrl && i.key_pressed(egui::Key::Tab) && i.modifiers.shift)
+        });
+        let next_page = ctx.input(|i| {
+            i.key_pressed(egui::Key::PageDown)
+                || (i.modifiers.ctrl && i.key_pressed(egui::Key::Tab) && !i.modifiers.shift)
+        });
         if prev_page && self.editing_binding.is_none() {
             if let Some(pos) = ALL_PAGES.iter().position(|p| *p == self.page) {
-                let next_idx = if pos == 0 { ALL_PAGES.len() - 1 } else { pos - 1 };
+                let next_idx = if pos == 0 {
+                    ALL_PAGES.len() - 1
+                } else {
+                    pos - 1
+                };
                 self.page = ALL_PAGES[next_idx];
             }
         } else if next_page && self.editing_binding.is_none() {
@@ -5133,16 +7388,25 @@ impl eframe::App for SettingsApp {
         }
 
         let live = self.live();
-        if self.calibration_result.is_some_and(|(slot, _)| slot != live.slot) || live.pad.is_none() {
+        if self
+            .calibration_result
+            .is_some_and(|(slot, _)| slot != live.slot)
+            || live.pad.is_none()
+        {
             self.calibration_result = None;
         }
         if let Some((started, calibration)) = &mut self.calibration {
-            let axes = live.pad.map(|p| [p.sThumbLX, p.sThumbLY, p.sThumbRX, p.sThumbRY]);
+            let axes = live
+                .pad
+                .map(|p| [p.sThumbLX, p.sThumbLY, p.sThumbRX, p.sThumbRY]);
             match calibration.observe(started.elapsed(), live.slot, axes) {
                 Ok(Some(result)) => {
                     self.calibration_result = Some((live.slot, result));
                     self.calibration = None;
-                    self.say("Calibration complete. Review the suggested dead zones.", "اكتملت المعايرة. راجع مناطق الخمول المقترحة.");
+                    self.say(
+                        "Calibration complete. Review the suggested dead zones.",
+                        "اكتملت المعايرة. راجع مناطق الخمول المقترحة.",
+                    );
                 }
                 Err(error) => {
                     self.status = error.into();
@@ -5153,35 +7417,54 @@ impl eframe::App for SettingsApp {
             }
         }
 
-        let sidebar_frame = egui::Frame::none().fill(C_SIDEBAR).inner_margin(egui::Margin::symmetric(0.0, 6.0));
+        let sidebar_frame = egui::Frame::NONE
+            .fill(C_SIDEBAR)
+            .inner_margin(egui::Margin::symmetric(0, 6));
         let sidebar = if self.lang == GuiLang::Ar {
-            egui::SidePanel::right("nav")
+            egui::Panel::right("nav")
         } else {
-            egui::SidePanel::left("nav")
+            egui::Panel::left("nav")
         };
-        sidebar.resizable(false).exact_width(220.0).frame(sidebar_frame).show(ctx, |ui| self.sidebar(ui, &live));
+        sidebar
+            .resizable(false)
+            .exact_size(220.0)
+            .frame(sidebar_frame)
+            .show_inside(root_ui, |ui| self.sidebar(ui, &live));
 
-        let bar = egui::Frame::none().fill(C_BG).inner_margin(egui::Margin::symmetric(22.0, 4.0));
-        egui::TopBottomPanel::bottom("footer").frame(bar).show(ctx, |ui| self.footer(ui, ctx));
-        egui::TopBottomPanel::top("header").frame(bar).show(ctx, |ui| self.header(ui, &live));
+        let bar = egui::Frame::NONE
+            .fill(C_BG)
+            .inner_margin(egui::Margin::symmetric(22, 4));
+        egui::Panel::bottom("footer")
+            .frame(bar)
+            .show_inside(root_ui, |ui| self.footer(ui, ctx));
+        egui::Panel::top("header")
+            .frame(bar)
+            .show_inside(root_ui, |ui| self.header(ui, &live));
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(C_BG).inner_margin(egui::Margin::symmetric(22.0, 8.0)))
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().id_source(self.page).auto_shrink([false, false]).show(ui, |ui| {
-                    match self.page {
-                        SettingsPage::Home => self.page_home(ui, &live),
-                        SettingsPage::Tutorial => self.page_tutorial(ui, &live),
-                        SettingsPage::Pointer => self.page_pointer(ui, &live),
-                        SettingsPage::AltSnap => self.page_altsnap(ui),
-                        SettingsPage::Controller => self.page_controller(ui, &live),
-                        SettingsPage::Keyboard => self.page_keyboard(ui),
-                        SettingsPage::Buttons => self.page_buttons(ui, &live),
-                        SettingsPage::Profiles => self.page_profiles(ui),
-                        SettingsPage::General => self.page_general(ui),
-                        SettingsPage::About => self.page_about(ui),
-                    }
-                    ui.add_space(12.0);
-                });
+            .frame(
+                egui::Frame::NONE
+                    .fill(C_BG)
+                    .inner_margin(egui::Margin::symmetric(22, 8)),
+            )
+            .show_inside(root_ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(self.page)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.push_id(("settings-page", self.page), |ui| match self.page {
+                            SettingsPage::Home => self.page_home(ui, &live),
+                            SettingsPage::Tutorial => self.page_tutorial(ui, &live),
+                            SettingsPage::Pointer => self.page_pointer(ui, &live),
+                            SettingsPage::AltSnap => self.page_altsnap(ui),
+                            SettingsPage::Controller => self.page_controller(ui, &live),
+                            SettingsPage::Keyboard => self.page_keyboard(ui),
+                            SettingsPage::Buttons => self.page_buttons(ui, &live),
+                            SettingsPage::Profiles => self.page_profiles(ui),
+                            SettingsPage::General => self.page_general(ui),
+                            SettingsPage::About => self.page_about(ui),
+                        });
+                        ui.add_space(12.0);
+                    });
             });
         self.confirm_dialog(ctx);
         self.action_studio(ctx);
@@ -5201,9 +7484,28 @@ impl eframe::App for SettingsApp {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
     }
+}
+
+impl eframe::App for SettingsApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // Every swap-chain image starts with the same opaque page background.
+        C_BG.to_normalized_gamma_f32()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render_settings(ui);
+    }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         SETTINGS_OPEN.store(false, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn graphics_renderer() -> eframe::Renderer {
+    if std::env::var("REVERSE_CONTROLLER_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("glow")) {
+        eframe::Renderer::Glow
+    } else {
+        eframe::Renderer::Wgpu
     }
 }
 
@@ -5217,12 +7519,16 @@ pub fn run_settings_standalone(
 ) {
     crate::platform::attach_to_interactive_desktop();
     let options = eframe::NativeOptions {
-        renderer: eframe::Renderer::Wgpu,
+        renderer: graphics_renderer(),
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 740.0])
             .with_min_inner_size([780.0, 560.0])
             .with_title(SETTINGS_TITLE)
-            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()),
+            .with_transparent(false)
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+                    .unwrap_or_default(),
+            ),
         ..Default::default()
     };
     let eng = engine.clone();
@@ -5235,7 +7541,11 @@ pub fn run_settings_standalone(
             crate::vkeyboard::install_fonts(&cc.egui_ctx);
             apply_theme(&cc.egui_ctx);
             crate::platform::trim_working_set();
-            Box::new(SettingsApp::new(eng.clone(), path.clone(), page.as_deref()))
+            Ok(Box::new(SettingsApp::new(
+                eng.clone(),
+                path.clone(),
+                page.as_deref(),
+            )))
         }),
     );
     if let Err(e) = result {
@@ -5270,7 +7580,9 @@ pub fn open_settings_on(config_path: &std::path::Path, page: Option<&str>) {
         args.push(page.to_string());
     }
     if let Err(error) = crate::platform::spawn_self(&args) {
-        crate::platform::log_debug(&format!("[gui] could not start the settings window: {error}"));
+        crate::platform::log_debug(&format!(
+            "[gui] could not start the settings window: {error}"
+        ));
     }
 }
 
@@ -5333,18 +7645,29 @@ mod tests {
     #[test]
     fn every_catalog_entry_has_both_languages_and_a_unique_action() {
         let catalog = action_catalog();
-        assert!(catalog.len() >= 70, "the shortcut library should stay comprehensive");
+        assert!(
+            catalog.len() >= 70,
+            "the shortcut library should stay comprehensive"
+        );
         for (i, (_, en, ar_str, act)) in catalog.iter().enumerate() {
             assert!(!en.is_empty() && !ar_str.is_empty());
-            assert!(!en.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)), "Arabic in English label {en}");
             assert!(
-                !catalog[..i].iter().any(|(_, _, _, other)| same_shortcut(other, act)),
+                !en.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)),
+                "Arabic in English label {en}"
+            );
+            assert!(
+                !catalog[..i]
+                    .iter()
+                    .any(|(_, _, _, other)| same_shortcut(other, act)),
                 "duplicate action {act:?}"
             );
             assert_eq!(format_action(act, GuiLang::En), *en);
         }
         for group in ActionGroup::ALL {
-            assert!(catalog.iter().any(|(g, ..)| *g == group), "{group:?} is empty");
+            assert!(
+                catalog.iter().any(|(g, ..)| *g == group),
+                "{group:?} is empty"
+            );
         }
     }
 
@@ -5369,9 +7692,18 @@ mod tests {
     fn default_bindings_all_have_friendly_names() {
         for b in crate::bindings::default_profile() {
             let label = format_action(&b.action, GuiLang::En);
-            assert!(!label.contains("Combo") && !label.starts_with("Key:"), "unfriendly label {label}");
+            assert!(
+                !label.contains("Combo") && !label.starts_with("Key:"),
+                "unfriendly label {label}"
+            );
         }
-        assert_eq!(format_action(&Action::Combo(vec![Key::LControl, Key::LShift, Key::D5]), GuiLang::En), "Ctrl+Shift+5");
+        assert_eq!(
+            format_action(
+                &Action::Combo(vec![Key::LControl, Key::LShift, Key::D5]),
+                GuiLang::En
+            ),
+            "Ctrl+Shift+5"
+        );
     }
 
     #[test]
@@ -5380,17 +7712,54 @@ mod tests {
         let idle = crate::win32::XINPUT_GAMEPAD::default();
         tutorial_progress(&idle, &mut done);
         assert_eq!(done, [false; TUTORIAL_STEPS], "resting does nothing");
-        tutorial_progress(&crate::win32::XINPUT_GAMEPAD { sThumbLX: 30000, ..idle }, &mut done);
+        tutorial_progress(
+            &crate::win32::XINPUT_GAMEPAD {
+                sThumbLX: 30000,
+                ..idle
+            },
+            &mut done,
+        );
         assert!(done[0]);
-        tutorial_progress(&crate::win32::XINPUT_GAMEPAD { wButtons: 0x1000, ..idle }, &mut done);
+        tutorial_progress(
+            &crate::win32::XINPUT_GAMEPAD {
+                wButtons: 0x1000,
+                ..idle
+            },
+            &mut done,
+        );
         assert!(done[1]);
-        tutorial_progress(&crate::win32::XINPUT_GAMEPAD { sThumbRY: -30000, ..idle }, &mut done);
+        tutorial_progress(
+            &crate::win32::XINPUT_GAMEPAD {
+                sThumbRY: -30000,
+                ..idle
+            },
+            &mut done,
+        );
         assert!(done[2]);
-        tutorial_progress(&crate::win32::XINPUT_GAMEPAD { bLeftTrigger: 255, sThumbLY: 15000, ..idle }, &mut done);
+        tutorial_progress(
+            &crate::win32::XINPUT_GAMEPAD {
+                bLeftTrigger: 255,
+                sThumbLY: 15000,
+                ..idle
+            },
+            &mut done,
+        );
         assert!(done[3]);
-        tutorial_progress(&crate::win32::XINPUT_GAMEPAD { wButtons: 0x0080, ..idle }, &mut done);
+        tutorial_progress(
+            &crate::win32::XINPUT_GAMEPAD {
+                wButtons: 0x0080,
+                ..idle
+            },
+            &mut done,
+        );
         assert!(!done[5], "R3 alone is not the quick menu");
-        tutorial_progress(&crate::win32::XINPUT_GAMEPAD { wButtons: 0x00A0, ..idle }, &mut done);
+        tutorial_progress(
+            &crate::win32::XINPUT_GAMEPAD {
+                wButtons: 0x00A0,
+                ..idle
+            },
+            &mut done,
+        );
         assert!(done[5]);
         tutorial_progress(&idle, &mut done);
         assert!(done[0] && done[5], "steps stay done");
@@ -5409,7 +7778,10 @@ mod tests {
         let edited = json!({"enabled": true, "active_profile": "Default", "mouse": {"speed": 750, "acceleration": 800}});
         let current = json!({"enabled": false, "active_profile": "Browser", "mouse": {"speed": 600, "acceleration": 400}});
         let merged = merge_edits(&original, &edited, &current);
-        assert_eq!(merged, json!({"enabled": false, "active_profile": "Browser", "mouse": {"speed": 750, "acceleration": 400}}));
+        assert_eq!(
+            merged,
+            json!({"enabled": false, "active_profile": "Browser", "mouse": {"speed": 750, "acceleration": 400}})
+        );
     }
 
     #[test]
@@ -5417,17 +7789,27 @@ mod tests {
         // In English mode, format_input and format_action must NOT contain any Arabic script
         let en_input = format_input(Input::DPadUp, GuiLang::En);
         assert_eq!(en_input, "D-Pad Up");
-        assert!(!en_input.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)));
+        assert!(!en_input
+            .chars()
+            .any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)));
 
-        let en_act = format_action(&Action::MouseClick(crate::mouse::MouseButton::Left), GuiLang::En);
+        let en_act = format_action(
+            &Action::MouseClick(crate::mouse::MouseButton::Left),
+            GuiLang::En,
+        );
         assert_eq!(en_act, "Left Click");
-        assert!(!en_act.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)));
+        assert!(!en_act
+            .chars()
+            .any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)));
 
         // In Arabic mode, format_input and format_action must return valid Arabic text
         let ar_input = format_input(Input::DPadUp, GuiLang::Ar);
         assert!(ar_input.contains(&ar("سهم لأعلى")));
 
-        let ar_act = format_action(&Action::MouseClick(crate::mouse::MouseButton::Left), GuiLang::Ar);
+        let ar_act = format_action(
+            &Action::MouseClick(crate::mouse::MouseButton::Left),
+            GuiLang::Ar,
+        );
         assert_eq!(ar_act, ar("النقر الأيسر بالماوس"));
     }
 
@@ -5473,7 +7855,13 @@ mod tests {
             bLeftTrigger: 29,
             ..Default::default()
         };
-        assert!(!is_input_pressed(&below, Input::LeftTrigger, 30, 7849, 8689));
+        assert!(!is_input_pressed(
+            &below,
+            Input::LeftTrigger,
+            30,
+            7849,
+            8689
+        ));
         let at = crate::win32::XINPUT_GAMEPAD {
             bLeftTrigger: 30,
             ..Default::default()
@@ -5483,8 +7871,20 @@ mod tests {
             bRightTrigger: 30,
             ..Default::default()
         };
-        assert!(is_input_pressed(&right, Input::RightTrigger, 30, 7849, 8689));
-        assert!(!is_input_pressed(&right, Input::LeftTrigger, 30, 7849, 8689));
+        assert!(is_input_pressed(
+            &right,
+            Input::RightTrigger,
+            30,
+            7849,
+            8689
+        ));
+        assert!(!is_input_pressed(
+            &right,
+            Input::LeftTrigger,
+            30,
+            7849,
+            8689
+        ));
 
         let edge = crate::win32::XINPUT_GAMEPAD {
             sThumbLX: 7849,
@@ -5501,18 +7901,36 @@ mod tests {
             sThumbLY: 7000,
             ..Default::default()
         };
-        assert!(is_input_pressed(&diagonal, Input::LeftStick, 30, 7849, 8689));
+        assert!(is_input_pressed(
+            &diagonal,
+            Input::LeftStick,
+            30,
+            7849,
+            8689
+        ));
 
         let right_edge = crate::win32::XINPUT_GAMEPAD {
             sThumbRX: 8689,
             ..Default::default()
         };
-        assert!(!is_input_pressed(&right_edge, Input::RightStick, 30, 7849, 8689));
+        assert!(!is_input_pressed(
+            &right_edge,
+            Input::RightStick,
+            30,
+            7849,
+            8689
+        ));
         let right_past = crate::win32::XINPUT_GAMEPAD {
             sThumbRX: -8690,
             ..Default::default()
         };
-        assert!(is_input_pressed(&right_past, Input::RightStick, 30, 7849, 8689));
+        assert!(is_input_pressed(
+            &right_past,
+            Input::RightStick,
+            30,
+            7849,
+            8689
+        ));
     }
 
     #[test]
@@ -5594,10 +8012,9 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let mut clicked = None;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                clicked =
-                    blueprint_controller_canvas(ui, GuiLang::En, &live, 30, 7849, 8689);
+        let _ = ctx.run_ui(egui::RawInput::default(), |root_ui| {
+            egui::CentralPanel::default().show_inside(root_ui, |ui| {
+                clicked = blueprint_controller_canvas(ui, GuiLang::En, &live, 30, 7849, 8689);
                 stick_curve_graph(
                     ui,
                     GuiLang::En,
@@ -5629,8 +8046,8 @@ mod tests {
                 ..Default::default()
             };
 
-            let draw = |ctx: &egui::Context| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let draw = |root_ui: &mut egui::Ui| {
+                egui::CentralPanel::default().show_inside(root_ui, |ui| {
                     let (response, remove) = blueprint_callout_card(
                         ui,
                         &BlueprintCard {
@@ -5648,7 +8065,7 @@ mod tests {
                 });
             };
 
-            let _ = ctx.run(input.clone(), draw);
+            let _ = ctx.run_ui(input.clone(), draw);
 
             let rect = card_rect.get();
             let remove_pos = if lang == GuiLang::Ar {
@@ -5671,7 +8088,7 @@ mod tests {
                     modifiers: egui::Modifiers::default(),
                 },
             ];
-            let _ = ctx.run(input.clone(), draw);
+            let _ = ctx.run_ui(input.clone(), draw);
             assert_eq!(
                 outcome.get(),
                 (false, true),
@@ -5694,7 +8111,7 @@ mod tests {
                     modifiers: egui::Modifiers::default(),
                 },
             ];
-            let _ = ctx.run(input, draw);
+            let _ = ctx.run_ui(input, draw);
             assert_eq!(
                 outcome.get(),
                 (true, false),
@@ -5720,5 +8137,257 @@ mod tests {
             ButtonsLayerTab::SecondLayer.accent(),
             ButtonsLayerTab::WindowMode.accent()
         );
+    }
+}
+
+#[cfg(test)]
+mod profile_persistence_regressions {
+    use super::*;
+    fn setup(label: &str) -> (SettingsApp, PathBuf) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("cc-profile-{label}-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let config = Config::default();
+        config.save(&path).unwrap();
+        let engine = Engine::new(crate::win32::XInputApi::load().unwrap(), config);
+        let mut app = SettingsApp::new(Arc::new(Mutex::new(engine)), path, None);
+        app.profiles_dir = dir.join("profiles");
+        (app, dir)
+    }
+    #[test]
+    fn project_probe_failed_config_save_preserves_profile() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (mut app, dir) = setup("failure");
+        let profile = crate::profiles::Profile::from_bindings(crate::bindings::default_profile());
+        crate::profiles::save(&app.profiles_dir, "Mine", &profile).unwrap();
+        app.refresh_profiles();
+        app.activate_profile("Mine");
+        let before = crate::profiles::load(&app.profiles_dir.join("Mine.json"))
+            .unwrap()
+            .bindings;
+        app.working.bindings[0].action = Action::DoNothing;
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&app.config_path)
+            .unwrap();
+        let committed = app.commit();
+        let after = crate::profiles::load(&app.profiles_dir.join("Mine.json"))
+            .unwrap()
+            .bindings;
+        drop(held);
+        std::fs::remove_dir_all(dir).unwrap();
+        println!(
+            "commit={committed}; profile changed despite failure={}",
+            before != after
+        );
+        assert!(!committed);
+        assert_eq!(after, before, "Failed save has already changed the profile");
+    }
+    #[test]
+    fn saved_button_changes_survive_switching_away_and_back() {
+        let (mut app, dir) = setup("edit");
+        let profile = crate::profiles::Profile::from_bindings(crate::bindings::default_profile());
+        crate::profiles::save(&app.profiles_dir, "Mine", &profile).unwrap();
+        app.refresh_profiles();
+        app.activate_profile("Mine");
+        app.working.bindings[0].action = Action::DoNothing;
+        assert!(app.commit());
+        let expected = app.working.bindings.clone();
+        app.activate_profile(crate::profiles::DEFAULT_NAME);
+        app.activate_profile("Mine");
+        assert_eq!(app.working.bindings, expected);
+        assert_eq!(
+            crate::profiles::load(&app.profiles_dir.join("Mine.json"))
+                .unwrap()
+                .bindings,
+            expected
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn legacy_amgp_can_be_activated_and_then_edited() {
+        let (mut app, dir) = setup("legacy");
+        std::fs::create_dir_all(&app.profiles_dir).unwrap();
+        std::fs::write(app.profiles_dir.join("Old.amgp"),r#"<gamecontroller><set index="1"><button index="1"><slot><mode>keyboard</mode><code>65</code></slot></button></set></gamecontroller>"#).unwrap();
+        app.refresh_profiles();
+        app.activate_profile("Old");
+        assert_eq!(app.working.active_profile, "Old");
+        assert!(app.profiles_dir.join("Old.json").exists());
+        app.working.bindings[0].action = Action::DoNothing;
+        assert!(app.commit());
+        assert_eq!(
+            crate::profiles::load(&app.profiles_dir.join("Old.json"))
+                .unwrap()
+                .bindings[0]
+                .action,
+            Action::DoNothing
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod profile_conflict_regressions {
+    use super::*;
+    fn setup(tag: &str) -> (SettingsApp, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("cc-conflict-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let cfg = Config::default();
+        cfg.save(&path).unwrap();
+        let mut app = SettingsApp::new(
+            Arc::new(Mutex::new(Engine::new(
+                crate::win32::XInputApi::load().unwrap(),
+                cfg,
+            ))),
+            path,
+            None,
+        );
+        app.profiles_dir = dir.join("profiles");
+        (app, dir)
+    }
+    #[test]
+    fn external_profile_switch_is_not_combined_with_stale_button_edits() {
+        let (mut app, dir) = setup("switch");
+        app.working.bindings[0].action = Action::DoNothing;
+        let mut other = Config::try_load(&app.config_path).unwrap();
+        other.active_profile = "Other".into();
+        other.bindings = vec![PadBindingDef {
+            input: Input::A,
+            modifier: None,
+            action: Action::Key {
+                key: Key::Enter,
+                repeat: false,
+            },
+        }];
+        other.save(&app.config_path).unwrap();
+        let before = std::fs::read(&app.config_path).unwrap();
+        assert!(!app.commit());
+        assert!(app.status_error);
+        assert_eq!(std::fs::read(&app.config_path).unwrap(), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn competing_edits_to_same_profile_are_preserved() {
+        let (mut app, dir) = setup("same");
+        app.working.bindings[0].action = Action::DoNothing;
+        let mut other = Config::try_load(&app.config_path).unwrap();
+        other.bindings[1].action = Action::DoNothing;
+        other.save(&app.config_path).unwrap();
+        assert!(!app.commit());
+        assert_eq!(Config::try_load(&app.config_path).unwrap(), other);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod page_flash_regressions {
+    use super::*;
+    fn diagnostic_text(shape: &egui::epaint::Shape, errors: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => {
+                let text = &text.galley.job.text;
+                if text.contains("use of") && text.contains(" ID ") {
+                    errors.push(text.clone());
+                }
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    diagnostic_text(shape, errors);
+                }
+            }
+            _ => {}
+        }
+    }
+    #[test]
+    fn switching_every_page_never_paints_id_clash_warnings() {
+        let dir = std::env::temp_dir().join(format!("cc-page-flash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config::default();
+        let path = dir.join("config.json");
+        cfg.save(&path).unwrap();
+        let mut app = SettingsApp::new(
+            Arc::new(Mutex::new(Engine::new(
+                crate::win32::XInputApi::load().unwrap(),
+                cfg,
+            ))),
+            path,
+            None,
+        );
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        crate::vkeyboard::install_fonts(&ctx);
+        ctx.options_mut(|opts| opts.warn_on_id_clash = true);
+        let mut found = Vec::new();
+        for lang in [GuiLang::Ar, GuiLang::En] {
+            app.lang = lang;
+            for page in SettingsPage::ALL {
+                app.page = page;
+                for frame in 0..3 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1000.0, 760.0),
+                        )),
+                        ..Default::default()
+                    };
+                    let output = ctx.run_ui(input, |ui| app.render_settings(ui));
+                    let mut errors = Vec::new();
+                    for clipped in &output.shapes {
+                        diagnostic_text(&clipped.shape, &mut errors);
+                    }
+                    if !errors.is_empty() {
+                        found.push(format!("{lang:?}/{page:?}/frame{frame}: {errors:?}"));
+                    }
+                }
+            }
+        }
+        for page in SettingsPage::ALL {
+            let rect = app
+                .nav_test_rects
+                .iter()
+                .find(|(target, _)| *target == page)
+                .unwrap()
+                .1;
+            for pressed in [None, Some(true), Some(false)] {
+                let pos = rect.center();
+                let mut events = vec![egui::Event::PointerMoved(pos)];
+                if let Some(pressed) = pressed {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::default(),
+                    });
+                }
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 760.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| app.render_settings(ui));
+                let mut errors = Vec::new();
+                for clipped in &output.shapes {
+                    diagnostic_text(&clipped.shape, &mut errors);
+                }
+                if !errors.is_empty() {
+                    found.push(format!("pointer {page:?}/{pressed:?}: {errors:?}"));
+                }
+            }
+            assert_eq!(
+                app.page, page,
+                "Navigation click must select the intended page"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(found.is_empty(), "{}", found.join("\n"));
     }
 }

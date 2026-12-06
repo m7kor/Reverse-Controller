@@ -171,14 +171,20 @@ impl<'de> Deserialize<'de> for Action {
                 "CursorNextMonitor" => Ok(Action::CursorNextMonitor),
                 "CenterCursor" => Ok(Action::CenterCursor),
                 "DoubleClick" => Ok(Action::DoubleClick),
-                other => Err(serde::de::Error::custom(format!("unknown action {other:?}"))),
+                other => Err(serde::de::Error::custom(format!(
+                    "unknown action {other:?}"
+                ))),
             },
             serde_json::Value::Object(m) => {
                 // Every action is a single-key object: `{"Key": {...}}`.
                 let mut it = m.iter();
                 let (k, val) = match (it.next(), it.next()) {
                     (Some(kv), None) => kv,
-                    _ => return Err(serde::de::Error::custom("an action must have exactly one key")),
+                    _ => {
+                        return Err(serde::de::Error::custom(
+                            "an action must have exactly one key",
+                        ))
+                    }
                 };
                 let bad = |what: &str| serde::de::Error::custom(format!("bad {what} payload"));
                 match k.as_str() {
@@ -189,8 +195,12 @@ impl<'de> Deserialize<'de> for Action {
                             #[serde(default)]
                             repeat: bool,
                         }
-                        let a: KeyArg = serde_json::from_value(val.clone()).map_err(|_| bad("Key"))?;
-                        Ok(Action::Key { key: a.key, repeat: a.repeat })
+                        let a: KeyArg =
+                            serde_json::from_value(val.clone()).map_err(|_| bad("Key"))?;
+                        Ok(Action::Key {
+                            key: a.key,
+                            repeat: a.repeat,
+                        })
                     }
                     "MouseMove" => {
                         #[derive(Deserialize)]
@@ -198,8 +208,11 @@ impl<'de> Deserialize<'de> for Action {
                             #[serde(default)]
                             inverted: bool,
                         }
-                        let a: MoveArg = serde_json::from_value(val.clone()).map_err(|_| bad("MouseMove"))?;
-                        Ok(Action::MouseMove { inverted: a.inverted })
+                        let a: MoveArg =
+                            serde_json::from_value(val.clone()).map_err(|_| bad("MouseMove"))?;
+                        Ok(Action::MouseMove {
+                            inverted: a.inverted,
+                        })
                     }
                     "MouseScroll" => {
                         #[derive(Deserialize)]
@@ -207,7 +220,8 @@ impl<'de> Deserialize<'de> for Action {
                             #[serde(default)]
                             flip_y: bool,
                         }
-                        let a: ScrollArg = serde_json::from_value(val.clone()).map_err(|_| bad("MouseScroll"))?;
+                        let a: ScrollArg =
+                            serde_json::from_value(val.clone()).map_err(|_| bad("MouseScroll"))?;
                         Ok(Action::MouseScroll { flip_y: a.flip_y })
                     }
                     "MouseClick" => serde_json::from_value(val.clone())
@@ -250,7 +264,9 @@ impl<'de> Deserialize<'de> for Action {
                     "CursorNextMonitor" => Ok(Action::CursorNextMonitor),
                     "CenterCursor" => Ok(Action::CenterCursor),
                     "DoubleClick" => Ok(Action::DoubleClick),
-                    other => Err(serde::de::Error::custom(format!("unknown action {other:?}"))),
+                    other => Err(serde::de::Error::custom(format!(
+                        "unknown action {other:?}"
+                    ))),
                 }
             }
             other => Err(serde::de::Error::custom(format!(
@@ -282,8 +298,7 @@ mod tests {
 
     #[test]
     fn missing_flip_y_defaults_to_false() {
-        let a: Action =
-            serde_json::from_str(r#"{"MouseScroll":{}}"#).expect("missing flip_y");
+        let a: Action = serde_json::from_str(r#"{"MouseScroll":{}}"#).expect("missing flip_y");
         assert_eq!(a, Action::MouseScroll { flip_y: false });
     }
 
@@ -327,7 +342,10 @@ mod tests {
             let text = serde_json::to_string(&want).expect("serialize");
             assert_eq!(serde_json::from_str::<Action>(&text).expect(&text), want);
             let object = format!("{{{text}:null}}");
-            assert_eq!(serde_json::from_str::<Action>(&object).expect(&object), want);
+            assert_eq!(
+                serde_json::from_str::<Action>(&object).expect(&object),
+                want
+            );
         }
     }
 
@@ -337,8 +355,15 @@ mod tests {
         assert_eq!(a, Action::MouseMove { inverted: true });
         let b: Action = serde_json::from_str(r#"{"MouseClick":"Left"}"#).expect("click");
         assert_eq!(b, Action::MouseClick(MouseButton::Left));
-        let c: Action = serde_json::from_str(r#"{"Key":{"key":"Escape","repeat":false}}"#).expect("key");
-        assert_eq!(c, Action::Key { key: Key::Escape, repeat: false });
+        let c: Action =
+            serde_json::from_str(r#"{"Key":{"key":"Escape","repeat":false}}"#).expect("key");
+        assert_eq!(
+            c,
+            Action::Key {
+                key: Key::Escape,
+                repeat: false
+            }
+        );
     }
 
     #[test]
@@ -346,6 +371,9 @@ mod tests {
         let err = serde_json::from_str::<Action>(r#""SomethingElse""#).expect_err("must fail");
         assert!(!err.to_string().is_empty());
         let err2 = serde_json::from_str::<Action>(r#"{"NotAnAction":1}"#).expect_err("must fail");
-        assert!(err2.to_string().contains("NotAnAction"), "unhelpful error: {err2}");
+        assert!(
+            err2.to_string().contains("NotAnAction"),
+            "unhelpful error: {err2}"
+        );
     }
 }

@@ -35,7 +35,9 @@ pub fn paint_radial_menu(
     painter.circle_stroke(center, 202.0, egui::Stroke::new(1.5_f32, C_PANEL_BORDER));
 
     let response = ui.allocate_rect(area, egui::Sense::click());
-    let ptr = response.hover_pos().or_else(|| ui.input(|i| i.pointer.hover_pos()));
+    let ptr = response
+        .hover_pos()
+        .or_else(|| ui.input(|i| i.pointer.hover_pos()));
     let mut hovered_slice = None;
     let mut hovered_center = false;
     if let Some(pos) = ptr {
@@ -136,12 +138,23 @@ pub fn paint_radial_menu(
     }
 
     // Center hub with active sector indicator
-    let center_fill = if hovered_center { C_CLOSE_HOVER } else { C_CHROME };
+    let center_fill = if hovered_center {
+        C_CLOSE_HOVER
+    } else {
+        C_CHROME
+    };
     painter.circle_filled(center, 49.0, center_fill);
     painter.circle_stroke(
         center,
         49.0,
-        egui::Stroke::new(2.0_f32, if active_slice.is_some() { C_ACCENT } else { C_PANEL_BORDER }),
+        egui::Stroke::new(
+            2.0_f32,
+            if active_slice.is_some() {
+                C_ACCENT
+            } else {
+                C_PANEL_BORDER
+            },
+        ),
     );
 
     if let Some(active_idx) = active_slice {
@@ -172,7 +185,12 @@ mod tests {
     use super::*;
 
     /// Click at a point and report what the menu chose.
-    fn click_at(ctx: &egui::Context, area: egui::Rect, pos: egui::Pos2, selected: Option<usize>) -> Option<usize> {
+    fn click_at(
+        ctx: &egui::Context,
+        area: egui::Rect,
+        pos: egui::Pos2,
+        selected: Option<usize>,
+    ) -> Option<usize> {
         let mut chosen = None;
         for pressed in [None, Some(true), Some(false)] {
             let mut events = vec![egui::Event::PointerMoved(pos)];
@@ -192,8 +210,8 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = ctx.run_ui(input, |root_ui| {
+                egui::CentralPanel::default().show_inside(root_ui, |ui| {
                     if let Some(slice) = paint_radial_menu(ui, area, selected) {
                         chosen = Some(slice);
                     }

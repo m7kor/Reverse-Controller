@@ -1,8 +1,6 @@
 //! Fluent 2 visual styling, keycap painting, vector glyphs, and chrome headers.
 
-use super::layout::{
-    Act, Glyph, Lang, Layer, ShiftState, CHROME_H, KEY_H, PAD, ROUNDING,
-};
+use super::layout::{Act, Glyph, Lang, ShiftState, CHROME_H, KEY_H, PAD, ROUNDING};
 use eframe::egui;
 
 // ---- Modern Windows 11 Fluent 2 / Mica Dark Theme ----
@@ -61,8 +59,6 @@ pub const HINTS_AR: &[(&str, &str)] = &[
 ];
 
 pub struct ChromeStatus {
-    pub lang: Lang,
-    pub layer: Layer,
     pub shift: ShiftState,
     pub caps: bool,
     pub ctrl: bool,
@@ -96,7 +92,12 @@ pub fn paint_chrome(ui: &mut egui::Ui, area: egui::Rect, st: &ChromeStatus) -> C
     );
     painter.rect_filled(
         strip,
-        egui::Rounding { nw: 14.0, ne: 14.0, sw: 0.0, se: 0.0 },
+        egui::CornerRadius {
+            nw: 14,
+            ne: 14,
+            sw: 0,
+            se: 0,
+        },
         C_CHROME,
     );
 
@@ -113,19 +114,37 @@ pub fn paint_chrome(ui: &mut egui::Ui, area: egui::Rect, st: &ChromeStatus) -> C
         let resp = ui.interact(r, egui::Id::new(id), egui::Sense::click());
         let bp = ui.painter_at(r);
         let hovered = resp.hovered();
+        if id == "vk_help" {
+            bp.rect_filled(r, 6.0, C_KEY_HOVER);
+            bp.rect_stroke(
+                r,
+                6.0,
+                egui::Stroke::new(1.0_f32, C_TEXT_DIM),
+                egui::StrokeKind::Inside,
+            );
+        }
         if hovered {
             bp.rect_filled(r, 6.0, hover_fill);
         } else if lit {
             bp.rect_filled(r, 6.0, C_ACCENT_SUBTLE);
         }
         let col = if hovered {
-            if hover_fill == C_CLOSE_HOVER { egui::Color32::WHITE } else { C_TEXT }
+            if hover_fill == C_CLOSE_HOVER {
+                egui::Color32::WHITE
+            } else {
+                C_TEXT
+            }
         } else if lit {
             C_ACCENT
         } else {
             C_TEXT_DIM
         };
-        bp.text(r.center(), egui::Align2::CENTER_CENTER, glyph, icon(), col);
+        let (font, col) = if id == "vk_help" {
+            (egui::FontId::proportional(19.0), C_TEXT)
+        } else {
+            (icon(), col)
+        };
+        bp.text(r.center(), egui::Align2::CENTER_CENTER, glyph, font, col);
         // `Response::clicked()` is the only click signal to use here. Asking
         // for the press as well made every button fire twice — once on the
         // press and once on the release — and a button that toggles
@@ -133,32 +152,35 @@ pub fn paint_chrome(ui: &mut egui::Ui, area: egui::Rect, st: &ChromeStatus) -> C
         resp.clicked()
     };
 
-    let help = button(ui, area.left() + 14.0, "vk_help", "?", st.hints_on, C_KEY_HOVER);
+    let help = button(
+        ui,
+        area.left() + 14.0,
+        "vk_help",
+        "?",
+        st.hints_on,
+        C_KEY_HOVER,
+    );
 
     let mut badge_x = area.left() + 34.0;
     let draw_badge = |x: &mut f32, text: &str, active: bool| {
         let w = (text.chars().count() as f32 * 6.5 + 14.0).max(36.0);
         let r = egui::Rect::from_min_size(egui::pos2(*x, cy - 9.5), egui::vec2(w, 19.0));
-        let fill = if active { C_ACCENT } else { egui::Color32::from_rgba_unmultiplied(255, 255, 255, 12) };
+        let fill = if active {
+            C_ACCENT
+        } else {
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 12)
+        };
         let fg = if active { C_ON_ACCENT } else { C_TEXT_DIM };
         painter.rect_filled(r, 5.0, fill);
-        painter.text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(11.0), fg);
+        painter.text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            egui::FontId::proportional(11.0),
+            fg,
+        );
         *x += w + 5.0;
     };
-
-    let mode_tag = match (st.lang, st.layer) {
-        (Lang::En, Layer::Abc) => "EN · ABC",
-        (Lang::Ar, Layer::Abc) => "ع · أبجد",
-        (Lang::En, Layer::Num) => "EN · 123",
-        (Lang::Ar, Layer::Num) => "ع · 123",
-        (_, Layer::Edit) => "EDIT · تحرير",
-    };
-    let reshaped_mode = if st.lang == Lang::Ar || mode_tag.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)) {
-        crate::arabic::reshape_ar(mode_tag)
-    } else {
-        mode_tag.to_string()
-    };
-    draw_badge(&mut badge_x, &reshaped_mode, false);
 
     if st.caps {
         draw_badge(&mut badge_x, "CAPS", true);
@@ -178,23 +200,54 @@ pub fn paint_chrome(ui: &mut egui::Ui, area: egui::Rect, st: &ChromeStatus) -> C
         draw_badge(&mut badge_x, "ALTGR", true);
     }
 
-    let radial = button(ui, area.right() - 44.0, "vk_radial_btn", "◎", false, C_KEY_HOVER);
-    let close = button(ui, area.right() - 14.0, "vk_close", "\u{2715}", false, C_CLOSE_HOVER);
+    let radial = button(
+        ui,
+        area.right() - 44.0,
+        "vk_radial_btn",
+        "◎",
+        false,
+        C_KEY_HOVER,
+    );
+    let close = button(
+        ui,
+        area.right() - 14.0,
+        "vk_close",
+        "\u{2715}",
+        false,
+        C_CLOSE_HOVER,
+    );
 
     let drag_rect = egui::Rect::from_min_max(
         egui::pos2(area.left() + 32.0, strip.top()),
         egui::pos2(area.right() - 62.0, strip.bottom()),
     );
-    let drag = ui.interact(drag_rect, egui::Id::new("vk_drag"), egui::Sense::click_and_drag());
-    let pill_col = if drag.hovered() || drag.dragged() { C_ACCENT } else { C_PILL };
-    let pill_w = if drag.hovered() || drag.dragged() { 48.0 } else { 38.0 };
+    let drag = ui.interact(
+        drag_rect,
+        egui::Id::new("vk_drag"),
+        egui::Sense::click_and_drag(),
+    );
+    let pill_col = if drag.hovered() || drag.dragged() {
+        C_ACCENT
+    } else {
+        C_PILL
+    };
+    let pill_w = if drag.hovered() || drag.dragged() {
+        48.0
+    } else {
+        38.0
+    };
     painter.rect_filled(
         egui::Rect::from_center_size(egui::pos2(area.center().x, cy), egui::vec2(pill_w, 4.0)),
         2.0,
         pill_col,
     );
 
-    Chrome { close, help, radial, drag }
+    Chrome {
+        close,
+        help,
+        radial,
+        drag,
+    }
 }
 
 pub struct KeyView<'a> {
@@ -220,13 +273,23 @@ pub struct KeyEvent {
 
 /// Paint one Fluent 2 tactile keycap at an explicit rect.
 pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView) -> KeyEvent {
-    let sense = if v.enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let sense = if v.enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
     let resp = ui.interact(rect, id, sense);
+    let resp = if v.act == Act::Lang {
+        resp.on_hover_text(crate::arabic::reshape_ar("تبديل اللغة / Switch language"))
+    } else {
+        resp
+    };
     let painter = ui.painter_at(rect.expand(4.0));
 
     let hovered = v.enabled && resp.hovered();
     let down_now = hovered && ui.input(|i| i.pointer.primary_pressed());
-    let held = v.enabled && resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+    let held =
+        v.enabled && resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
     let is_down = held || v.flash;
     let is_focused = v.focused || v.split_left || v.split_right;
 
@@ -295,11 +358,7 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
             egui::Color32::from_rgba_unmultiplied(220, 80, 255, 65),
         );
     } else if is_focused {
-        painter.rect_filled(
-            draw_rect.expand(3.5),
-            ROUNDING + 2.5,
-            C_ACCENT_GLOW,
-        );
+        painter.rect_filled(draw_rect.expand(3.5), ROUNDING + 2.5, C_ACCENT_GLOW);
     }
 
     if !is_down && !is_focused {
@@ -327,6 +386,7 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
             draw_rect,
             ROUNDING,
             egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(0, 220, 255)),
+            egui::StrokeKind::Inside,
         );
         painter.text(
             egui::pos2(draw_rect.left() + 5.0, draw_rect.top() + 3.0),
@@ -340,6 +400,7 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
             draw_rect,
             ROUNDING,
             egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(240, 100, 255)),
+            egui::StrokeKind::Inside,
         );
         painter.text(
             egui::pos2(draw_rect.left() + 5.0, draw_rect.top() + 3.0),
@@ -353,10 +414,12 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
             draw_rect,
             ROUNDING,
             egui::Stroke::new(1.5_f32, C_ACCENT_HOVER),
+            egui::StrokeKind::Inside,
         );
     }
 
     match v.glyph {
+        Glyph::Globe => draw_globe(&painter, draw_rect, fg),
         Glyph::Win => draw_win(&painter, draw_rect, fg),
         Glyph::Enter => draw_enter(&painter, draw_rect, fg),
         Glyph::Backspace => draw_backspace(&painter, draw_rect, fg),
@@ -365,7 +428,10 @@ pub fn paint_key(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, v: &KeyView)
                 draw_spacebar(&painter, draw_rect, v.label, dim);
             } else {
                 let n = v.label.chars().count();
-                let arabic = v.label.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c));
+                let arabic = v
+                    .label
+                    .chars()
+                    .any(|c| ('\u{0600}'..='\u{06FF}').contains(&c));
                 let k = KEY_H / 40.0;
                 // Letter keys get a large glyph; every function key (Tab, Edit,
                 // the editing panel's words) shares one label size, whatever
@@ -478,8 +544,40 @@ pub fn draw_win(p: &egui::Painter, rect: egui::Rect, col: egui::Color32) {
     let gap = 1.8;
     let c = rect.center();
     for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-        let center_sq = egui::pos2(c.x + dx * (s * 0.5 + gap * 0.5), c.y + dy * (s * 0.5 + gap * 0.5));
-        p.rect_filled(egui::Rect::from_center_size(center_sq, egui::vec2(s, s)), 1.5, col);
+        let center_sq = egui::pos2(
+            c.x + dx * (s * 0.5 + gap * 0.5),
+            c.y + dy * (s * 0.5 + gap * 0.5),
+        );
+        p.rect_filled(
+            egui::Rect::from_center_size(center_sq, egui::vec2(s, s)),
+            1.5,
+            col,
+        );
+    }
+}
+
+/// A language globe drawn as geometry, so missing emoji fonts cannot hide it.
+pub fn draw_globe(p: &egui::Painter, rect: egui::Rect, col: egui::Color32) {
+    let center = rect.center();
+    let radius = (rect.height() * 0.235).min(rect.width() * 0.32);
+    let stroke = egui::Stroke::new(1.6_f32, col);
+    p.circle_stroke(center, radius, stroke);
+    let meridian = (0..=32)
+        .map(|i| {
+            let angle = i as f32 * std::f32::consts::TAU / 32.0;
+            center + egui::vec2(radius * 0.43 * angle.sin(), radius * angle.cos())
+        })
+        .collect();
+    p.add(egui::Shape::line(meridian, stroke));
+    for latitude in [-0.45_f32, 0.0, 0.45] {
+        let half = radius * (1.0 - latitude * latitude).sqrt();
+        p.line_segment(
+            [
+                center + egui::vec2(-half, radius * latitude),
+                center + egui::vec2(half, radius * latitude),
+            ],
+            stroke,
+        );
     }
 }
 
@@ -514,8 +612,14 @@ pub fn draw_backspace(p: &egui::Painter, rect: egui::Rect, col: egui::Color32) {
 
     let xc = c.x + w * 0.15;
     let r = h * 0.22;
-    p.line_segment([egui::pos2(xc - r, c.y - r), egui::pos2(xc + r, c.y + r)], stroke);
-    p.line_segment([egui::pos2(xc - r, c.y + r), egui::pos2(xc + r, c.y - r)], stroke);
+    p.line_segment(
+        [egui::pos2(xc - r, c.y - r), egui::pos2(xc + r, c.y + r)],
+        stroke,
+    );
+    p.line_segment(
+        [egui::pos2(xc - r, c.y + r), egui::pos2(xc + r, c.y - r)],
+        stroke,
+    );
 }
 
 pub fn paint_hints(ui: &mut egui::Ui, area: egui::Rect, lang: Lang) -> bool {
@@ -526,7 +630,12 @@ pub fn paint_hints(ui: &mut egui::Ui, area: egui::Rect, lang: Lang) -> bool {
     let resp = ui.interact(panel, egui::Id::new("vk_hints"), egui::Sense::click());
     let p = ui.painter();
     p.rect_filled(panel, 10.0, C_SCRIM);
-    p.rect_stroke(panel, 10.0, egui::Stroke::new(1.5_f32, C_ACCENT));
+    p.rect_stroke(
+        panel,
+        10.0,
+        egui::Stroke::new(1.5_f32, C_ACCENT),
+        egui::StrokeKind::Inside,
+    );
 
     let is_ar = lang == Lang::Ar;
     let title = if is_ar {
@@ -553,8 +662,17 @@ pub fn paint_hints(ui: &mut egui::Ui, area: egui::Rect, lang: Lang) -> bool {
 
         let badge_rect = egui::Rect::from_min_size(egui::pos2(x, y - 1.0), egui::vec2(126.0, 19.0));
         p.rect_filled(badge_rect, 4.0, C_KEY_SPECIAL);
-        p.rect_stroke(badge_rect, 4.0, egui::Stroke::new(1.0_f32, C_PANEL_BORDER));
-        let button_text = if is_ar { crate::arabic::reshape_ar(button) } else { button.to_string() };
+        p.rect_stroke(
+            badge_rect,
+            4.0,
+            egui::Stroke::new(1.0_f32, C_PANEL_BORDER),
+            egui::StrokeKind::Inside,
+        );
+        let button_text = if is_ar {
+            crate::arabic::reshape_ar(button)
+        } else {
+            button.to_string()
+        };
         p.text(
             badge_rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -562,7 +680,11 @@ pub fn paint_hints(ui: &mut egui::Ui, area: egui::Rect, lang: Lang) -> bool {
             egui::FontId::proportional(12.0),
             C_TEXT,
         );
-        let what_text = if is_ar { crate::arabic::reshape_ar(what) } else { what.to_string() };
+        let what_text = if is_ar {
+            crate::arabic::reshape_ar(what)
+        } else {
+            what.to_string()
+        };
         p.text(
             egui::pos2(x + 136.0, y),
             egui::Align2::LEFT_TOP,
@@ -592,8 +714,6 @@ mod tests {
 
     fn status() -> ChromeStatus {
         ChromeStatus {
-            lang: Lang::En,
-            layer: Layer::Abc,
             shift: ShiftState::Off,
             caps: false,
             ctrl: false,
@@ -637,8 +757,8 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = ctx.run_ui(input, |root_ui| {
+                egui::CentralPanel::default().show_inside(root_ui, |ui| {
                     let chrome = paint_chrome(ui, area, &status());
                     if chrome.help {
                         reported += 1;

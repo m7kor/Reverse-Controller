@@ -11,13 +11,14 @@
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use windows::core::{HSTRING, Interface};
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, IPersistFile};
+use windows::core::{Interface, HSTRING};
+use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 
 pub const APP_NAME: &str = "Reverse Controller";
 const EXE_NAME: &str = "ReverseController.exe";
-const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ReverseController";
+const UNINSTALL_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ReverseController";
 pub const PROJECT_URL: &str = "https://github.com/m7kor/Reverse-Controller";
 type HKEY = *mut std::ffi::c_void;
 const HKEY_CURRENT_USER: HKEY = 0x8000_0001u32 as usize as HKEY;
@@ -29,16 +30,48 @@ const RRF_RT_REG_SZ: u32 = 0x2;
 
 #[link(name = "advapi32")]
 extern "system" {
-    fn RegCreateKeyExW(key: HKEY, sub: *const u16, r: u32, class: *mut u16, opt: u32, sam: u32, sec: *mut std::ffi::c_void, out: *mut HKEY, disp: *mut u32) -> i32;
-    fn RegSetValueExW(key: HKEY, name: *const u16, r: u32, kind: u32, data: *const u8, len: u32) -> i32;
+    fn RegCreateKeyExW(
+        key: HKEY,
+        sub: *const u16,
+        r: u32,
+        class: *mut u16,
+        opt: u32,
+        sam: u32,
+        sec: *mut std::ffi::c_void,
+        out: *mut HKEY,
+        disp: *mut u32,
+    ) -> i32;
+    fn RegSetValueExW(
+        key: HKEY,
+        name: *const u16,
+        r: u32,
+        kind: u32,
+        data: *const u8,
+        len: u32,
+    ) -> i32;
     fn RegCloseKey(key: HKEY) -> i32;
+    fn RegOpenKeyExW(key: HKEY, sub: *const u16, options: u32, access: u32, out: *mut HKEY) -> i32;
+    fn RegDeleteValueW(key: HKEY, name: *const u16) -> i32;
     fn RegDeleteTreeW(key: HKEY, sub: *const u16) -> i32;
-    fn RegGetValueW(key: HKEY, sub: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut std::ffi::c_void, len: *mut u32) -> i32;
+    fn RegGetValueW(
+        key: HKEY,
+        sub: *const u16,
+        value: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut std::ffi::c_void,
+        len: *mut u32,
+    ) -> i32;
 }
 
 #[link(name = "user32")]
 extern "system" {
-    fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    fn MessageBoxW(
+        hwnd: *mut std::ffi::c_void,
+        text: *const u16,
+        caption: *const u16,
+        kind: u32,
+    ) -> i32;
 }
 
 const MB_YESNO: u32 = 0x4;
@@ -69,15 +102,30 @@ fn arabic_ui() -> bool {
 
 fn message(en: &str, ar: &str, kind: u32) -> i32 {
     let rtl = arabic_ui();
-    let (text, extra) = if rtl { (ar, MB_RIGHT | MB_RTLREADING) } else { (en, 0) };
-    unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(APP_NAME).as_ptr(), kind | extra | MB_SETFOREGROUND) }
+    let (text, extra) = if rtl {
+        (ar, MB_RIGHT | MB_RTLREADING)
+    } else {
+        (en, 0)
+    };
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            wide(text).as_ptr(),
+            wide(APP_NAME).as_ptr(),
+            kind | extra | MB_SETFOREGROUND,
+        )
+    }
 }
 
 /// `%ProgramFiles%\Reverse Controller`.
 pub fn install_dir() -> Option<PathBuf> {
-    std::env::var_os("ProgramW6432")
-        .or_else(|| std::env::var_os("ProgramFiles"))
-        .map(|d| PathBuf::from(d).join(APP_NAME))
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    unsafe {
+        let raw = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None).ok()?;
+        let value = raw.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(raw.0 as _));
+        value.map(|p| PathBuf::from(p).join(APP_NAME))
+    }
 }
 
 /// Where the old per-user installer put the app (`%LOCALAPPDATA%\Programs`).
@@ -97,15 +145,13 @@ pub fn path_is_protected(exe: &Path) -> bool {
     let Some(dir) = install_dir() else {
         return false;
     };
-    if let (Ok(exe), Ok(dir)) = (exe.canonicalize(), dir.canonicalize()) {
-        return exe.parent() == Some(dir.as_path());
-    }
-    // Paths that do not exist yet (unit tests, first install): compare them
-    // as written, ignoring case like Windows does.
-    let Some(parent) = exe.parent() else {
+    let (Ok(exe), Ok(dir)) = (exe.canonicalize(), dir.canonicalize()) else {
         return false;
     };
-    parent.as_os_str().to_string_lossy().eq_ignore_ascii_case(&dir.as_os_str().to_string_lossy())
+    exe.parent() == Some(dir.as_path())
+        && crate::file_security::protected(&exe)
+        && crate::file_security::protected(&dir)
+        && dir.parent().is_some_and(crate::file_security::protected)
 }
 
 fn start_menu_shortcut() -> Option<PathBuf> {
@@ -203,46 +249,230 @@ fn create_shortcut(lnk: &Path, exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn set_string(key: HKEY, name: &str, value: &str) {
+fn set_string(key: HKEY, name: &str, value: &str) -> Result<(), String> {
     let data = wide(value);
-    unsafe {
-        RegSetValueExW(key, wide(name).as_ptr(), 0, REG_SZ, data.as_ptr() as *const u8, (data.len() * 2) as u32);
+    let result = unsafe {
+        RegSetValueExW(
+            key,
+            wide(name).as_ptr(),
+            0,
+            REG_SZ,
+            data.as_ptr() as *const u8,
+            (data.len() * 2) as u32,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(format!("could not write {name} (error {result})"))
     }
 }
 
-fn set_dword(key: HKEY, name: &str, value: u32) {
-    unsafe {
-        RegSetValueExW(key, wide(name).as_ptr(), 0, REG_DWORD, &value as *const u32 as *const u8, 4);
+fn set_dword(key: HKEY, name: &str, value: u32) -> Result<(), String> {
+    let result = unsafe {
+        RegSetValueExW(
+            key,
+            wide(name).as_ptr(),
+            0,
+            REG_DWORD,
+            &value as *const u32 as *const u8,
+            4,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(format!("could not write {name} (error {result})"))
     }
 }
 
-fn register_uninstall_entry(exe: &Path) -> Result<(), String> {
+fn register_uninstall_entry(exe: &Path, version: &str) -> Result<(), String> {
     let mut key: HKEY = std::ptr::null_mut();
     let rc = unsafe {
-        RegCreateKeyExW(HKEY_LOCAL_MACHINE, wide(UNINSTALL_KEY).as_ptr(), 0, std::ptr::null_mut(), 0, KEY_ALL_ACCESS, std::ptr::null_mut(), &mut key, std::ptr::null_mut())
+        RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            wide(UNINSTALL_KEY).as_ptr(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            KEY_ALL_ACCESS,
+            std::ptr::null_mut(),
+            &mut key,
+            std::ptr::null_mut(),
+        )
     };
     if rc != 0 {
         return Err(format!("could not register in Installed apps (error {rc})"));
     }
     let exe_s = exe.display().to_string();
-    let dir = exe.parent().map(|d| d.display().to_string()).unwrap_or_default();
-    let size_kb = std::fs::metadata(exe).map(|m| (m.len() / 1024) as u32).unwrap_or(0);
-    set_string(key, "DisplayName", APP_NAME);
-    set_string(key, "DisplayVersion", env!("CARGO_PKG_VERSION"));
-    set_string(key, "Publisher", "m7kor");
-    set_string(key, "DisplayIcon", &format!("{exe_s},0"));
-    set_string(key, "InstallLocation", &dir);
-    set_string(key, "UninstallString", &format!("\"{exe_s}\" --uninstall"));
-    set_string(key, "QuietUninstallString", &format!("\"{exe_s}\" --uninstall --quiet"));
-    set_string(key, "URLInfoAbout", PROJECT_URL);
-    set_string(key, "HelpLink", PROJECT_URL);
-    set_dword(key, "NoModify", 1);
-    set_dword(key, "NoRepair", 1);
-    set_dword(key, "EstimatedSize", size_kb);
-    unsafe {
-        RegCloseKey(key);
+    let dir = exe
+        .parent()
+        .map(|d| d.display().to_string())
+        .unwrap_or_default();
+    let size_kb = std::fs::metadata(exe)
+        .map(|m| (m.len() / 1024) as u32)
+        .unwrap_or(0);
+    struct KeyGuard(HKEY);
+    impl Drop for KeyGuard {
+        fn drop(&mut self) {
+            unsafe {
+                RegCloseKey(self.0);
+            }
+        }
     }
+    let _guard = KeyGuard(key);
+    set_string(key, "DisplayName", APP_NAME)?;
+    set_string(key, "DisplayVersion", version)?;
+    set_string(key, "Publisher", "m7kor")?;
+    set_string(key, "DisplayIcon", &format!("{exe_s},0"))?;
+    set_string(key, "InstallLocation", &dir)?;
+    set_string(key, "UninstallString", &format!("\"{exe_s}\" --uninstall"))?;
+    set_string(
+        key,
+        "QuietUninstallString",
+        &format!("\"{exe_s}\" --uninstall --quiet"),
+    )?;
+    set_string(key, "URLInfoAbout", PROJECT_URL)?;
+    set_string(key, "HelpLink", PROJECT_URL)?;
+    set_dword(key, "NoModify", 1)?;
+    set_dword(key, "NoRepair", 1)?;
+    set_dword(key, "EstimatedSize", size_kb)?;
     Ok(())
+}
+
+const UNINSTALL_VALUES: &[&str] = &[
+    "DisplayName",
+    "DisplayVersion",
+    "Publisher",
+    "DisplayIcon",
+    "InstallLocation",
+    "UninstallString",
+    "QuietUninstallString",
+    "URLInfoAbout",
+    "HelpLink",
+    "NoModify",
+    "NoRepair",
+    "EstimatedSize",
+];
+type RegistrySnapshot = Option<Vec<(String, Option<(u32, Vec<u8>)>)>>;
+struct RegistryKey(HKEY);
+impl Drop for RegistryKey {
+    fn drop(&mut self) {
+        unsafe {
+            RegCloseKey(self.0);
+        }
+    }
+}
+
+/// Preserve precisely the values this installer owns; never delete unrelated
+/// values/subkeys when restoring an existing registration.
+fn snapshot_registration() -> Result<RegistrySnapshot, String> {
+    unsafe {
+        let mut key = std::ptr::null_mut();
+        let result = RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            wide(UNINSTALL_KEY).as_ptr(),
+            0,
+            0x20019,
+            &mut key,
+        );
+        if result == 2 {
+            return Ok(None);
+        }
+        if result != 0 {
+            return Err(format!("could not preserve registration: {result}"));
+        }
+        let _guard = RegistryKey(key);
+        let mut snapshot = Vec::new();
+        for name in UNINSTALL_VALUES {
+            let name_w = wide(name);
+            let (mut bytes, mut kind) = (0, 0);
+            let result = RegGetValueW(
+                key,
+                std::ptr::null(),
+                name_w.as_ptr(),
+                0x1000ffff,
+                &mut kind,
+                std::ptr::null_mut(),
+                &mut bytes,
+            );
+            if result == 2 {
+                snapshot.push((name.to_string(), None));
+                continue;
+            }
+            if result != 0 {
+                return Err(format!("could not preserve {name}: {result}"));
+            }
+            let mut data = vec![0u8; bytes as usize];
+            let result = RegGetValueW(
+                key,
+                std::ptr::null(),
+                name_w.as_ptr(),
+                0x1000ffff,
+                &mut kind,
+                data.as_mut_ptr() as *mut _,
+                &mut bytes,
+            );
+            if result != 0 {
+                return Err(format!("could not preserve {name}: {result}"));
+            }
+            data.truncate(bytes as usize);
+            snapshot.push((name.to_string(), Some((kind, data))));
+        }
+        Ok(Some(snapshot))
+    }
+}
+fn restore_registration(snapshot: RegistrySnapshot) -> Result<(), String> {
+    unsafe {
+        let Some(values) = snapshot else {
+            let result = RegDeleteTreeW(HKEY_LOCAL_MACHINE, wide(UNINSTALL_KEY).as_ptr());
+            return if result == 0 || result == 2 {
+                Ok(())
+            } else {
+                Err(format!("registration cleanup: {result}"))
+            };
+        };
+        let mut key = std::ptr::null_mut();
+        let result = RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            wide(UNINSTALL_KEY).as_ptr(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            KEY_ALL_ACCESS,
+            std::ptr::null_mut(),
+            &mut key,
+            std::ptr::null_mut(),
+        );
+        if result != 0 {
+            return Err(format!("registration restore: {result}"));
+        }
+        let _guard = RegistryKey(key);
+        for (name, value) in values {
+            let result = match value {
+                Some((kind, data)) => RegSetValueExW(
+                    key,
+                    wide(&name).as_ptr(),
+                    0,
+                    kind,
+                    data.as_ptr(),
+                    data.len() as u32,
+                ),
+                None => {
+                    let result = RegDeleteValueW(key, wide(&name).as_ptr());
+                    if result == 2 {
+                        0
+                    } else {
+                        result
+                    }
+                }
+            };
+            if result != 0 {
+                return Err(format!("registration restore {name}: {result}"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Ask a running copy to quit through its tray "Quit" command (so it
@@ -262,7 +492,9 @@ fn stop_running_copy() {
         PostMessageW(hwnd, 0x0111, 1004, 0); // WM_COMMAND, tray Quit
     }
     let deadline = Instant::now() + Duration::from_secs(8);
-    while Instant::now() < deadline && !unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) }.is_null() {
+    while Instant::now() < deadline
+        && !unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) }.is_null()
+    {
         std::thread::sleep(Duration::from_millis(100));
     }
     std::thread::sleep(Duration::from_millis(1500)); // the process exits shortly after its window
@@ -273,34 +505,71 @@ fn stop_running_copy() {
 /// Must run elevated: `--install`/`--uninstall` re-launch themselves through
 /// UAC when they are not. Returns the installed executable.
 pub fn install() -> Result<PathBuf, String> {
+    let _transaction = installation_guard()?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let target = installed_exe().ok_or("Program Files is not set")?;
     let Some(dir) = target.parent() else {
         return Err("invalid install path".into());
     };
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    crate::file_security::protect_install_path(dir)
+        .map_err(|e| format!("could not secure install directory: {e}"))?;
+    let previous_registration = snapshot_registration()?;
+    let shortcut = start_menu_shortcut();
+    let previous_shortcut = shortcut
+        .as_ref()
+        .map(|path| match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("could not preserve previous shortcut: {e}")),
+        })
+        .transpose()?;
+    let mut payloads = Vec::new();
     if !same_file(&me, &target) {
         stop_running_copy();
-        let mut last = String::new();
-        let copied = (0..20).any(|_| match std::fs::copy(&me, &target) {
-            Ok(_) => true,
-            Err(e) => {
-                last = e.to_string();
-                std::thread::sleep(Duration::from_millis(250));
-                false
+        // The current image is read completely before touching the installed image.
+        payloads.push((
+            target.clone(),
+            std::fs::read(&me).map_err(|e| format!("could not stage program: {e}"))?,
+        ));
+    }
+    payloads.extend(
+        crate::notices::FILES
+            .iter()
+            .map(|(name, text)| (dir.join(name), text.as_bytes().to_vec())),
+    );
+    let result = crate::storage::replace_file_set(&payloads, || {
+        crate::file_security::protect_install_path(&target)?;
+        if let Some(lnk) = &shortcut {
+            create_shortcut(lnk, &target).map_err(std::io::Error::other)?;
+        }
+        register_uninstall_entry(&target, env!("CARGO_PKG_VERSION")).map_err(std::io::Error::other)
+    });
+    if let Err(error) = result {
+        let mut cleanup = Vec::new();
+        if let (Some(path), Some(before)) = (&shortcut, previous_shortcut) {
+            let restored = match before {
+                Some(bytes) => crate::storage::write_atomic(path, &bytes),
+                None => match std::fs::remove_file(path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                    _ => Ok(()),
+                },
+            };
+            if let Err(e) = restored {
+                cleanup.push(format!("shortcut: {e}"));
             }
-        });
-        if !copied {
-            return Err(format!("could not copy the program: {last}"));
         }
-    }
-    if let Some(lnk) = start_menu_shortcut() {
-        if let Err(error) = create_shortcut(&lnk, &target) {
-            crate::platform::log_debug(&format!("[install] could not create the shortcut: {error}"));
+        if let Err(error) = restore_registration(previous_registration) {
+            cleanup.push(error);
         }
-    }
-    if let Err(error) = register_uninstall_entry(&target) {
-        crate::platform::log_debug(&format!("[install] could not register in Installed apps: {error}"));
+        return Err(format!(
+            "install did not complete: {error}; metadata recovery: {}",
+            if cleanup.is_empty() {
+                "completed".to_string()
+            } else {
+                cleanup.join("; ")
+            }
+        ));
     }
     // Older versions turned the built-in gamepad navigation off under HKLM and
     // never put it back. The installer already runs elevated, so it can
@@ -311,11 +580,22 @@ pub fn install() -> Result<PathBuf, String> {
     let autostart = crate::config::Config::try_load(&crate::config::default_config_path())
         .map(|config| config.autostart)
         .unwrap_or(false);
-    if let Err(error) = crate::platform::sync_autostart(autostart, &target.to_string_lossy(), true) {
+    if let Err(error) = crate::platform::sync_autostart(autostart, &target.to_string_lossy(), true)
+    {
         crate::platform::log_debug(&format!("[install] autostart setup failed: {error}"));
     }
     crate::platform::log_debug(&format!("[install] installed to {}", target.display()));
     Ok(target)
+}
+
+fn installation_guard() -> Result<crate::win32::InstanceGuard, String> {
+    crate::win32::acquire_named_instance(
+        "Global\\ReverseController.InstallTransaction",
+        20,
+        Duration::from_millis(100),
+    )
+    .map_err(|e| format!("could not lock installation: {e}"))?
+    .ok_or_else(|| "Another installation or removal is still active".to_string())
 }
 
 /// Remove a directory tree, working around the program that runs out of it.
@@ -357,10 +637,27 @@ fn remove_dir_tree(dir: &Path) {
             .map(|exe| exe.starts_with(&canonical_dir))
             .unwrap_or_else(|_| exe.starts_with(dir));
         if inside {
-            schedule_removal_on_restart(&exe);
+            match retire_running_image(&exe) {
+                Ok(retired) => schedule_removal_on_restart(&retired),
+                Err(error) => crate::platform::log_debug(&format!(
+                    "[install] could not retire running image; leaving it in place: {error}"
+                )),
+            }
         }
     }
     schedule_removal_on_restart(dir);
+}
+
+/// Give a running image a unique tombstone name before scheduling its deletion.
+/// Windows' pending deletes follow path names, not the old file identity.
+fn retire_running_image(exe: &Path) -> std::io::Result<PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let retired = exe.with_file_name(format!("removed-{}-{stamp}.exe", std::process::id()));
+    std::fs::rename(exe, &retired)?;
+    Ok(retired)
 }
 
 /// Is this the program that is running right now?
@@ -417,7 +714,10 @@ fn cleanup_legacy_install(me: &Path, target: &Path) {
     let Some(old) = legacy_install_dir() else {
         return;
     };
-    if let (Ok(old_dir), Some(Ok(new_dir))) = (old.canonicalize(), target.parent().map(|d| d.canonicalize())) {
+    if let (Ok(old_dir), Some(Ok(new_dir))) = (
+        old.canonicalize(),
+        target.parent().map(|d| d.canonicalize()),
+    ) {
         if old_dir == new_dir {
             return;
         }
@@ -430,14 +730,20 @@ fn cleanup_legacy_install(me: &Path, target: &Path) {
         // deleted until the next restart.
         remove_dir_tree(&old);
     } else if let Err(error) = std::fs::remove_dir_all(&old) {
-        crate::platform::log_debug(&format!("[install] could not remove {}: {error}", old.display()));
+        crate::platform::log_debug(&format!(
+            "[install] could not remove {}: {error}",
+            old.display()
+        ));
     }
 }
 
 /// Start the installed copy of the program.
 fn launch(exe: &Path) {
     if let Err(error) = crate::platform::spawn_program(exe, &[]) {
-        crate::platform::log_debug(&format!("[install] could not start {}: {error}", exe.display()));
+        crate::platform::log_debug(&format!(
+            "[install] could not start {}: {error}",
+            exe.display()
+        ));
     }
 }
 
@@ -481,7 +787,17 @@ pub fn offer_on_launch() -> bool {
                 elevate_install();
                 true
             } else {
-                let _ = std::fs::write(portable_marker(), b"run without installing\n");
+                let marker = portable_marker();
+                if let Some(parent) = marker.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Err(error) =
+                    crate::storage::write_atomic(&marker, b"run without installing\n")
+                {
+                    crate::platform::log_debug(&format!(
+                        "[install] could not remember portable mode: {error}"
+                    ));
+                }
                 false
             }
         }
@@ -519,6 +835,11 @@ pub fn install_command() {
             launch(&path);
         }
         Err(error) => {
+            message(
+                &format!("Installation did not complete: {error}"),
+                &format!("لم يكتمل التثبيت: {error}"),
+                MB_OK | MB_ICONWARNING,
+            );
             eprintln!("Installation failed: {error}");
             std::process::exit(1);
         }
@@ -550,6 +871,20 @@ pub fn uninstall_command(quiet: bool) {
         }
         return;
     }
+    let _transaction = match installation_guard() {
+        Ok(guard) => guard,
+        Err(error) => {
+            crate::platform::log_debug(&format!("[install] removal deferred: {error}"));
+            if !quiet {
+                message(
+                    &error,
+                    "توجد عملية تثبيت أو إزالة أخرى؛ أعد المحاولة بعد انتهائها",
+                    MB_OK | MB_ICONWARNING,
+                );
+            }
+            return;
+        }
+    };
     stop_running_copy();
     let _ = crate::platform::set_autostart(false, "");
     let _ = crate::platform::remove_scheduled_task();
@@ -559,7 +894,10 @@ pub fn uninstall_command(quiet: bool) {
     // Older versions also wrote the override under HKLM and never removed
     // it; clean that leftover up as well.
     crate::platform::remove_machine_wide_gamepad_navigation();
-    for shortcut in [start_menu_shortcut(), legacy_start_menu_shortcut()].into_iter().flatten() {
+    for shortcut in [start_menu_shortcut(), legacy_start_menu_shortcut()]
+        .into_iter()
+        .flatten()
+    {
         let _ = std::fs::remove_file(shortcut);
     }
     unsafe {
@@ -575,7 +913,11 @@ pub fn uninstall_command(quiet: bool) {
         remove_dir_tree(&dir);
     }
     if !quiet {
-        message("Reverse Controller was removed.", "تمت إزالة Reverse Controller.", MB_OK | MB_ICONINFORMATION);
+        message(
+            "Reverse Controller was removed.",
+            "تمت إزالة Reverse Controller.",
+            MB_OK | MB_ICONINFORMATION,
+        );
     }
 }
 
@@ -588,7 +930,8 @@ mod tests {
     fn shortcut_target(lnk: &Path) -> Option<String> {
         let _apartment = crate::com::Apartment::start().ok()?;
         unsafe {
-            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
             // The shell link is also a file, so it is read in through the
             // file interface of the same object.
             let file: IPersistFile = link.cast().ok()?;
@@ -621,8 +964,8 @@ mod tests {
         // The shell may give the path back in its 8.3 short form (a build
         // machine's profile can be RUNNER~1). Both names point at the same
         // file, so compare what they resolve to rather than their spelling.
-        let read_back = std::fs::canonicalize(Path::new(&read_back))
-            .expect("resolve the shortcut target");
+        let read_back =
+            std::fs::canonicalize(Path::new(&read_back)).expect("resolve the shortcut target");
         let target = std::fs::canonicalize(&target).expect("resolve the program path");
         assert_eq!(
             read_back.to_string_lossy().to_lowercase(),
@@ -636,19 +979,33 @@ mod tests {
     fn install_paths_are_under_program_files() {
         if let Some(exe) = installed_exe() {
             let s = exe.display().to_string();
-            assert!(s.ends_with(r"Reverse Controller\ReverseController.exe"), "{s}");
+            assert!(
+                s.ends_with(r"Reverse Controller\ReverseController.exe"),
+                "{s}"
+            );
             assert!(s.to_ascii_lowercase().contains("program files"), "{s}");
             let dir = install_dir().expect("install dir");
-            assert!(path_is_protected(&exe));
-            assert!(!path_is_protected(&dir), "the folder itself is not the executable");
+            if !exe.exists() {
+                assert!(!path_is_protected(&exe));
+            }
+            assert!(
+                !path_is_protected(&dir),
+                "the folder itself is not the executable"
+            );
         }
         assert!(portable_marker().ends_with("portable.flag"));
     }
 
     #[test]
     fn path_comparison_ignores_case() {
-        assert!(same_file(Path::new(r"C:\Nope\A.exe"), Path::new(r"c:\nope\a.EXE")));
-        assert!(!same_file(Path::new(r"C:\Nope\A.exe"), Path::new(r"C:\Nope\B.exe")));
+        assert!(same_file(
+            Path::new(r"C:\Nope\A.exe"),
+            Path::new(r"c:\nope\a.EXE")
+        ));
+        assert!(!same_file(
+            Path::new(r"C:\Nope\A.exe"),
+            Path::new(r"C:\Nope\B.exe")
+        ));
     }
 
     #[test]
@@ -673,5 +1030,24 @@ mod tests {
         let exe = std::env::current_exe().expect("the running program");
         assert!(is_running_program(&exe));
         assert!(!is_running_program(Path::new(r"C:\nowhere\at-all")));
+    }
+}
+
+#[cfg(test)]
+mod audit_regressions {
+    use super::*;
+
+    #[test]
+    fn retired_image_cannot_target_a_later_reinstall() {
+        let dir = std::env::temp_dir().join(format!("cc-retire-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("ReverseController.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        let retired = retire_running_image(&exe).unwrap();
+        std::fs::write(&exe, b"new").unwrap();
+        assert_ne!(exe, retired);
+        std::fs::remove_file(retired).unwrap();
+        assert_eq!(std::fs::read(exe).unwrap(), b"new");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

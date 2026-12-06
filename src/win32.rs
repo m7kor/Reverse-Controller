@@ -10,9 +10,35 @@
 #![allow(non_snake_case, non_camel_case_types, dead_code)]
 
 use std::mem::size_of;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::{Arc, Mutex, Once};
 
-static GLOBAL_SET_STATE: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
+struct OwnedPulse {
+    _library: Arc<libloading::Library>,
+    set_state: FnSetState,
+    slot: u32,
+    until: std::time::Instant,
+    pause_fullscreen: bool,
+    exceptions: Vec<String>,
+}
+static OWNED_PULSE: Mutex<Option<OwnedPulse>> = Mutex::new(None);
+fn game_owns_rumble(pulse: &OwnedPulse) -> bool {
+    pulse.pause_fullscreen
+        && crate::platform::is_fullscreen_cached()
+        && crate::platform::foreground_process_name_cached().is_none_or(|exe| {
+            !pulse
+                .exceptions
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(&exe))
+        })
+}
+fn finish_pulse(pulse: OwnedPulse) {
+    if !game_owns_rumble(&pulse) {
+        let zero = XINPUT_VIBRATION::default();
+        unsafe {
+            (pulse.set_state)(pulse.slot, &zero);
+        }
+    }
+}
 
 pub const INPUT_KEYBOARD: u32 = 1;
 pub const INPUT_MOUSE: u32 = 0;
@@ -157,7 +183,6 @@ pub fn scancode_to_char(scan: u32, shift: bool, hkl: usize) -> Option<char> {
     }
 }
 
-
 pub fn get_cursor_pos() -> Option<(i32, i32)> {
     let mut pt = POINT::default();
     if unsafe { GetCursorPos(&mut pt) } != 0 {
@@ -174,7 +199,10 @@ pub fn set_cursor_pos(x: i32, y: i32) -> bool {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetModuleHandleA(lpModuleName: *const u8) -> *mut std::ffi::c_void;
-    fn GetProcAddress(hModule: *mut std::ffi::c_void, lpProcName: *const u8) -> *mut std::ffi::c_void;
+    fn GetProcAddress(
+        hModule: *mut std::ffi::c_void,
+        lpProcName: *const u8,
+    ) -> *mut std::ffi::c_void;
     pub fn CreateMutexW(
         lpMutexAttributes: *mut std::ffi::c_void,
         bInitialOwner: i32,
@@ -193,20 +221,39 @@ pub fn user_ui_primary_language() -> u16 {
 
 pub const ERROR_ALREADY_EXISTS: u32 = 183;
 
-/// Attempt to create a named Windows mutex for single-instance enforcement.
-/// Returns (handle, already_exists).
-pub fn create_named_mutex(name: &str) -> (Option<*mut std::ffi::c_void>, bool) {
-    let mut wide: Vec<u16> = name.encode_utf16().collect();
-    wide.push(0);
-    unsafe {
-        let handle = CreateMutexW(std::ptr::null_mut(), 0, wide.as_ptr());
-        if handle.is_null() {
-            return (None, false);
+/// Holds the named instance object only for the process that created it.
+pub struct InstanceGuard(*mut std::ffi::c_void);
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
         }
-        let err = GetLastError();
-        let already_exists = err == ERROR_ALREADY_EXISTS;
-        (Some(handle), already_exists)
     }
+}
+pub fn acquire_named_instance(
+    name: &str,
+    retries: u32,
+    delay: std::time::Duration,
+) -> std::io::Result<Option<InstanceGuard>> {
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    for attempt in 0..=retries {
+        unsafe {
+            let handle = CreateMutexW(std::ptr::null_mut(), 0, wide.as_ptr());
+            if handle.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                return Ok(Some(InstanceGuard(handle)));
+            }
+            // Keeping this probe handle would keep the old object alive even
+            // after its actual owner has exited. Close before waiting/retrying.
+            CloseHandle(handle);
+        }
+        if attempt < retries {
+            std::thread::sleep(delay);
+        }
+    }
+    Ok(None)
 }
 
 pub const SPI_GETKEYBOARDSPEED: u32 = 0x001A;
@@ -242,9 +289,19 @@ impl Default for RepeatTiming {
                 _ => 0.25,
             };
             let cps = (18.0 + (speed as f64 / 31.0) * 16.0).max(18.0);
-            RepeatTiming { delay: delay_secs, speed: 1.0 / cps }
+            RepeatTiming {
+                delay: delay_secs,
+                speed: 1.0 / cps,
+            }
         })
     }
+}
+
+#[cfg(test)]
+thread_local! { static TEST_KEY_EVENTS:std::cell::RefCell<Vec<(u16,u32)>>=const{std::cell::RefCell::new(Vec::new())}; }
+#[cfg(test)]
+pub fn take_test_key_events() -> Vec<(u16, u32)> {
+    TEST_KEY_EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
 }
 
 pub fn send_inputs(inputs: &[INPUT]) -> u32 {
@@ -254,36 +311,33 @@ pub fn send_inputs(inputs: &[INPUT]) -> u32 {
     // Unit tests exercise the whole input pipeline; they must never type or
     // click into whatever window happens to be focused while they run.
     if cfg!(test) {
+        #[cfg(test)]
+        TEST_KEY_EVENTS.with(|events| {
+            let mut events = events.borrow_mut();
+            for input in inputs {
+                if input.kind == 1 {
+                    let key = unsafe { input.u.ki };
+                    events.push((key.wVk, key.dwFlags));
+                }
+            }
+        });
         return inputs.len() as u32;
     }
     unsafe {
-        let mut sent = SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
-        let mut err = if sent == 0 { GetLastError() } else { 0 };
-        if sent == 0 {
-            // ERROR_ACCESS_DENIED means UIPI blocked the input because an
-            // elevated window has focus. Retrying cannot succeed and would
-            // cost the input loop 5ms per call, so only retry transient
-            // queue contention.
-            if err != ERROR_ACCESS_DENIED {
-                for _ in 0..5 {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                    sent = SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
-                    if sent != 0 {
-                        break;
-                    }
-                    err = GetLastError();
-                }
-            }
-        }
+        // One attempt only: GetLastError does not reliably identify UIPI,
+        // and sleeping/retrying on the input thread turns a denial into lag.
+        let sent = SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            size_of::<INPUT>() as i32,
+        );
+        let err = if sent == 0 { GetLastError() } else { 0 };
         if sent == 0 {
             log_send_input_failure(inputs.len(), err);
         }
         sent
     }
 }
-
-/// ERROR_ACCESS_DENIED — input blocked by UIPI toward an elevated window.
-const ERROR_ACCESS_DENIED: u32 = 5;
 
 /// Log a `SendInput` failure at most once every few seconds.
 ///
@@ -301,7 +355,9 @@ fn log_send_input_failure(count: usize, err: u32) {
         .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
         .is_ok()
     {
-        crate::platform::log_debug(&format!("[SendInput] FAILED: count={count} err={err} (0x{err:X})"));
+        crate::platform::log_debug(&format!(
+            "[SendInput] FAILED: count={count} err={err} (0x{err:X})"
+        ));
     }
 }
 
@@ -372,7 +428,7 @@ type FnGetStateEx = unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32;
 type FnPowerOff = unsafe extern "system" fn(u32) -> u32;
 
 pub struct XInputApi {
-    _lib: libloading::Library,
+    _lib: Arc<libloading::Library>,
     get_state: FnGetState,
     get_state_ex: Option<FnGetStateEx>,
     set_state: Option<FnSetState>,
@@ -424,14 +480,22 @@ impl XInputApi {
             // application directory and the current directory, so a planted
             // xinput*.dll next to a portable copy (or in the shell's folder)
             // would run inside this process — which may be elevated.
-            let system_copy = std::env::var_os("SystemRoot")
-                .map(|root| std::path::PathBuf::from(root).join("System32").join(name));
-            let lib = match unsafe {
-                match system_copy {
-                    Some(path) => libloading::Library::new(&path),
-                    None => libloading::Library::new(name),
-                }
-            } {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetSystemDirectoryW(buffer: *mut u16, length: u32) -> u32;
+            }
+            let mut directory = [0u16; 32768];
+            let length =
+                unsafe { GetSystemDirectoryW(directory.as_mut_ptr(), directory.len() as u32) }
+                    as usize;
+            if length == 0 || length >= directory.len() {
+                return Err("could not locate the Windows system directory".into());
+            }
+            use std::os::windows::ffi::OsStringExt;
+            let system_copy =
+                std::path::PathBuf::from(std::ffi::OsString::from_wide(&directory[..length]))
+                    .join(name);
+            let lib = match unsafe { libloading::Library::new(&system_copy) } {
                 Ok(l) => l,
                 Err(e) => {
                     last_err = format!("{name}: {e}");
@@ -447,15 +511,12 @@ impl XInputApi {
             };
             let set_state: Option<FnSetState> =
                 unsafe { lib.get(b"XInputSetState\0").ok().map(|g| *g) };
-            let get_battery: Option<FnGetBattery> = unsafe {
-                lib.get(b"XInputGetBatteryInformation\0").ok().map(|g| *g)
-            };
+            let get_battery: Option<FnGetBattery> =
+                unsafe { lib.get(b"XInputGetBatteryInformation\0").ok().map(|g| *g) };
             // Undocumented ordinal exports — best-effort, not all DLLs export
             // these.  xinput1_4.dll and xinput1_3.dll typically do.
-            let get_state_ex: Option<FnGetStateEx> =
-                unsafe { resolve_ordinal(name, 100) };
-            let power_off: Option<FnPowerOff> =
-                unsafe { resolve_ordinal(name, 103) };
+            let get_state_ex: Option<FnGetStateEx> = unsafe { resolve_ordinal(name, 100) };
+            let power_off: Option<FnPowerOff> = unsafe { resolve_ordinal(name, 103) };
             if get_state_ex.is_some() {
                 eprintln!("[xinput] ordinal #100 (GetStateEx / Guide button) resolved from {name}");
             }
@@ -463,12 +524,8 @@ impl XInputApi {
                 eprintln!("[xinput] ordinal #103 (PowerOffController) resolved from {name}");
             }
 
-            if let Some(f) = set_state {
-                GLOBAL_SET_STATE.store(f as *const () as *mut (), Ordering::SeqCst);
-            }
-
             return Ok(XInputApi {
-                _lib: lib,
+                _lib: Arc::new(lib),
                 get_state,
                 get_state_ex,
                 set_state,
@@ -489,7 +546,11 @@ impl XInputApi {
         } else {
             unsafe { (self.get_state)(user, &mut st) }
         };
-        if rc == 0 { Some(st) } else { None }
+        if rc == 0 {
+            Some(st)
+        } else {
+            None
+        }
     }
 
     /// Raw `XInputGetState` return code, for diagnostics.
@@ -504,35 +565,79 @@ impl XInputApi {
         }
     }
 
-    pub fn set_vibration(&self, user: u32, left: u16, right: u16) {
-        if let Some(f) = self.set_state {
-            let v = XINPUT_VIBRATION { wLeftMotorSpeed: left, wRightMotorSpeed: right };
-            unsafe { f(user, &v) };
+    /// Only the pulse this application started may be stopped, never other slots.
+    pub fn pulse_vibration(
+        &self,
+        user: u32,
+        left: u16,
+        right: u16,
+        duration: f64,
+        pause_fullscreen: bool,
+        exceptions: &[String],
+    ) {
+        if cfg!(test) {
+            return;
         }
-    }
-
-    /// Stop vibration on all 4 controller slots (0..4) immediately.
-    pub fn stop_all_vibration(&self) {
-        if let Some(f) = self.set_state {
-            let v = XINPUT_VIBRATION { wLeftMotorSpeed: 0, wRightMotorSpeed: 0 };
-            for slot in 0..4 {
-                unsafe { f(slot, &v) };
+        let Some(set_state) = self.set_state else {
+            return;
+        };
+        let mut guard = OWNED_PULSE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(previous) = guard.take() {
+            if previous.slot != user {
+                finish_pulse(previous);
             }
         }
+        let pulse = OwnedPulse {
+            _library: self._lib.clone(),
+            set_state,
+            slot: user,
+            until: std::time::Instant::now()
+                + std::time::Duration::from_secs_f64(duration.clamp(0.01, 1.0)),
+            pause_fullscreen,
+            exceptions: exceptions.to_vec(),
+        };
+        if game_owns_rumble(&pulse) {
+            return;
+        }
+        let vibration = XINPUT_VIBRATION {
+            wLeftMotorSpeed: left,
+            wRightMotorSpeed: right,
+        };
+        if unsafe { set_state(user, &vibration) } != 0 {
+            return;
+        }
+        *guard = Some(pulse);
+        drop(guard);
+        static WATCHDOG: Once = Once::new();
+        WATCHDOG.call_once(|| {
+            std::thread::spawn(|| loop {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                let mut guard = OWNED_PULSE.lock().unwrap_or_else(|e| e.into_inner());
+                if guard
+                    .as_ref()
+                    .is_some_and(|p| std::time::Instant::now() >= p.until || game_owns_rumble(p))
+                {
+                    if let Some(pulse) = guard.take() {
+                        finish_pulse(pulse);
+                    }
+                }
+            });
+        });
     }
 
-    /// Power off a wireless controller.  Uses the dedicated ordinal #103 export
-    /// when available; falls back to sustained max rumble otherwise.
+    pub fn stop_all_vibration(&self) {
+        global_stop_all_vibration();
+    }
+
+    /// Power-off is available only when Windows exports the dedicated operation.
     pub fn power_off_controller(&self, user: u32) {
+        if cfg!(test) {
+            return;
+        }
         if let Some(f) = self.power_off {
-            unsafe { f(user) };
-        } else {
-            // Fallback: max rumble tends to cause a wireless pad to drop its link.
-            self.set_vibration(user, 0xFFFF, 0xFFFF);
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                global_stop_all_vibration();
-            });
+            unsafe {
+                f(user);
+            }
         }
     }
 
@@ -547,34 +652,18 @@ impl XInputApi {
     }
 }
 
-impl Drop for XInputApi {
-    fn drop(&mut self) {
-        // The global pointer aliases a function inside `_lib`. Once this
-        // instance is gone the library unloads, so clear the pointer first (and
-        // only if it still points at this instance, so a second live API is not
-        // clobbered).
-        if let Some(f) = self.set_state {
-            let _ = GLOBAL_SET_STATE.compare_exchange(
-                f as *const () as *mut (),
-                std::ptr::null_mut(),
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            );
-        }
+/// Cancel only our pulse. Holding its Arc keeps the DLL alive through the call.
+pub fn global_stop_all_vibration() {
+    let mut guard = OWNED_PULSE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pulse) = guard.take() {
+        finish_pulse(pulse);
     }
 }
 
-/// Global fail-safe: stop vibration on all 4 controller slots from ANY thread or timer,
-/// without requiring ownership or locking of the Engine.
-pub fn global_stop_all_vibration() {
-    let ptr = GLOBAL_SET_STATE.load(Ordering::Relaxed);
-    if !ptr.is_null() {
-        let f: FnSetState = unsafe { std::mem::transmute(ptr) };
-        let v = XINPUT_VIBRATION { wLeftMotorSpeed: 0, wRightMotorSpeed: 0 };
-        for slot in 0..4 {
-            unsafe { f(slot, &v) };
-        }
-    }
+/// A game has taken ownership: discard our deadline without touching its motors.
+pub fn abandon_vibration() {
+    let mut guard = OWNED_PULSE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.take();
 }
 
 /// Magic signature set on all inputs injected by this controller companion,
@@ -587,7 +676,14 @@ pub fn mouse_input(dx: i32, dy: i32, data: u32, flags: u32) -> INPUT {
     INPUT {
         kind: INPUT_MOUSE,
         u: INPUT_UNION {
-            mi: MOUSEINPUT { dx, dy, mouseData: data, dwFlags: flags, time: 0, dwExtraInfo: CONTROLLER_EXTRA_INFO },
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: data,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: CONTROLLER_EXTRA_INFO,
+            },
         },
     }
 }
@@ -597,7 +693,13 @@ pub fn key_input(vk: u16, scan: u16, flags: u32) -> INPUT {
     INPUT {
         kind: INPUT_KEYBOARD,
         u: INPUT_UNION {
-            ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: CONTROLLER_EXTRA_INFO },
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: CONTROLLER_EXTRA_INFO,
+            },
         },
     }
 }
@@ -619,12 +721,19 @@ mod tests {
         crate::platform::attach_to_interactive_desktop();
         let mut pt_before = POINT::default();
         let mut pt_after = POINT::default();
-        unsafe { GetCursorPos(&mut pt_before); }
+        unsafe {
+            GetCursorPos(&mut pt_before);
+        }
         let inp = mouse_input(20, 20, 0, MOUSEEVENTF_MOVE);
         let ret = unsafe { SendInput(1, &inp, std::mem::size_of::<INPUT>() as i32) };
         std::thread::sleep(std::time::Duration::from_millis(20));
-        unsafe { GetCursorPos(&mut pt_after); }
-        println!("test_send_input_mouse: ret={ret} before=({},{}) after=({},{})", pt_before.x, pt_before.y, pt_after.x, pt_after.y);
+        unsafe {
+            GetCursorPos(&mut pt_after);
+        }
+        println!(
+            "test_send_input_mouse: ret={ret} before=({},{}) after=({},{})",
+            pt_before.x, pt_before.y, pt_after.x, pt_after.y
+        );
         assert_eq!(ret, 1);
     }
 
@@ -646,7 +755,41 @@ mod tests {
         let c_base = scancode_to_char(0x10, false, hkl);
         let c_shift = scancode_to_char(0x10, true, hkl);
         println!("Scan 0x10 -> base: {c_base:?}, shift: {c_shift:?}");
-        assert!(c_base.is_some(), "scancode_to_char should resolve on standard desktop layouts");
+        assert!(
+            c_base.is_some(),
+            "scancode_to_char should resolve on standard desktop layouts"
+        );
     }
 }
 
+#[cfg(test)]
+mod instance_retry_regressions {
+    use super::*;
+    #[test]
+    fn retry_succeeds_when_the_actual_owner_exits_and_drop_releases_it() {
+        let name = format!(
+            "Local\\ReverseController-Fixed-Retry-{}",
+            std::process::id()
+        );
+        let owner_name = name.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let owner = std::thread::spawn(move || {
+            let _guard = acquire_named_instance(&owner_name, 0, std::time::Duration::ZERO)
+                .unwrap()
+                .unwrap();
+            tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        });
+        rx.recv().unwrap();
+        let guard = acquire_named_instance(&name, 30, std::time::Duration::from_millis(5)).unwrap();
+        owner.join().unwrap();
+        assert!(guard.is_some());
+        assert!(acquire_named_instance(&name, 0, std::time::Duration::ZERO)
+            .unwrap()
+            .is_none());
+        drop(guard);
+        assert!(acquire_named_instance(&name, 0, std::time::Duration::ZERO)
+            .unwrap()
+            .is_some());
+    }
+}

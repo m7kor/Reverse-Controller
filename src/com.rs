@@ -35,7 +35,10 @@ impl Apartment {
         if result.0 == ALREADY_IN_ANOTHER_APARTMENT {
             return Ok(Apartment { ours: false });
         }
-        Err(format!("Windows could not be talked to (error {})", result.0))
+        Err(format!(
+            "Windows could not be talked to (error {})",
+            result.0
+        ))
     }
 }
 

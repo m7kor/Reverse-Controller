@@ -42,6 +42,9 @@ static WAV_RADIAL_SNAP: OnceLock<Vec<u8>> = OnceLock::new();
 /// Uses pre-cached static WAV buffers to ensure memory remains valid for PlaySoundW
 /// and avoids spawning OS threads on every keystroke.
 pub fn play_sfx(effect: SoundEffect) {
+    if cfg!(test) {
+        return;
+    }
     if !is_sfx_enabled() {
         return;
     }
@@ -84,13 +87,13 @@ fn generate_wav(start_freq: f32, end_freq: f32, duration: f32, volume: f32) -> V
     // fmt subchunk
     wav.extend_from_slice(b"fmt ");
     wav.extend_from_slice(&16u32.to_le_bytes()); // subchunk size (16 for PCM)
-    wav.extend_from_slice(&1u16.to_le_bytes());  // AudioFormat (1 = PCM)
-    wav.extend_from_slice(&1u16.to_le_bytes());  // NumChannels (1 = Mono)
+    wav.extend_from_slice(&1u16.to_le_bytes()); // AudioFormat (1 = PCM)
+    wav.extend_from_slice(&1u16.to_le_bytes()); // NumChannels (1 = Mono)
     wav.extend_from_slice(&sample_rate.to_le_bytes());
     wav.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // ByteRate
-    wav.extend_from_slice(&2u16.to_le_bytes());  // BlockAlign
+    wav.extend_from_slice(&2u16.to_le_bytes()); // BlockAlign
     wav.extend_from_slice(&16u16.to_le_bytes()); // BitsPerSample
-    // data subchunk
+                                                 // data subchunk
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&(data_len as u32).to_le_bytes());
 

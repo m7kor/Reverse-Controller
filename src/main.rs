@@ -38,34 +38,37 @@ pub mod amgp;
 #[cfg(feature = "gui")]
 pub mod arabic;
 mod bindings;
-mod com;
-mod config;
 #[cfg(feature = "gui")]
 mod calibration;
-mod doctor;
+mod com;
+mod config;
 mod displayconfig;
+mod doctor;
 mod engine;
+mod file_security;
 mod gamepads;
-mod install;
 #[cfg(feature = "gui")]
 mod gui;
+mod install;
 mod keys;
 mod mouse;
+mod notices;
 pub mod osd;
 mod platform;
 pub mod predict;
 mod profiles;
 mod runtime_status;
 mod snap_overlay;
+pub mod sound;
 mod stick;
 mod storage;
 mod taskscheduler;
-pub mod sound;
 mod tray;
-mod vknav;
 #[cfg(feature = "gui")]
 mod vkeyboard;
+mod vknav;
 mod win32;
+mod window_motion;
 
 use config::{default_config_path, Config};
 use engine::Engine;
@@ -151,7 +154,10 @@ fn main() {
         }
     }
     let elevated = platform::is_elevated();
-    platform::log_debug(&format!("[main] Starting Controller Companion PID={} elevated={elevated}", std::process::id()));
+    platform::log_debug(&format!(
+        "[main] Starting Controller Companion PID={} elevated={elevated}",
+        std::process::id()
+    ));
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut config_path = default_config_path();
     let mut write_default = false;
@@ -182,6 +188,17 @@ fn main() {
         match args[i].as_str() {
             "--help" | "-h" => {
                 print_usage();
+                return;
+            }
+            "--write-notices" => {
+                let Some(directory) = args.get(i + 1) else {
+                    eprintln!("--write-notices requires a directory");
+                    std::process::exit(2);
+                };
+                if let Err(error) = notices::write_to(std::path::Path::new(directory)) {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
                 return;
             }
             "--write-default" => write_default = true,
@@ -237,9 +254,16 @@ fn main() {
                     match amgp::load_amgp_file(amgp_path) {
                         Ok(cfg) => {
                             if let Err(e) = cfg.save(&config_path) {
-                                eprintln!("[main] failed to save imported config to {}: {e}", config_path.display());
+                                eprintln!(
+                                    "[main] failed to save imported config to {}: {e}",
+                                    config_path.display()
+                                );
                             } else {
-                                println!("[main] successfully imported {} and saved to {}", amgp_path.display(), config_path.display());
+                                println!(
+                                    "[main] successfully imported {} and saved to {}",
+                                    amgp_path.display(),
+                                    config_path.display()
+                                );
                             }
                         }
                         Err(e) => eprintln!("[main] failed to parse {}: {e}", amgp_path.display()),
@@ -251,15 +275,21 @@ fn main() {
                 i += 1;
                 if let Some(input_str) = args.get(i) {
                     let in_path = std::path::Path::new(input_str);
-                    let out_path = if let Some(out_str) = args.get(i + 1).filter(|s| !s.starts_with("--")) {
-                        std::path::PathBuf::from(out_str)
-                    } else {
-                        // Default output: same name with .json in profiles folder
-                        let stem = in_path.file_stem().unwrap_or_default();
-                        crate::config::profiles_dir().join(format!("{}.json", stem.to_string_lossy()))
-                    };
+                    let out_path =
+                        if let Some(out_str) = args.get(i + 1).filter(|s| !s.starts_with("--")) {
+                            std::path::PathBuf::from(out_str)
+                        } else {
+                            // Default output: same name with .json in profiles folder
+                            let stem = in_path.file_stem().unwrap_or_default();
+                            crate::config::profiles_dir()
+                                .join(format!("{}.json", stem.to_string_lossy()))
+                        };
                     match amgp::convert_amgp_file(in_path, &out_path) {
-                        Ok(()) => println!("[converter] Successfully converted {} -> {}", in_path.display(), out_path.display()),
+                        Ok(()) => println!(
+                            "[converter] Successfully converted {} -> {}",
+                            in_path.display(),
+                            out_path.display()
+                        ),
                         Err(e) => eprintln!("[converter] Conversion error: {e}"),
                     }
                 } else {
@@ -294,7 +324,8 @@ fn main() {
             "--elevate" => {
                 if !platform::is_elevated() {
                     println!("[main] Requesting administrator elevation via UAC...");
-                    let remaining: Vec<String> = args.iter().filter(|a| *a != "--elevate").cloned().collect();
+                    let remaining: Vec<String> =
+                        args.iter().filter(|a| *a != "--elevate").cloned().collect();
                     if let Err(e) = platform::relaunch_elevated(&remaining) {
                         eprintln!("[main] Elevation request failed: {e}");
                     }
@@ -303,7 +334,11 @@ fn main() {
             }
             "--install-task" => {
                 if let Ok(exe) = std::env::current_exe() {
-                    match platform::sync_autostart(true, &exe.to_string_lossy(), platform::is_elevated()) {
+                    match platform::sync_autostart(
+                        true,
+                        &exe.to_string_lossy(),
+                        platform::is_elevated(),
+                    ) {
                         Ok(()) => println!("[main] logon entries updated"),
                         Err(e) => eprintln!("[main] Failed to update logon entries: {e}"),
                     }
@@ -328,7 +363,10 @@ fn main() {
     if validate_config {
         match Config::try_load(&config_path) {
             Ok(_) => println!("Configuration is valid: {}", config_path.display()),
-            Err(error) => { eprintln!("{error}"); std::process::exit(2); }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
         }
         return;
     }
@@ -349,7 +387,13 @@ fn main() {
     let demo_or_test = demo_kb || inject_pad.is_some();
     #[cfg(not(feature = "gui"))]
     let demo_or_test = inject_pad.is_some();
-    if !is_cli_helper && !open_standalone_settings && !from_autostart && !demo_or_test && !elevated && install::offer_on_launch() {
+    if !is_cli_helper
+        && !open_standalone_settings
+        && !from_autostart
+        && !demo_or_test
+        && !elevated
+        && install::offer_on_launch()
+    {
         return;
     }
     // Automatic Administrator elevation for a normal launch. The logon task
@@ -364,7 +408,6 @@ fn main() {
 
     // Ensure Windows built-in XAML/UWP gamepad navigation hijacking is disabled
     // so mouse control is always 100% active in Windows Settings, Start Menu, etc.
-    if !is_cli_helper { platform::disable_windows_gamepad_navigation(); }
 
     if open_standalone_settings {
         #[cfg(feature = "gui")]
@@ -408,14 +451,20 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        println!("configured controller slot: {}", config.controller.controller_index);
+        println!(
+            "configured controller slot: {}",
+            config.controller.controller_index
+        );
         let mut found = false;
         for idx in 0..4 {
             if xinput.get_state(idx).is_some() {
                 found = true;
                 println!("controller {idx}: CONNECTED");
                 if let Some(battery) = xinput.battery(idx) {
-                    println!("battery: type=0x{:02X} level=0x{:02X}", battery.BatteryType, battery.BatteryLevel);
+                    println!(
+                        "battery: type=0x{:02X} level=0x{:02X}",
+                        battery.BatteryType, battery.BatteryLevel
+                    );
                 }
             }
         }
@@ -425,21 +474,22 @@ fn main() {
         return;
     }
 
-    // Single-instance enforcement: prevent duplicate background instances
-    let (mut instance_mutex, mut already_running) = win32::create_named_mutex("Local\\ControllerCompanionRust_InstanceLock");
-    if already_running {
-        for _ in 0..6 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            let (m2, a2) = win32::create_named_mutex("Local\\ControllerCompanionRust_InstanceLock");
-            if !a2 {
-                instance_mutex = m2;
-                already_running = false;
-                break;
-            }
+    // Probe handles are closed before retrying, and the actual owner is RAII.
+    let _instance_guard = match win32::acquire_named_instance(
+        "Local\\ControllerCompanionRust_InstanceLock",
+        6,
+        Duration::from_millis(100),
+    ) {
+        Ok(guard) => guard,
+        Err(error) => {
+            platform::log_debug(&format!(
+                "[main] cannot establish single-instance protection: {error}"
+            ));
+            eprintln!("Could not check whether the application is already running: {error}");
+            return;
         }
-    }
-    let _instance_mutex = instance_mutex;
-    if already_running {
+    };
+    if _instance_guard.is_none() {
         eprintln!("[main] Another instance of Controller Companion is already running. Exiting.");
         // Starting the app again by hand is a request to see it: open Settings
         // for the running copy rather than exiting silently.
@@ -450,6 +500,7 @@ fn main() {
         let _ = from_autostart;
         return;
     }
+    platform::disable_windows_gamepad_navigation();
     // A previous run that crashed or was killed may have left an injected
     // modifier or mouse button down; clear it before taking control.
     platform::release_stuck_input();
@@ -458,11 +509,18 @@ fn main() {
     // last good copy (or defaults) and tell the user once the OSD is up.
     let (config, load_outcome) = config::load_resilient(&config_path);
     match &load_outcome {
-        config::LoadOutcome::RestoredBackup { broken } | config::LoadOutcome::ResetToDefaults { broken } => {
+        config::LoadOutcome::RestoredBackup { broken }
+        | config::LoadOutcome::ResetToDefaults { broken } => {
             platform::log_debug(&format!(
                 "[main] settings file was damaged; moved to {} ({:?})",
                 broken.display(),
                 load_outcome
+            ));
+        }
+        config::LoadOutcome::RecoveryDeferred { original, error } => {
+            platform::log_debug(&format!(
+                "[main] settings recovery deferred; original {} preserved: {error}",
+                original.display()
             ));
         }
         _ => {}
@@ -484,13 +542,18 @@ fn main() {
     {
         let autostart = config.autostart;
         std::thread::spawn(move || {
-            let Ok(exe) = std::env::current_exe() else { return };
+            let Ok(exe) = std::env::current_exe() else {
+                return;
+            };
             if let Err(e) = platform::sync_autostart(autostart, &exe.to_string_lossy(), elevated) {
                 platform::log_debug(&format!("[main] autostart apply failed: {e}"));
             }
         });
     }
 
+    if let Err(error) = profiles::migrate_reserved_names(&config::profiles_dir()) {
+        platform::log_debug(&format!("[profiles] migration deferred: {error}"));
+    }
     let xinput = match win32::XInputApi::load() {
         Ok(x) => {
             println!("[main] XInput loaded: {}", x.dll_name);
@@ -538,6 +601,19 @@ fn main() {
                 );
             });
         }
+        config::LoadOutcome::RecoveryDeferred { .. } => {
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(800));
+                osd::show_info(
+                    "🛟",
+                    &osd::tr("Settings recovery deferred", "تعذّر استرداد الإعدادات"),
+                    &osd::tr(
+                        "Original file kept untouched; using settings in memory",
+                        "احتُفظ بالملف الأصلي دون تغيير؛ الإعدادات الحالية في الذاكرة فقط",
+                    ),
+                );
+            });
+        }
         _ => {}
     }
 
@@ -570,7 +646,10 @@ fn main() {
             e.set_vk_nav(vk_nav.clone());
         }
         // `--demo-kb` forces a deterministic English keyboard for screenshots.
-        let mut prefs = engine.lock().map(|e| e.config().keyboard.clone()).unwrap_or_default();
+        let mut prefs = engine
+            .lock()
+            .map(|e| e.config().keyboard.clone())
+            .unwrap_or_default();
         if demo_kb {
             prefs.start_arabic = demo_kb_ar;
         }
@@ -578,7 +657,8 @@ fn main() {
         (Some(f), Some(h))
     };
     #[cfg(not(feature = "gui"))]
-    let (vk_flag, _vk_join): (Option<Arc<AtomicBool>>, Option<std::thread::JoinHandle<()>>) = (None, None);
+    let (vk_flag, _vk_join): (Option<Arc<AtomicBool>>, Option<std::thread::JoinHandle<()>>) =
+        (None, None);
     #[cfg(feature = "gui")]
     let mut text_watcher_join: Option<std::thread::JoinHandle<()>> = None;
     #[cfg(feature = "gui")]
@@ -588,7 +668,7 @@ fn main() {
         }
         if !demo_kb {
             // The overlay opens when the user clicks into a text box, with
-            // the controller or with a real mouse, and is dismissed when the
+            // the controller only, and is dismissed when the
             // user presses B or L3.
             let f2 = f.clone();
             let run2 = running.clone();
@@ -599,7 +679,10 @@ fn main() {
                 platform::com_init_thread();
                 let mut opened_at: Option<Instant> = None;
                 while run2.load(Ordering::Relaxed) {
-                    let enabled = eng2.lock().map(|e| e.config().vk_auto_show).unwrap_or(false);
+                    let enabled = eng2
+                        .lock()
+                        .map(|e| e.config().vk_auto_show && e.config().enabled)
+                        .unwrap_or(false);
                     if enabled {
                         // Read this first: the physical-button check below
                         // clears it when a real mouse is down, and a
@@ -609,23 +692,18 @@ fn main() {
                         let is_dragging = platform::is_controller_dragging();
                         let lbutton_down = platform::is_controller_lbutton_down();
 
-                        // A click with a real mouse, into a text field.
-                        let physical_text_click = platform::take_physical_text_click();
-
                         let is_vis = f2.load(Ordering::SeqCst);
                         if is_vis {
                             // If user clicked outside with their physical mouse, dismiss the on-screen keyboard.
                             // - Immunity guard: Must have been opened for at least 800ms so the opening click cannot self-dismiss.
                             // - Outside guard: Cursor must not be over the virtual keyboard overlay itself.
                             // - Physical mouse guard: Handled inside is_physical_mouse_button_down() which ignores controller clicks.
-                            let immunity_passed = opened_at.map(|t| t.elapsed() >= Duration::from_millis(800)).unwrap_or(false);
+                            let immunity_passed = opened_at
+                                .map(|t| t.elapsed() >= Duration::from_millis(800))
+                                .unwrap_or(false);
                             let outside_overlay = !platform::cursor_is_inside_overlay();
-                            // A physical click *into a text field* is the user
-                            // asking to keep typing, not dismissing the
-                            // keyboard; only clicks elsewhere put it away.
                             if immunity_passed
                                 && outside_overlay
-                                && !physical_text_click
                                 && platform::is_physical_mouse_button_down()
                             {
                                 vkeyboard::hide_keyboard(&f2);
@@ -640,9 +718,15 @@ fn main() {
                         // up: showing and hiding it in the same tick would
                         // make it flicker and leave the user unable to put
                         // it away.
-                        let wants_keyboard = (is_ctrl && immediate) || physical_text_click;
-                        if !is_vis && wants_keyboard && !is_dragging && !lbutton_down {
-                            crate::platform::log_debug("[main] Text click detected -> surfacing virtual keyboard");
+                        if should_auto_show_keyboard(
+                            is_vis,
+                            is_ctrl && immediate,
+                            is_dragging,
+                            lbutton_down,
+                        ) {
+                            crate::platform::log_debug(
+                                "[main] Text click detected -> surfacing virtual keyboard",
+                            );
                             vkeyboard::show_keyboard(&f2);
                             opened_at = Some(Instant::now());
                         }
@@ -670,14 +754,20 @@ fn main() {
     // --- System-wide hotkey: toggle input remapping on/off ---
     // Re-registered by the config watcher whenever Settings changes it.
     {
-        let hotkey = engine.lock().map(|e| e.config().toggle_hotkey.clone()).unwrap_or_default();
+        let hotkey = engine
+            .lock()
+            .map(|e| e.config().toggle_hotkey.clone())
+            .unwrap_or_default();
         platform::set_hotkey(crate::config::parse_hotkey(&hotkey));
         let hk_engine = engine.clone();
         let hk_running = running.clone();
         std::thread::spawn(move || {
             while hk_running.load(Ordering::Relaxed) {
                 if platform::take_hotkey() {
-                    let now = hk_engine.lock().map(|mut e| e.toggle_enabled()).unwrap_or(false);
+                    let now = hk_engine
+                        .lock()
+                        .map(|mut e| e.toggle_enabled())
+                        .unwrap_or(false);
                     println!("[main] hotkey -> input {}", if now { "ON" } else { "OFF" });
                 }
                 std::thread::sleep(Duration::from_millis(40));
@@ -709,7 +799,11 @@ fn main() {
             };
             let spent = start.elapsed();
             // Drop polling frequency from 125 Hz to 25 Hz when controller is disconnected to save CPU/battery
-            let sleep_target = if is_connected { target } else { Duration::from_millis(40) };
+            let sleep_target = if is_connected {
+                target
+            } else {
+                Duration::from_millis(40)
+            };
             if spent < sleep_target {
                 std::thread::sleep(sleep_target - spent);
             }
@@ -824,18 +918,35 @@ fn main() {
                     .as_ref()
                     .is_none_or(|(e, _, at)| *e != exe || at.elapsed() > Duration::from_secs(10));
                 if stale {
-                    cached = Some((exe.clone(), crate::profiles::match_process(&dir, &exe), Instant::now()));
+                    cached = Some((
+                        exe.clone(),
+                        crate::profiles::match_process(&dir, &exe),
+                        Instant::now(),
+                    ));
                 }
                 let Some((_, hit, _)) = &cached else { continue };
                 if let Some(h) = hit {
-                    let stem = h.path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                    let already_active = sw_engine.lock().map(|e| e.auto_profile() == Some(stem.as_str())).unwrap_or(false);
-                    if already_active {
+                    let stem = h
+                        .path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    let already_active = sw_engine
+                        .lock()
+                        .map(|e| e.auto_profile() == Some(stem.as_str()))
+                        .unwrap_or(false);
+                    if already_active && !stale {
                         continue;
                     }
                     match crate::profiles::load(&h.path) {
                         Ok(p) => {
                             if let Ok(mut e) = sw_engine.lock() {
+                                if e.auto_profile() == Some(stem.as_str())
+                                    && e.config().bindings == p.bindings
+                                {
+                                    continue;
+                                }
                                 println!("[main] auto-switch -> '{stem}' for {exe}");
                                 e.set_auto_profile(&stem, p.bindings);
                                 crate::osd::show_profile(&stem);
@@ -865,8 +976,11 @@ fn main() {
     let watch_running = running.clone();
     let watch_elevated = elevated;
     std::thread::spawn(move || {
-        let mut last_mod = std::fs::metadata(&watch_path).and_then(|m| m.modified()).ok();
+        let mut last_mod = std::fs::metadata(&watch_path)
+            .and_then(|m| m.modified())
+            .ok();
         let mut last_autostart = watch_engine.lock().ok().map(|e| e.config().autostart);
+        let mut previous_disk = Config::try_load(&watch_path).unwrap_or_default();
         while watch_running.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(400));
             if let Ok(m) = std::fs::metadata(&watch_path).and_then(|m| m.modified()) {
@@ -878,7 +992,8 @@ fn main() {
                         Ok(fresh) => {
                             let autostart = fresh.autostart;
                             if let Ok(mut e) = watch_engine.lock() {
-                                e.apply_config(fresh);
+                                e.apply_disk_config(fresh.clone(), &previous_disk);
+                                previous_disk = fresh;
                                 let hotkey = e.config().toggle_hotkey.clone();
                                 let osd_on = e.config().osd_enabled;
                                 let sfx = e.config().keyboard.mechanical_sfx;
@@ -904,7 +1019,10 @@ fn main() {
                                 }
                             }
                             last_mod = Some(m);
-                            println!("[main] reloaded updated config from {}", watch_path.display());
+                            println!(
+                                "[main] reloaded updated config from {}",
+                                watch_path.display()
+                            );
                         }
                         Err(error) => eprintln!("[main] config reload deferred: {error}"),
                     }
@@ -958,7 +1076,13 @@ fn main() {
         }
     });
     let tray_thread = std::thread::spawn(move || {
-        tray::run(tray_engine, tray_running, tray_config_path, open_settings, tray_vk);
+        tray::run(
+            tray_engine,
+            tray_running,
+            tray_config_path,
+            open_settings,
+            tray_vk,
+        );
     });
 
     // Safety net: guarantee the process actually closes after a quit request,
@@ -989,7 +1113,8 @@ fn main() {
         unsafe {
             #[link(name = "user32")]
             extern "system" {
-                fn PostThreadMessageW(idThread: u32, msg: u32, wParam: usize, lParam: isize) -> i32;
+                fn PostThreadMessageW(idThread: u32, msg: u32, wParam: usize, lParam: isize)
+                    -> i32;
             }
             PostThreadMessageW(hook_tid, 0x0012, 0, 0);
         }
@@ -1011,28 +1136,34 @@ fn main() {
     // the controller, the keyboard position). Everything else stays exactly as
     // saved, so an auto-switched game profile or a scanned controller slot can
     // never overwrite the user's settings.
-    if let Ok(e) = engine.lock() {
-        #[cfg(feature = "gui")]
-        let keyboard_position = vkeyboard::last_position();
-        #[cfg(not(feature = "gui"))]
-        let keyboard_position = None;
-        let changes = config::RuntimeChanges {
-            enabled: e.is_enabled(),
-            profile: e.changed_base_profile(),
-            keyboard_position,
-        };
-        let saved = if config_path.exists() {
-            Config::try_load(&config_path).map(|disk| changes.apply_to(disk))
-        } else {
-            Ok(changes.apply_to(e.config().clone()))
-        };
-        match saved {
-            Ok(cfg) => {
-                if let Err(error) = cfg.save(&config_path) {
-                    platform::log_debug(&format!("[main] saving settings on exit failed: {error}"));
+    if !matches!(load_outcome, config::LoadOutcome::RecoveryDeferred { .. }) {
+        if let Ok(e) = engine.lock() {
+            #[cfg(feature = "gui")]
+            let keyboard_position = vkeyboard::last_position();
+            #[cfg(not(feature = "gui"))]
+            let keyboard_position = None;
+            let changes = config::RuntimeChanges {
+                enabled: e.is_enabled(),
+                profile: e.changed_base_profile(),
+                keyboard_position,
+            };
+            let saved = if config_path.exists() {
+                Config::try_load(&config_path).map(|disk| changes.apply_to(disk))
+            } else {
+                Ok(changes.apply_to(e.config().clone()))
+            };
+            match saved {
+                Ok(cfg) => {
+                    if let Err(error) = cfg.save(&config_path) {
+                        platform::log_debug(&format!(
+                            "[main] saving settings on exit failed: {error}"
+                        ));
+                    }
+                }
+                Err(error) => {
+                    platform::log_debug(&format!("[main] settings left untouched on exit: {error}"))
                 }
             }
-            Err(error) => platform::log_debug(&format!("[main] settings left untouched on exit: {error}")),
         }
     }
     platform::log_debug("[main] bye");
@@ -1062,14 +1193,16 @@ fn parse_inject_spec(spec: &str) -> Option<(i16, i16, i16, i16, u16)> {
     if parts.len() < 4 {
         return None;
     }
-    let axis = |s: &str| -> Option<i16> {
-        s.parse::<i32>().ok().map(|v| v.clamp(-32767, 32767) as i16)
-    };
+    let axis =
+        |s: &str| -> Option<i16> { s.parse::<i32>().ok().map(|v| v.clamp(-32767, 32767) as i16) };
     let lx = axis(parts[0])?;
     let ly = axis(parts[1])?;
     let rx = axis(parts[2])?;
     let ry = axis(parts[3])?;
-    let buttons = parts.get(4).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0) as u16;
+    let buttons = parts
+        .get(4)
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0) as u16;
     Some((lx, ly, rx, ry, buttons))
 }
 
@@ -1084,7 +1217,10 @@ mod tests {
 
     #[test]
     fn inject_spec_accepts_optional_buttons() {
-        assert_eq!(parse_inject_spec("0,-20000,0,0,16"), Some((0, -20000, 0, 0, 16)));
+        assert_eq!(
+            parse_inject_spec("0,-20000,0,0,16"),
+            Some((0, -20000, 0, 0, 16))
+        );
     }
 
     #[test]
@@ -1097,5 +1233,27 @@ mod tests {
     fn inject_spec_clamps_out_of_range_axes() {
         let (lx, _, _, _, _) = parse_inject_spec("999999,0,0,0").expect("parsed");
         assert_eq!(lx, 32767, "must clamp to the XInput rail");
+    }
+}
+
+#[cfg(feature = "gui")]
+fn should_auto_show_keyboard(
+    visible: bool,
+    controller_text_click: bool,
+    dragging: bool,
+    held: bool,
+) -> bool {
+    !visible && controller_text_click && !dragging && !held
+}
+#[cfg(all(test, feature = "gui"))]
+mod keyboard_auto_show_tests {
+    use super::*;
+    #[test]
+    fn physical_mouse_never_requests_keyboard() {
+        assert!(!should_auto_show_keyboard(false, false, false, false));
+        assert!(should_auto_show_keyboard(false, true, false, false));
+        assert!(!should_auto_show_keyboard(true, true, false, false));
+        assert!(!should_auto_show_keyboard(false, true, true, false));
+        assert!(!should_auto_show_keyboard(false, true, false, true));
     }
 }

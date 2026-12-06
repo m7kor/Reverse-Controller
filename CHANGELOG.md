@@ -6,7 +6,58 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
-## [Unreleased]
+## [Unreleased — 2.0.2 audit repairs]
+
+### Fixed
+- Isolate settings-page widget state and use an opaque window background to mitigate navigation flashes. Actual GPU red-flash resolution still requires on-device confirmation.
+- Retry brief Windows file-sharing conflicts during atomic replacement and report deferred configuration recovery when restoring the file fails.
+- Use SDK-managed MSAA interfaces/VARIANT storage and lifetimes, eliminating the incorrect x64 ABI definition.
+- Reject conflicting profile/button saves, apply live split-keyboard preferences, and preserve automatic profiles across unrelated settings updates.
+- Share injected key ownership across pressers and retain held state through taps, repeats, and owner destruction.
+- Reserve the builtin Default identifier and migrate legacy colliding files without discarding their bytes.
+- Preserve damaged configuration bytes in exclusive recovery files before replacement; defer writes when preservation fails.
+- Leave app-owned layered rendering untouched and reverse only opacity styles added by this process.
+- Read move pacing from the window's monitor and refresh it across monitor/mode changes; remove blocking SendInput retries.
+- Enumerate snap targets outside the optional mouse hook and restore foreign windows asynchronously using saved geometry.
+- Stage install files and retain recovery journals/backups; restore files, shortcuts and installer-owned registration values on reported failure.
+- Migrate eframe/egui to 0.34.3 and winit to 0.30, using the maintained skrifa/vello font stack on Windows and webbrowser 1.2.8. Remove advisory exceptions after a clean Windows OSV scan.
+- Handle hidden-keyboard preferences/cancellation/shutdown through eframe's logic callback, and invalidate stale key owners after watchdog cleanup.
+- Restore the original profile bytes when its accompanying settings save fails, keep a recovery copy if rollback fails, and serialize profile writers across processes.
+- Release single-instance probe handles before retrying and hold the actual instance handle with RAII.
+- Persist automatic-rule registration order: newer or changed program rules win, while display-name and button edits preserve priority; legacy ties use a stable filename order.
+- Smooth controller window dragging, pace native move requests, wait for the last acknowledged rectangle, bound pending travel, and keep the pointer on the title bar to avoid content hover popups.
+- Draw the language key as a vector globe in both languages. Reassert keyboard topmost status without activating the target window.
+- Apply Shift to Tab, navigation keys and Ctrl+Shift shortcuts without applying Shift twice to Unicode text.
+- Recognize L3+R3 in either order within a 120 ms chord window; keep individual stick actions available on release or timeout.
+- Handle split-mode switching from the toolbar and reposition mode, and preserve queued typing/deletion across slow frames with a bounded per-frame drain.
+- Cancel retained input on close/reopen and allow effective keyboard fit zoom below the configurable size minimum on small high-DPI screens.
+
+### Accessibility distribution
+- Add an opt-in UIAccess manifest and signing/verification parameters for packaging. Above-Start behaviour requires a trusted signature, a protected installation and hardware acceptance; ordinary unsigned portable builds do not claim it.
+- Keep keyboard auto-opening exclusive to controller text clicks; physical mouse use no longer opens it.
+- Restore the actual language/layer window size on every opening, including hide/show between UI frames, and fit oversized keyboard zoom to the monitor work area.
+- Keep non-XInput controller polling active, restore acceleration, share the response curve with the engine, prioritize modified stick bindings, and deterministically ignore duplicate bindings.
+- Do not preview or learn text unless UI Automation identifies a public text field; clear context across fields/navigation and remove typed characters from diagnostic tracing.
+- Replace leaked prediction strings with owned frame results; propagate forget requests across processes even for unsaved words.
+- Apply Windows display topology presets and inspect path activity using the proper flag.
+- Preserve live controller toggles and profile choices across unrelated saves, distinguish explicit settings commands, persist edited profiles, reload changed automatic profiles, and convert legacy AMGP profiles before editing.
+- Handle self-closing AMGP buttons and the negative XInput axis limit correctly.
+- Scope haptic pulses to their controller slot and pin the DLL throughout asynchronous calls; do not override a game's rumble.
+- Retire the running image to a unique name before delayed removal, report installation failures, and remember portable mode on a fresh account.
+- Keep Settings-only launches from modifying Windows gamepad navigation; use actual filesystem ACLs and per-user task identities for elevated autostart.
+- Resolve joystick USB IDs from the OEM registry identity rather than assuming multimedia IDs are USB IDs.
+
+### Build and distribution
+- Isolate test files and make registry, global hook and Task Scheduler integration tests opt-in.
+- Gate formatting, both test/Clippy configurations, release builds, dependency advisories and generated notices; pin GitHub actions to immutable commits.
+- Embed and install dependency/font notices; add local extraction and an About button. Add packaging manifests, hashes and a build-provenance workflow without publishing a release.
+- Update url to 2.5.9, rustix to 1.1.6 and tokio to 1.53.3; verify the locked Windows graph without accepted advisory exceptions.
+- Provide an explicit Glow compatibility renderer through REVERSE_CONTROLLER_RENDERER=glow.
+
+Maintainer clarification: the application was built from scratch in Rust; behavioral compatibility is not source reuse. See docs/PROVENANCE.md.
+
+These changes are a local, unpublished repair candidate. Interactive controller, graphics, multi-monitor and install/reboot acceptance remain necessary.
+
 
 ## [v2.0.1] — 2026-12-06
 

@@ -297,7 +297,11 @@ fn d_default_hotkey() -> String {
 pub fn parse_hotkey(text: &str) -> Option<(u32, u32)> {
     let mut mods = 0u32;
     let mut key = None;
-    for part in text.split(['+', '-']).map(str::trim).filter(|p| !p.is_empty()) {
+    for part in text
+        .split(['+', '-'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
         let lower = part.to_ascii_lowercase();
         match lower.as_str() {
             "ctrl" | "control" => mods |= crate::platform::MOD_CONTROL,
@@ -326,13 +330,9 @@ pub fn parse_hotkey(text: &str) -> Option<(u32, u32)> {
     key.map(|vk| (mods, vk))
 }
 
-/// The keyboard's natural window size in points: the English key layout plus
-/// the 10 px padding on each side (`PAD`), which is what `want` in the overlay
-/// computes. `vkeyboard::BASE_W/H` alias these, so the window the overlay is
-/// created with and the size the placement code clamps against agree with the
-/// layout it opens with. Other languages and layers are sized from their own
-/// layout on the first frame.
-pub const KB_BASE_W: f32 = 890.0;
+/// Shared keyboard canvas in logical points. Every language and layer fits
+/// its rows to this width, so switching language does not resize the window.
+pub const KB_BASE_W: f32 = 960.0;
 pub const KB_BASE_H: f32 = 355.0;
 
 /// The range the Size setting and the config validation agree on.
@@ -461,6 +461,11 @@ pub enum KeyboardPosition {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
+    /// Revisions distinguish explicit UI commands from unrelated disk saves.
+    #[serde(default)]
+    pub enabled_revision: u64,
+    #[serde(default)]
+    pub profile_revision: u64,
     #[serde(default = "d_true")]
     pub enabled: bool,
     /// Temporarily disable input while a borderless-fullscreen app has focus
@@ -537,9 +542,20 @@ pub fn gui_language_is_arabic(setting: &str) -> bool {
 }
 pub fn d_fullscreen_exceptions() -> Vec<String> {
     [
-        "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe",
-        "vlc.exe", "mpv.exe", "mpc-hc64.exe", "mpc-be64.exe", "potplayermini64.exe",
-        "wmplayer.exe", "microsoft.media.player.exe", "kodi.exe",
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe",
+        "brave.exe",
+        "opera.exe",
+        "vivaldi.exe",
+        "vlc.exe",
+        "mpv.exe",
+        "mpc-hc64.exe",
+        "mpc-be64.exe",
+        "potplayermini64.exe",
+        "wmplayer.exe",
+        "microsoft.media.player.exe",
+        "kodi.exe",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -549,6 +565,8 @@ pub fn d_fullscreen_exceptions() -> Vec<String> {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            enabled_revision: 0,
+            profile_revision: 0,
             enabled: true,
             disable_in_fullscreen: true,
             autostart: false,
@@ -572,7 +590,10 @@ impl Default for Config {
 
 impl Config {
     pub fn try_load(path: &std::path::Path) -> Result<Config, String> {
-        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("amgp")) {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("amgp"))
+        {
             let config = crate::amgp::load_amgp_file(path)?;
             config.validate()?;
             return Ok(config);
@@ -585,7 +606,7 @@ impl Config {
                 let config: Config = config;
                 config.validate()?;
                 Ok(config)
-            },
+            }
             Err(error) => {
                 // Older imports can contain the original XML under a .json name.
                 if text.contains("<gamecontroller") {
@@ -615,13 +636,15 @@ impl Config {
                 "[config] config.json was damaged and no backup was usable; using defaults; the damaged file was kept at {}",
                 broken.display()
             ),
+            LoadOutcome::RecoveryDeferred { original, error } => eprintln!("[config] original left untouched at {}: {error}", original.display()),
             _ => {}
         }
         config
     }
 
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
-        self.validate().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        self.validate()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
         let text = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
         crate::storage::write_atomic(path, &text)
     }
@@ -632,18 +655,26 @@ impl Config {
         }
         let m = &self.mouse;
         for (name, value, max) in [
-            ("speed", m.speed, 100000.0), ("acceleration", m.acceleration, 100000.0),
-            ("speed_x", m.speed_x, 100000.0), ("speed_y", m.speed_y, 100000.0),
-            ("wheel_speed", m.wheel_speed, 100000.0), ("wheel_speed_x", m.wheel_speed_x, 100000.0),
+            ("speed", m.speed, 100000.0),
+            ("acceleration", m.acceleration, 100000.0),
+            ("speed_x", m.speed_x, 100000.0),
+            ("speed_y", m.speed_y, 100000.0),
+            ("wheel_speed", m.wheel_speed, 100000.0),
+            ("wheel_speed_x", m.wheel_speed_x, 100000.0),
             ("wheel_speed_y", m.wheel_speed_y, 100000.0),
             ("acceleration_threshold", m.acceleration_threshold, 1.0),
-            ("modifier_zone", m.modifier_zone, 32767.0), ("max_zone", m.max_zone, 32767.0),
-            ("altsnap_zone", m.altsnap_zone, 32767.0), ("diagonal_range", m.diagonal_range, 100.0),
-            ("altsnap_speed", m.altsnap_speed, 1.0), ("sniper_scale", m.sniper_scale, 1.0),
+            ("modifier_zone", m.modifier_zone, 32767.0),
+            ("max_zone", m.max_zone, 32767.0),
+            ("altsnap_zone", m.altsnap_zone, 32767.0),
+            ("diagonal_range", m.diagonal_range, 100.0),
+            ("altsnap_speed", m.altsnap_speed, 1.0),
+            ("sniper_scale", m.sniper_scale, 1.0),
             ("smart_pointer_speed", m.smart_pointer_speed, 1.0),
         ] {
             if !value.is_finite() || !(0.0..=max).contains(&value) {
-                return Err(format!("mouse.{name} must be finite and between 0 and {max}"));
+                return Err(format!(
+                    "mouse.{name} must be finite and between 0 and {max}"
+                ));
             }
         }
         if !self.keyboard.scale.is_finite()
@@ -656,11 +687,20 @@ impl Config {
         if self.controller.controller_index > 3 {
             return Err("controller.controller_index must be between 0 and 3".into());
         }
-        if self.controller.left_stick_dead_zone > 32767 || self.controller.right_stick_dead_zone > 32767 {
+        if self.controller.left_stick_dead_zone > 32767
+            || self.controller.right_stick_dead_zone > 32767
+        {
             return Err("controller dead zones must be between 0 and 32767".into());
         }
-        if let Some(bad) = self.custom_pad_layouts.iter().find(|o| !o.layout.is_valid()) {
-            return Err(format!("custom_pad_layouts: the layout for {:04X}:{:04X} has a button outside 1..32", bad.vendor, bad.product));
+        if let Some(bad) = self
+            .custom_pad_layouts
+            .iter()
+            .find(|o| !o.layout.is_valid())
+        {
+            return Err(format!(
+                "custom_pad_layouts: the layout for {:04X}:{:04X} has a button outside 1..32",
+                bad.vendor, bad.product
+            ));
         }
         for name in &self.fullscreen_exceptions {
             let name = name.trim();
@@ -679,8 +719,6 @@ impl Config {
         if lower == "reversecontroller.exe"
             || lower == "reverse-controller.exe"
             || lower == "controller-companion.exe"
-            || lower.contains("reverse")
-            || lower.contains("companion")
         {
             return true;
         }
@@ -724,6 +762,8 @@ pub enum LoadOutcome {
     Loaded,
     /// No config.json yet; defaults are used.
     Fresh,
+    /// Could not preserve the original; defaults/backup are used in memory only.
+    RecoveryDeferred { original: PathBuf, error: String },
     /// config.json was damaged; the last good copy was used instead.
     RestoredBackup { broken: PathBuf },
     /// config.json was damaged and there was no usable backup.
@@ -748,25 +788,54 @@ pub fn load_resilient(path: &std::path::Path) -> (Config, LoadOutcome) {
     }
     match Config::try_load(path) {
         Ok(config) => {
-            let _ = std::fs::read(path).and_then(|data| crate::storage::write_atomic(&backup_path(path), &data));
+            let _ = std::fs::read(path)
+                .and_then(|data| crate::storage::write_atomic(&backup_path(path), &data));
             (config, LoadOutcome::Loaded)
         }
         Err(_) => {
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let broken = path.with_extension(format!("broken-{stamp}.json"));
-            let _ = std::fs::rename(path, &broken);
+            let broken = match crate::storage::preserve_damaged_file(path) {
+                Ok(copy) => copy,
+                Err(error) => {
+                    return (
+                        Config::try_load(&backup_path(path)).unwrap_or_default(),
+                        LoadOutcome::RecoveryDeferred {
+                            original: path.to_path_buf(),
+                            error: error.to_string(),
+                        },
+                    )
+                }
+            };
             let backup = backup_path(path);
             match Config::try_load(&backup) {
                 Ok(config) => {
-                    let _ = config.save(path);
+                    if let Err(error) = config.save(path) {
+                        return (
+                            config,
+                            LoadOutcome::RecoveryDeferred {
+                                original: path.to_path_buf(),
+                                error: format!(
+                                    "recovery copy at {}; could not restore settings: {error}",
+                                    broken.display()
+                                ),
+                            },
+                        );
+                    }
                     (config, LoadOutcome::RestoredBackup { broken })
                 }
                 Err(_) => {
                     let config = Config::default();
-                    let _ = config.save(path);
+                    if let Err(error) = config.save(path) {
+                        return (
+                            config,
+                            LoadOutcome::RecoveryDeferred {
+                                original: path.to_path_buf(),
+                                error: format!(
+                                    "recovery copy at {}; could not write defaults: {error}",
+                                    broken.display()
+                                ),
+                            },
+                        );
+                    }
                     (config, LoadOutcome::ResetToDefaults { broken })
                 }
             }
@@ -825,7 +894,6 @@ pub fn profiles_dir() -> PathBuf {
     p
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -861,7 +929,10 @@ mod tests {
 
     #[test]
     fn configuration_rejects_invalid_recovery_hotkey_but_allows_disabling_it() {
-        let mut cfg = Config { toggle_hotkey: "Hyper+K".into(), ..Config::default() };
+        let mut cfg = Config {
+            toggle_hotkey: "Hyper+K".into(),
+            ..Config::default()
+        };
         assert!(cfg.validate().unwrap_err().contains("toggle_hotkey"));
         cfg.toggle_hotkey.clear();
         assert!(cfg.validate().is_ok());
@@ -881,7 +952,10 @@ mod tests {
     fn fullscreen_exceptions_reject_paths() {
         let mut cfg = Config::default();
         cfg.fullscreen_exceptions.push("C:\\Games\\game.exe".into());
-        assert!(cfg.validate().unwrap_err().contains("fullscreen_exceptions"));
+        assert!(cfg
+            .validate()
+            .unwrap_err()
+            .contains("fullscreen_exceptions"));
         cfg.fullscreen_exceptions.pop();
         cfg.fullscreen_exceptions.push("  ".into());
         assert!(cfg.validate().is_err());
@@ -891,8 +965,16 @@ mod tests {
     fn default_profile_has_no_binding_conflicts_and_duplicates_are_reported() {
         let mut bindings = default_profile();
         assert!(binding_conflicts(&bindings).is_empty());
-        bindings.push(PadBindingDef { input: Input::A, modifier: None, action: Action::DoNothing });
-        bindings.push(PadBindingDef { input: Input::A, modifier: None, action: Action::DoNothing });
+        bindings.push(PadBindingDef {
+            input: Input::A,
+            modifier: None,
+            action: Action::DoNothing,
+        });
+        bindings.push(PadBindingDef {
+            input: Input::A,
+            modifier: None,
+            action: Action::DoNothing,
+        });
         assert_eq!(binding_conflicts(&bindings), vec![(Input::A, None)]);
     }
 
@@ -900,7 +982,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "cc-{tag}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -912,7 +997,10 @@ mod tests {
         let path = dir.join("config.json");
 
         // First a good file: it loads and becomes the backup.
-        let good = Config { active_profile: "Mine".into(), ..Config::default() };
+        let good = Config {
+            active_profile: "Mine".into(),
+            ..Config::default()
+        };
         good.save(&path).unwrap();
         let (cfg, outcome) = load_resilient(&path);
         assert_eq!(outcome, LoadOutcome::Loaded);
@@ -923,9 +1011,17 @@ mod tests {
         std::fs::write(&path, b"{\"enabled\": tru").unwrap();
         let (cfg, outcome) = load_resilient(&path);
         assert_eq!(cfg.active_profile, "Mine");
-        let LoadOutcome::RestoredBackup { broken } = outcome else { panic!("expected the backup") };
-        assert!(broken.exists(), "the damaged file is preserved for inspection");
-        assert!(Config::try_load(&path).is_ok(), "config.json is valid again");
+        let LoadOutcome::RestoredBackup { broken } = outcome else {
+            panic!("expected the backup")
+        };
+        assert!(
+            broken.exists(),
+            "the damaged file is preserved for inspection"
+        );
+        assert!(
+            Config::try_load(&path).is_ok(),
+            "config.json is valid again"
+        );
 
         // With no usable backup either, defaults are used instead of exiting.
         std::fs::write(&path, b"not json").unwrap();
@@ -938,10 +1034,17 @@ mod tests {
 
     #[test]
     fn exit_save_keeps_saved_bindings_unless_the_user_switched_profiles() {
-        let mut saved = Config { active_profile: "Browser".into(), ..Config::default() };
+        let mut saved = Config {
+            active_profile: "Browser".into(),
+            ..Config::default()
+        };
         saved.mouse.speed = 640.0;
-        let untouched = RuntimeChanges { enabled: false, profile: None, keyboard_position: None }
-            .apply_to(saved.clone());
+        let untouched = RuntimeChanges {
+            enabled: false,
+            profile: None,
+            keyboard_position: None,
+        }
+        .apply_to(saved.clone());
         assert!(!untouched.enabled);
         assert_eq!(untouched.active_profile, "Browser");
         assert_eq!(untouched.bindings.len(), saved.bindings.len());
@@ -962,13 +1065,21 @@ mod tests {
     fn learned_controller_layouts_round_trip_and_are_validated() {
         let mut cfg = Config::default();
         let layout = crate::gamepads::Layout::for_family(crate::gamepads::Family::SwitchPro);
-        cfg.custom_pad_layouts.push(PadLayoutOverride { vendor: 0x2DC8, product: 0x6001, name: "8BitDo".into(), layout });
+        cfg.custom_pad_layouts.push(PadLayoutOverride {
+            vendor: 0x2DC8,
+            product: 0x6001,
+            name: "8BitDo".into(),
+            layout,
+        });
         let back: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(back.custom_pad_layouts, cfg.custom_pad_layouts);
         cfg.custom_pad_layouts[0].layout.start = 40;
         assert!(cfg.validate().unwrap_err().contains("custom_pad_layouts"));
         let plain = serde_json::to_string(&Config::default()).unwrap();
-        assert!(!plain.contains("custom_pad_layouts"), "no clutter when unused");
+        assert!(
+            !plain.contains("custom_pad_layouts"),
+            "no clutter when unused"
+        );
     }
 
     #[test]
@@ -1046,7 +1157,10 @@ mod tests {
             .iter()
             .find(|b| b.input == Input::LeftStick)
             .expect("LeftStick binding");
-        assert!(matches!(move_b.action, Action::MouseMove { inverted: false }));
+        assert!(matches!(
+            move_b.action,
+            Action::MouseMove { inverted: false }
+        ));
         let scroll_b = cfg
             .bindings
             .iter()
@@ -1066,7 +1180,10 @@ mod tests {
         );
         assert_eq!(parse_hotkey("Win+F5"), Some((MOD_WIN, 0x74)));
         assert_eq!(parse_hotkey("Alt-F1"), Some((MOD_MENU, 0x70)));
-        assert_eq!(parse_hotkey("Ctrl+Alt+Shift+Win+Q"), Some((MOD_CONTROL | MOD_MENU | MOD_SHIFT | MOD_WIN, 'Q' as u32)));
+        assert_eq!(
+            parse_hotkey("Ctrl+Alt+Shift+Win+Q"),
+            Some((MOD_CONTROL | MOD_MENU | MOD_SHIFT | MOD_WIN, 'Q' as u32))
+        );
     }
 
     #[test]
@@ -1087,7 +1204,10 @@ mod tests {
     #[test]
     fn the_default_hotkey_is_usable() {
         let cfg = Config::default();
-        assert_eq!(parse_hotkey(&cfg.toggle_hotkey), Some((crate::platform::MOD_CONTROL, 'K' as u32)));
+        assert_eq!(
+            parse_hotkey(&cfg.toggle_hotkey),
+            Some((crate::platform::MOD_CONTROL, 'K' as u32))
+        );
     }
 
     #[test]
@@ -1120,7 +1240,11 @@ mod tests {
         let p = KeyboardPrefs::default();
         let (w, h) = p.window_size();
         let (x, y) = p.anchor(AREA, None);
-        assert_eq!(x, (1920 - w as i32) / 2, "bottom means centred horizontally");
+        assert_eq!(
+            x,
+            (1920 - w as i32) / 2,
+            "bottom means centred horizontally"
+        );
         assert!(y + h as i32 <= 1080, "must stay on screen");
         assert_eq!(y, 1080 - h as i32 - 12);
     }
@@ -1168,11 +1292,17 @@ mod tests {
         // never sticks out awkwardly.
         for (pos, want) in [
             (KeyboardPosition::Top, ((1920 - w) / 2, 12)),
-            (KeyboardPosition::FloatBottom, ((1920 - w) / 2, 1080 - h - 110)),
+            (
+                KeyboardPosition::FloatBottom,
+                ((1920 - w) / 2, 1080 - h - 110),
+            ),
             (KeyboardPosition::Left, (12, (1080 - h) / 2)),
             (KeyboardPosition::Right, (1920 - w - 12, (1080 - h) / 2)),
         ] {
-            let p = KeyboardPrefs { position: pos, ..KeyboardPrefs::default() };
+            let p = KeyboardPrefs {
+                position: pos,
+                ..KeyboardPrefs::default()
+            };
             let (x, y) = p.anchor(AREA, None);
             assert_eq!((x, y), want, "{pos:?} anchored wrong");
         }
@@ -1220,7 +1350,10 @@ mod tests {
         // double-apply the factor (a bigger window drawing the same small
         // keys) and the placement code would divide by the zoom twice.
         for scale in [KB_SCALE_MIN, 0.75, 1.0, 1.5, KB_SCALE_MAX] {
-            let p = KeyboardPrefs { scale, ..KeyboardPrefs::default() };
+            let p = KeyboardPrefs {
+                scale,
+                ..KeyboardPrefs::default()
+            };
             assert_eq!(p.window_size(), (KB_BASE_W, KB_BASE_H));
         }
     }
@@ -1249,12 +1382,91 @@ mod tests {
         // horizontally, so it must start at the left edge instead of going
         // negative.
         let small = (0, 0, 800, 600);
-        let p = KeyboardPrefs { position: KeyboardPosition::Bottom, ..KeyboardPrefs::default() };
+        let p = KeyboardPrefs {
+            position: KeyboardPosition::Bottom,
+            ..KeyboardPrefs::default()
+        };
         let (w, h) = p.window_size();
         assert!(w > 800.0, "precondition: keyboard must overflow the width");
         let (x, y) = p.anchor(small, None);
         assert_eq!(x, 0, "overflowing width should pin to the left edge");
         // Height still fits, so bottom anchoring keeps its 12px margin.
         assert_eq!(y, 600 - h as i32 - 12);
+    }
+}
+
+#[cfg(test)]
+mod audit_regressions {
+    use super::*;
+
+    #[test]
+    fn similar_program_names_are_not_implicit_fullscreen_exceptions() {
+        let c = Config::default();
+        assert!(!c.is_fullscreen_exception("reverse-game.exe"));
+        assert!(!c.is_fullscreen_exception("my-companion-game.exe"));
+        assert!(c.is_fullscreen_exception("chrome.exe"));
+    }
+}
+
+#[cfg(test)]
+mod recovery_failure_regressions {
+    use super::*;
+    #[test]
+    fn refused_restore_is_reported_as_deferred_and_retains_original() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("cc-restore-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, b"{original").unwrap();
+        Config::default().save(&backup_path(&path)).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let (_, outcome) = load_resilient(&path);
+        assert!(matches!(outcome, LoadOutcome::RecoveryDeferred { .. }));
+        drop(held);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{original");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn quarantine_collisions_do_not_lose_original_bytes() {
+        let dir = std::env::temp_dir().join(format!("cc-preserve-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let bad = b"{damaged original";
+        std::fs::write(&path, bad).unwrap();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        std::fs::create_dir(path.with_extension(format!("broken-{stamp}.json"))).unwrap();
+        let (_, outcome) = load_resilient(&path);
+        let LoadOutcome::ResetToDefaults { broken } = outcome else {
+            panic!("expected preserved recovery")
+        };
+        assert_eq!(std::fs::read(broken).unwrap(), bad);
+        assert!(Config::try_load(&path).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn unreadable_original_is_never_overwritten_or_claimed_as_copied() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("cc-deferred-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let bad = b"{keep me";
+        std::fs::write(&path, bad).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let (_, outcome) = load_resilient(&path);
+        assert!(matches!(outcome, LoadOutcome::RecoveryDeferred { .. }));
+        drop(held);
+        assert_eq!(std::fs::read(&path).unwrap(), bad);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

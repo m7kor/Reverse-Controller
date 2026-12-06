@@ -59,7 +59,9 @@ pub fn parse_amgp_xml(xml: &str) -> Result<Config, String> {
     }
 
     // Always ensure Back button has Modifier::Back if Set 2 exists and Back was not explicitly mapped
-    let has_back_binding = bindings.iter().any(|b| b.input == Input::Back && b.modifier.is_none());
+    let has_back_binding = bindings
+        .iter()
+        .any(|b| b.input == Input::Back && b.modifier.is_none());
     if !has_back_binding && set2.is_some() {
         bindings.push(PadBindingDef {
             input: Input::Back,
@@ -96,11 +98,7 @@ fn extract_set(xml: &str, set_idx: u32) -> Option<String> {
     Some(xml[content_start..end_pos].to_string())
 }
 
-fn parse_set_buttons(
-    set_xml: &str,
-    modifier: Option<Modifier>,
-    out: &mut Vec<PadBindingDef>,
-) {
+fn parse_set_buttons(set_xml: &str, modifier: Option<Modifier>, out: &mut Vec<PadBindingDef>) {
     let mut cur = 0;
     while let Some(btn_start) = set_xml[cur..].find("<button index=\"") {
         let abs_start = cur + btn_start;
@@ -111,6 +109,18 @@ fn parse_set_buttons(
         };
         let btn_idx: u32 = set_xml[idx_str_start..idx_str_end].parse().unwrap_or(0);
 
+        let opening_end = match set_xml[abs_start..].find('>') {
+            Some(p) => abs_start + p + 1,
+            None => break,
+        };
+        if set_xml[abs_start..opening_end]
+            .trim_end_matches('>')
+            .trim_end()
+            .ends_with('/')
+        {
+            cur = opening_end;
+            continue;
+        }
         let btn_end = match set_xml[abs_start..].find("</button>") {
             Some(p) => abs_start + p + "</button>".len(),
             None => {
@@ -138,7 +148,11 @@ fn parse_set_buttons(
 
             // If it has normal mouse or keyboard action, parse it first
             if let Some(action) = parse_slots(block) {
-                out.push(PadBindingDef { input, modifier, action });
+                out.push(PadBindingDef {
+                    input,
+                    modifier,
+                    action,
+                });
                 continue;
             }
 
@@ -155,11 +169,7 @@ fn parse_set_buttons(
     }
 }
 
-fn parse_set_dpads(
-    set_xml: &str,
-    modifier: Option<Modifier>,
-    out: &mut Vec<PadBindingDef>,
-) {
+fn parse_set_dpads(set_xml: &str, modifier: Option<Modifier>, out: &mut Vec<PadBindingDef>) {
     let mut cur = 0;
     while let Some(start) = set_xml[cur..].find("<dpadbutton index=\"") {
         let abs_start = cur + start;
@@ -187,17 +197,17 @@ fn parse_set_dpads(
 
         if let Some(input) = input {
             if let Some(action) = parse_slots(block) {
-                out.push(PadBindingDef { input, modifier, action });
+                out.push(PadBindingDef {
+                    input,
+                    modifier,
+                    action,
+                });
             }
         }
     }
 }
 
-fn parse_set_triggers(
-    set_xml: &str,
-    modifier: Option<Modifier>,
-    out: &mut Vec<PadBindingDef>,
-) {
+fn parse_set_triggers(set_xml: &str, modifier: Option<Modifier>, out: &mut Vec<PadBindingDef>) {
     let mut cur = 0;
     while let Some(start) = set_xml[cur..].find("<trigger index=\"") {
         let abs_start = cur + start;
@@ -224,7 +234,11 @@ fn parse_set_triggers(
 
         if let Some(input) = input {
             if let Some(action) = parse_slots(block) {
-                out.push(PadBindingDef { input, modifier, action });
+                out.push(PadBindingDef {
+                    input,
+                    modifier,
+                    action,
+                });
             }
         }
     }
@@ -261,7 +275,9 @@ fn parse_set_sticks(
             if deadzone > 0 {
                 controller.left_stick_dead_zone = deadzone;
             }
-            if block.contains("<mode>mousemovement</mode>") || block.contains("<mousemode>cursor</mousemode>") {
+            if block.contains("<mode>mousemovement</mode>")
+                || block.contains("<mousemode>cursor</mousemode>")
+            {
                 out.push(PadBindingDef {
                     input: Input::LeftStick,
                     modifier,
@@ -284,7 +300,9 @@ fn parse_set_sticks(
             if deadzone > 0 {
                 controller.right_stick_dead_zone = deadzone;
             }
-            if block.contains("mousebutton") && (block.contains("Scroll") || block.contains("wheelspeed")) {
+            if block.contains("mousebutton")
+                && (block.contains("Scroll") || block.contains("wheelspeed"))
+            {
                 out.push(PadBindingDef {
                     input: Input::RightStick,
                     modifier,
@@ -356,7 +374,10 @@ fn parse_slots(block: &str) -> Option<Action> {
             if keys.contains(&Key::LWin) && keys.contains(&Key::M) {
                 return Some(Action::Combo(vec![Key::LWin, Key::M]));
             }
-            if keys.contains(&Key::LControl) && keys.contains(&Key::LMenu) && keys.contains(&Key::Tab) {
+            if keys.contains(&Key::LControl)
+                && keys.contains(&Key::LMenu)
+                && keys.contains(&Key::Tab)
+            {
                 return Some(Action::Combo(vec![Key::LControl, Key::LMenu, Key::Tab]));
             }
             return Some(Action::Combo(keys));
@@ -454,11 +475,31 @@ fn map_antimicro_code_to_key(code: u32) -> Option<Key> {
         0x41..=0x5A => {
             // A-Z
             let k = match (code - 0x41) as u8 {
-                0 => Key::A, 1 => Key::B, 2 => Key::C, 3 => Key::D, 4 => Key::E,
-                5 => Key::F, 6 => Key::G, 7 => Key::H, 8 => Key::I, 9 => Key::J,
-                10 => Key::K, 11 => Key::L, 12 => Key::M, 13 => Key::N, 14 => Key::O,
-                15 => Key::P, 16 => Key::Q, 17 => Key::R, 18 => Key::S, 19 => Key::T,
-                20 => Key::U, 21 => Key::V, 22 => Key::W, 23 => Key::X, 24 => Key::Y,
+                0 => Key::A,
+                1 => Key::B,
+                2 => Key::C,
+                3 => Key::D,
+                4 => Key::E,
+                5 => Key::F,
+                6 => Key::G,
+                7 => Key::H,
+                8 => Key::I,
+                9 => Key::J,
+                10 => Key::K,
+                11 => Key::L,
+                12 => Key::M,
+                13 => Key::N,
+                14 => Key::O,
+                15 => Key::P,
+                16 => Key::Q,
+                17 => Key::R,
+                18 => Key::S,
+                19 => Key::T,
+                20 => Key::U,
+                21 => Key::V,
+                22 => Key::W,
+                23 => Key::X,
+                24 => Key::Y,
                 25 => Key::Z,
                 _ => return None,
             };
@@ -544,15 +585,43 @@ mod tests {
         let sample_path = Path::new("c:/Users/KH/Downloads/Controller-Companion-Desktop-v39-Smooth-Native-Scroll.gamecontroller (2).amgp");
         if sample_path.exists() {
             let cfg = load_amgp_file(sample_path).expect("Failed to parse user amgp");
-            assert!(!cfg.bindings.is_empty(), "Expected bindings parsed from amgp");
+            assert!(
+                !cfg.bindings.is_empty(),
+                "Expected bindings parsed from amgp"
+            );
             // Check that left stick is mouse movement
-            assert!(cfg.bindings.iter().any(|b| b.input == Input::LeftStick && matches!(b.action, Action::MouseMove { .. })));
+            assert!(cfg.bindings.iter().any(
+                |b| b.input == Input::LeftStick && matches!(b.action, Action::MouseMove { .. })
+            ));
             // Check that right stick scrolls
-            assert!(cfg.bindings.iter().any(|b| b.input == Input::RightStick && matches!(b.action, Action::MouseScroll { .. })));
+            assert!(cfg
+                .bindings
+                .iter()
+                .any(|b| b.input == Input::RightStick
+                    && matches!(b.action, Action::MouseScroll { .. })));
             // Check that Button 1 (A) has Left click
-            assert!(cfg.bindings.iter().any(|b| b.input == Input::A && matches!(b.action, Action::MouseClick(MouseButton::Left))));
+            assert!(cfg.bindings.iter().any(|b| b.input == Input::A
+                && matches!(b.action, Action::MouseClick(MouseButton::Left))));
             // Check that DPad has arrows
-            assert!(cfg.bindings.iter().any(|b| b.input == Input::DPadUp && matches!(b.action, Action::Key { key: Key::Up, .. })));
+            assert!(cfg.bindings.iter().any(|b| b.input == Input::DPadUp
+                && matches!(b.action, Action::Key { key: Key::Up, .. })));
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_regressions {
+    use super::*;
+
+    #[test]
+    fn an_empty_button_does_not_steal_the_next_mapping() {
+        let xml = r#"<gamecontroller><sets><set index="1"><button index="1" /><button index="2"><slots><slot><code>65</code><mode>keyboard</mode></slot></slots></button></set></sets></gamecontroller>"#;
+        let cfg = parse_amgp_xml(xml).unwrap();
+        assert_eq!(cfg.bindings.len(), 1);
+        assert_eq!(cfg.bindings[0].input, Input::B);
+        assert!(matches!(
+            cfg.bindings[0].action,
+            Action::Key { key: Key::A, .. }
+        ));
     }
 }

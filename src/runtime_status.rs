@@ -6,8 +6,8 @@
 //! entire config or making the input loop depend on the GUI.
 
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
 use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
@@ -58,7 +58,10 @@ pub struct RuntimeStatus {
 const HEARTBEAT: Duration = Duration::from_millis(1500);
 
 /// Publish when the state changed or the heartbeat is due.
-pub fn should_publish(last: Option<&(RuntimeStatus, std::time::Instant)>, current: &RuntimeStatus) -> bool {
+pub fn should_publish(
+    last: Option<&(RuntimeStatus, std::time::Instant)>,
+    current: &RuntimeStatus,
+) -> bool {
     match last {
         None => true,
         Some((previous, at)) => previous != current || at.elapsed() >= HEARTBEAT,
@@ -104,7 +107,11 @@ pub fn publish(path: &Path, status: &RuntimeStatus) -> std::io::Result<()> {
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn read_recent(path: &Path) -> Option<RuntimeStatus> {
     let metadata = std::fs::metadata(path).ok()?;
-    if SystemTime::now().duration_since(metadata.modified().ok()?).ok()? > MAX_AGE {
+    if SystemTime::now()
+        .duration_since(metadata.modified().ok()?)
+        .ok()?
+        > MAX_AGE
+    {
         return None;
     }
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
@@ -116,10 +123,22 @@ mod tests {
 
     #[test]
     fn status_precedence_explains_why_input_is_blocked() {
-        assert_eq!(RuntimeMode::from_state(false, false, true), RuntimeMode::Disconnected);
-        assert_eq!(RuntimeMode::from_state(true, false, true), RuntimeMode::Disabled);
-        assert_eq!(RuntimeMode::from_state(true, true, true), RuntimeMode::PausedFullscreen);
-        assert_eq!(RuntimeMode::from_state(true, true, false), RuntimeMode::Active);
+        assert_eq!(
+            RuntimeMode::from_state(false, false, true),
+            RuntimeMode::Disconnected
+        );
+        assert_eq!(
+            RuntimeMode::from_state(true, false, true),
+            RuntimeMode::Disabled
+        );
+        assert_eq!(
+            RuntimeMode::from_state(true, true, true),
+            RuntimeMode::PausedFullscreen
+        );
+        assert_eq!(
+            RuntimeMode::from_state(true, true, false),
+            RuntimeMode::Active
+        );
     }
 
     #[test]
@@ -136,12 +155,24 @@ mod tests {
         };
         assert!(should_publish(None, &status));
         let fresh = (status.clone(), std::time::Instant::now());
-        assert!(!should_publish(Some(&fresh), &status), "unchanged state is not rewritten");
-        let changed = RuntimeStatus { enabled: false, ..status.clone() };
+        assert!(
+            !should_publish(Some(&fresh), &status),
+            "unchanged state is not rewritten"
+        );
+        let changed = RuntimeStatus {
+            enabled: false,
+            ..status.clone()
+        };
         assert!(should_publish(Some(&fresh), &changed));
         let old = (status.clone(), std::time::Instant::now() - HEARTBEAT);
-        assert!(should_publish(Some(&old), &status), "heartbeat keeps the file fresh");
-        assert!(HEARTBEAT * 2 <= MAX_AGE, "readers must see at least one heartbeat per window");
+        assert!(
+            should_publish(Some(&old), &status),
+            "heartbeat keeps the file fresh"
+        );
+        assert!(
+            HEARTBEAT * 2 <= MAX_AGE,
+            "readers must see at least one heartbeat per window"
+        );
     }
 
     #[test]
@@ -149,7 +180,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "cc-runtime-status-{}-{}.json",
             std::process::id(),
-            SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         let status = RuntimeStatus {
             mode: RuntimeMode::Active,
@@ -163,7 +197,11 @@ mod tests {
         };
         publish(&path, &status).unwrap();
         assert_eq!(read_recent(&path).unwrap().mode, RuntimeMode::Active);
-        let changed = RuntimeStatus { mode: RuntimeMode::Disabled, enabled: false, ..status };
+        let changed = RuntimeStatus {
+            mode: RuntimeMode::Disabled,
+            enabled: false,
+            ..status
+        };
         publish(&path, &changed).unwrap();
         assert_eq!(read_recent(&path).unwrap().mode, RuntimeMode::Disabled);
         let _ = std::fs::remove_file(path);

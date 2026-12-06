@@ -95,7 +95,12 @@ const TIMER_ID: usize = 1;
 
 #[link(name = "user32")]
 extern "system" {
-    fn SetWindowsHookExW(idHook: i32, lpfn: HOOKPROC, hmod: *mut c_void, dwThreadId: u32) -> *mut c_void;
+    fn SetWindowsHookExW(
+        idHook: i32,
+        lpfn: HOOKPROC,
+        hmod: *mut c_void,
+        dwThreadId: u32,
+    ) -> *mut c_void;
     fn UnhookWindowsHookEx(hhk: *mut c_void) -> BOOL;
     fn CallNextHookEx(hhk: *mut c_void, nCode: i32, wParam: usize, lParam: isize) -> isize;
     fn GetCurrentThreadId() -> u32;
@@ -112,7 +117,6 @@ extern "system" {
         cy: i32,
         uFlags: u32,
     ) -> BOOL;
-    fn ShowWindow(hWnd: HWND, nCmdShow: i32) -> BOOL;
     fn ShowWindowAsync(hWnd: HWND, nCmdShow: i32) -> BOOL;
     fn IsZoomed(hWnd: HWND) -> BOOL;
     fn IsIconic(hWnd: HWND) -> BOOL;
@@ -127,7 +131,10 @@ extern "system" {
     fn GetForegroundWindow() -> HWND;
     fn GetDesktopWindow() -> HWND;
     fn GetWindowPlacement(hWnd: HWND, lpwndpl: *mut WINDOWPLACEMENT) -> BOOL;
-    fn EnumWindows(lpEnumFunc: unsafe extern "system" fn(HWND, LPARAM) -> BOOL, lParam: LPARAM) -> BOOL;
+    fn EnumWindows(
+        lpEnumFunc: unsafe extern "system" fn(HWND, LPARAM) -> BOOL,
+        lParam: LPARAM,
+    ) -> BOOL;
     fn SetCursor(hCursor: *mut c_void) -> *mut c_void;
     fn LoadCursorW(hInstance: *mut c_void, lpCursorName: usize) -> *mut c_void;
     fn IsWindow(hWnd: HWND) -> BOOL;
@@ -192,6 +199,7 @@ pub enum ResizeQuadrant {
 }
 
 static ROLLED_WINDOWS: Mutex<Option<HashMap<usize, i32>>> = Mutex::new(None);
+static SNAP_TARGET_CACHE: Mutex<Vec<(usize, RECT)>> = Mutex::new(Vec::new());
 static WINDOW_OPACITY: Mutex<Option<HashMap<usize, u8>>> = Mutex::new(None);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 
@@ -213,9 +221,9 @@ enum MouseDragMode {
         hwnd: usize,
         start_cursor: (i32, i32),
         start_window_rect: (i32, i32, i32, i32), // (left, top, width, height)
-        borders: (i32, i32, i32, i32),           // (border_left, border_top, border_right, border_bottom)
-        work_area: (i32, i32, i32, i32),         // (wa_x, wa_y, wa_w, wa_h)
-        unmaximized: bool,                        // whether this drag started from un-maximizing
+        borders: (i32, i32, i32, i32), // (border_left, border_top, border_right, border_bottom)
+        work_area: (i32, i32, i32, i32), // (wa_x, wa_y, wa_w, wa_h)
+        unmaximized: bool,             // whether this drag started from un-maximizing
         last_pos: (i32, i32),
         other_windows: Vec<RECT>,
     },
@@ -233,8 +241,8 @@ enum MouseDragMode {
 }
 
 unsafe extern "system" fn enum_snap_windows(w: HWND, lparam: LPARAM) -> BOOL {
-    let (target_hwnd, list) = &mut *(lparam as *mut (HWND, Vec<RECT>));
-    if w != *target_hwnd && IsWindowVisible(w) != 0 && IsIconic(w) == 0 {
+    let list = &mut *(lparam as *mut Vec<(usize, RECT)>);
+    if IsWindowVisible(w) != 0 && IsIconic(w) == 0 {
         // Filter out cloaked windows (hidden on other Windows 10/11 virtual desktops)
         let mut cloaked: u32 = 0;
         let hr = DwmGetWindowAttribute(
@@ -249,7 +257,7 @@ unsafe extern "system" fn enum_snap_windows(w: HWND, lparam: LPARAM) -> BOOL {
 
         // Filter out tool windows, popups, and overlays
         let ex_style = GetWindowLongPtrW(w, GWL_EXSTYLE) as usize;
-        if (ex_style & 0x00000080 /* WS_EX_TOOLWINDOW */) != 0 {
+        if (ex_style & 0x00000080/* WS_EX_TOOLWINDOW */) != 0 {
             return 1;
         }
 
@@ -274,7 +282,7 @@ unsafe extern "system" fn enum_snap_windows(w: HWND, lparam: LPARAM) -> BOOL {
         // Use true DWM visual frame rectangle (excluding invisible drop shadow margins)
         if let Some(r) = get_window_frame_rect(w) {
             if (r.right - r.left) > 120 && (r.bottom - r.top) > 100 {
-                list.push(r);
+                list.push((w as usize, r));
             }
         }
     }
@@ -357,10 +365,16 @@ fn magnetic_snap_x(
     let candidates = [
         // Touching side by side.
         ((vis_x - other.right).abs(), other.right - border_left),
-        ((vis_x + vis_w - other.left).abs(), other.left - vis_w - border_left),
+        (
+            (vis_x + vis_w - other.left).abs(),
+            other.left - vis_w - border_left,
+        ),
         // Lined up in a column.
         ((vis_x - other.left).abs(), other.left - border_left),
-        ((vis_x + vis_w - other.right).abs(), other.right - vis_w - border_left),
+        (
+            (vis_x + vis_w - other.right).abs(),
+            other.right - vis_w - border_left,
+        ),
     ];
     candidates
         .iter()
@@ -387,10 +401,16 @@ fn magnetic_snap_y(
     let candidates = [
         // Touching one above the other.
         ((vis_y - other.bottom).abs(), other.bottom - border_top),
-        ((vis_y + vis_h - other.top).abs(), other.top - vis_h - border_top),
+        (
+            (vis_y + vis_h - other.top).abs(),
+            other.top - vis_h - border_top,
+        ),
         // Lined up in a row.
         ((vis_y - other.top).abs(), other.top - border_top),
-        ((vis_y + vis_h - other.bottom).abs(), other.bottom - vis_h - border_top),
+        (
+            (vis_y + vis_h - other.bottom).abs(),
+            other.bottom - vis_h - border_top,
+        ),
     ];
     candidates
         .iter()
@@ -559,6 +579,44 @@ pub fn get_window_frame_rect(root: HWND) -> Option<RECT> {
         } else {
             None
         }
+    }
+}
+
+/// Get the restored rectangle without waiting for a foreign GUI thread.
+/// WINDOWPLACEMENT uses workspace coordinates for ordinary top-level windows.
+fn normal_window_rect(root: HWND) -> Option<RECT> {
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        },
+    };
+    unsafe {
+        let mut placement: WINDOWPLACEMENT = std::mem::zeroed();
+        placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        if GetWindowPlacement(root, &mut placement) == 0 {
+            return None;
+        }
+        let mut rect = placement.rcNormalPosition;
+        if GetWindowLongPtrW(root, GWL_EXSTYLE) & 0x80 == 0 {
+            let monitor = MonitorFromWindow(HWND(root), MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+                return None;
+            }
+            let (dx, dy) = (
+                info.rcWork.left - info.rcMonitor.left,
+                info.rcWork.top - info.rcMonitor.top,
+            );
+            rect.left += dx;
+            rect.right += dx;
+            rect.top += dy;
+            rect.bottom += dy;
+        }
+        (rect.right > rect.left && rect.bottom > rect.top).then_some(rect)
     }
 }
 
@@ -881,25 +939,33 @@ pub(crate) fn resized_rect_f32(
         let wa_bottom = wa_y + wa_h;
         let snap = snap_distance as f32;
 
-        if matches!(quadrant, ResizeQuadrant::TopLeft | ResizeQuadrant::BottomLeft | ResizeQuadrant::Left)
-            && (left - wa_x as f32).abs() <= snap
+        if matches!(
+            quadrant,
+            ResizeQuadrant::TopLeft | ResizeQuadrant::BottomLeft | ResizeQuadrant::Left
+        ) && (left - wa_x as f32).abs() <= snap
         {
             width += left - wa_x as f32;
             left = wa_x as f32;
         }
-        if matches!(quadrant, ResizeQuadrant::TopRight | ResizeQuadrant::BottomRight | ResizeQuadrant::Right)
-            && (left + width - wa_right as f32).abs() <= snap
+        if matches!(
+            quadrant,
+            ResizeQuadrant::TopRight | ResizeQuadrant::BottomRight | ResizeQuadrant::Right
+        ) && (left + width - wa_right as f32).abs() <= snap
         {
             width = wa_right as f32 - left;
         }
-        if matches!(quadrant, ResizeQuadrant::TopLeft | ResizeQuadrant::TopRight | ResizeQuadrant::Top)
-            && (top - wa_y as f32).abs() <= snap
+        if matches!(
+            quadrant,
+            ResizeQuadrant::TopLeft | ResizeQuadrant::TopRight | ResizeQuadrant::Top
+        ) && (top - wa_y as f32).abs() <= snap
         {
             height += top - wa_y as f32;
             top = wa_y as f32;
         }
-        if matches!(quadrant, ResizeQuadrant::BottomLeft | ResizeQuadrant::BottomRight | ResizeQuadrant::Bottom)
-            && (top + height - wa_bottom as f32).abs() <= snap
+        if matches!(
+            quadrant,
+            ResizeQuadrant::BottomLeft | ResizeQuadrant::BottomRight | ResizeQuadrant::Bottom
+        ) && (top + height - wa_bottom as f32).abs() <= snap
         {
             height = wa_bottom as f32 - top;
         }
@@ -924,7 +990,12 @@ fn resized_rect(
     borders: (i32, i32, i32, i32),
 ) -> (i32, i32, i32, i32) {
     let (left, top, width, height) = resized_rect_f32(
-        (start.0 as f32, start.1 as f32, start.2 as f32, start.3 as f32),
+        (
+            start.0 as f32,
+            start.1 as f32,
+            start.2 as f32,
+            start.3 as f32,
+        ),
         dx as f32,
         dy as f32,
         quadrant,
@@ -992,8 +1063,16 @@ pub fn snap_window(root: HWND, quad: SnapQuadrant) {
     unsafe {
         let mut rect: RECT = std::mem::zeroed();
         GetWindowRect(root, &mut rect);
-        let cx = if rect.right > rect.left { (rect.left + rect.right) / 2 } else { 0 };
-        let cy = if rect.bottom > rect.top { (rect.top + rect.bottom) / 2 } else { 0 };
+        let cx = if rect.right > rect.left {
+            (rect.left + rect.right) / 2
+        } else {
+            0
+        };
+        let cy = if rect.bottom > rect.top {
+            (rect.top + rect.bottom) / 2
+        } else {
+            0
+        };
         let (wa_x, wa_y, wa_w, wa_h) = crate::platform::work_area_at(cx, cy);
 
         match quad {
@@ -1016,7 +1095,7 @@ pub fn snap_window(root: HWND, quad: SnapQuadrant) {
             // Restored synchronously on purpose: the invisible border and the
             // restored size are read straight afterwards, and an asynchronous
             // restore would still report the maximized geometry.
-            ShowWindow(root, SW_RESTORE);
+            ShowWindowAsync(root, SW_RESTORE);
         }
 
         // The visible frame is aligned with the work area; the outer rectangle
@@ -1032,7 +1111,12 @@ pub fn snap_window(root: HWND, quad: SnapQuadrant) {
             SnapQuadrant::TopLeft => (wa_x, wa_y, wa_w / 2, wa_h / 2),
             SnapQuadrant::TopRight => (wa_x + wa_w / 2, wa_y, wa_w - wa_w / 2, wa_h / 2),
             SnapQuadrant::BottomLeft => (wa_x, wa_y + wa_h / 2, wa_w / 2, wa_h - wa_h / 2),
-            SnapQuadrant::BottomRight => (wa_x + wa_w / 2, wa_y + wa_h / 2, wa_w - wa_w / 2, wa_h - wa_h / 2),
+            SnapQuadrant::BottomRight => (
+                wa_x + wa_w / 2,
+                wa_y + wa_h / 2,
+                wa_w - wa_w / 2,
+                wa_h - wa_h / 2,
+            ),
             SnapQuadrant::Center => {
                 // The restored size, not the maximized one: centring a
                 // maximized window used to fill the screen with it instead of
@@ -1044,9 +1128,18 @@ pub fn snap_window(root: HWND, quad: SnapQuadrant) {
                     (rect.bottom - rect.top).max(1),
                 );
                 let (_, _, normal_w, normal_h) = window_rect_for_drag(root).unwrap_or(current);
-                let vis_w = (normal_w - border_left - border_right).max(1).min(wa_w.max(1));
-                let vis_h = (normal_h - border_top - border_bottom).max(1).min(wa_h.max(1));
-                (wa_x + (wa_w - vis_w) / 2, wa_y + (wa_h - vis_h) / 2, vis_w, vis_h)
+                let vis_w = (normal_w - border_left - border_right)
+                    .max(1)
+                    .min(wa_w.max(1));
+                let vis_h = (normal_h - border_top - border_bottom)
+                    .max(1)
+                    .min(wa_h.max(1));
+                (
+                    wa_x + (wa_w - vis_w) / 2,
+                    wa_y + (wa_h - vis_h) / 2,
+                    vis_w,
+                    vis_h,
+                )
             }
             _ => return,
         };
@@ -1075,7 +1168,11 @@ pub fn toggle_topmost(root: HWND) -> bool {
     unsafe {
         let style = GetWindowLongPtrW(root, GWL_EXSTYLE);
         let is_topmost = (style as usize & WS_EX_TOPMOST) != 0;
-        let new_pos = if is_topmost { HWND_NOTOPMOST as HWND } else { HWND_TOPMOST as HWND };
+        let new_pos = if is_topmost {
+            HWND_NOTOPMOST as HWND
+        } else {
+            HWND_TOPMOST as HWND
+        };
         SetWindowPos(
             root,
             new_pos,
@@ -1138,7 +1235,10 @@ pub fn toggle_roll_up(root: HWND) {
             crate::osd::show_info(
                 "🗔",
                 &crate::osd::tr("Unrolled Window", "نافذة مفرودة"),
-                &crate::osd::tr("Restored original window height", "تمت استعادة ارتفاع النافذة الأصلي"),
+                &crate::osd::tr(
+                    "Restored original window height",
+                    "تمت استعادة ارتفاع النافذة الأصلي",
+                ),
             );
         } else {
             let mut rect: RECT = std::mem::zeroed();
@@ -1188,7 +1288,11 @@ pub fn cycle_transparency(root: HWND, step_percent: u8) {
     let mut op_map = WINDOW_OPACITY.lock().unwrap_or_else(|e| e.into_inner());
     let map = op_map.get_or_insert_with(HashMap::new);
     prune_dead_windows(map);
-    let cur_alpha = *map.get(&id).unwrap_or(&255);
+    let cur_alpha = if owns_layered_style(root) {
+        *map.get(&id).unwrap_or(&255)
+    } else {
+        255
+    };
 
     let step = ((step_percent as f32 / 100.0) * 255.0).round() as u8;
     let next_alpha = if cur_alpha <= 76 {
@@ -1197,8 +1301,18 @@ pub fn cycle_transparency(root: HWND, step_percent: u8) {
         cur_alpha.saturating_sub(step).max(76)
     };
 
+    if !set_window_opacity(root, next_alpha) {
+        notify_later(
+            "👻",
+            crate::osd::tr("Opacity unchanged", "لم تتغير الشفافية"),
+            crate::osd::tr(
+                "This window manages its own transparency or refused the change",
+                "النافذة تدير شفافيتها بنفسها أو رفضت التغيير",
+            ),
+        );
+        return; // Existing app-owned layered surfaces must remain untouched.
+    }
     map.insert(id, next_alpha);
-    set_window_opacity(root, next_alpha);
     let pct = ((next_alpha as f32 / 255.0) * 100.0).round() as u32;
     notify_later(
         "👻",
@@ -1223,19 +1337,59 @@ fn notify_later(icon: &'static str, title: String, subtitle: String) {
         .ok();
 }
 
-/// Set exact window alpha (255 = fully opaque, 0 = invisible).
-pub fn set_window_opacity(root: HWND, alpha: u8) {
+fn layered_owner_property() -> Vec<u16> {
+    format!("ReverseController.LayeredOwner.{}", std::process::id())
+        .encode_utf16()
+        .chain(Some(0))
+        .collect()
+}
+#[link(name = "user32")]
+extern "system" {
+    fn GetPropW(hwnd: HWND, name: *const u16) -> *mut c_void;
+    fn SetPropW(hwnd: HWND, name: *const u16, value: *mut c_void) -> BOOL;
+    fn RemovePropW(hwnd: HWND, name: *const u16) -> *mut c_void;
+}
+fn owns_layered_style(root: HWND) -> bool {
+    unsafe { GetPropW(root, layered_owner_property().as_ptr()) as usize == 1 }
+}
+
+/// Only modify layered rendering which this process added itself. Window
+/// properties disappear on destruction, so a reused HWND cannot inherit ownership.
+/// Preexisting layered surfaces (including UpdateLayeredWindow apps) are refused.
+pub fn set_window_opacity(root: HWND, alpha: u8) -> bool {
     if root.is_null() {
-        return;
+        return false;
     }
     unsafe {
         let style = GetWindowLongPtrW(root, GWL_EXSTYLE);
+        let owned = owns_layered_style(root);
+        let layered = style & WS_EX_LAYERED as isize != 0;
+        if layered && !owned {
+            return false;
+        }
+        let property = layered_owner_property();
         if alpha == 255 {
-            SetWindowLongPtrW(root, GWL_EXSTYLE, style & !(WS_EX_LAYERED as isize));
-            SetLayeredWindowAttributes(root, 0, 255, LWA_ALPHA);
+            if owned {
+                SetWindowLongPtrW(root, GWL_EXSTYLE, style & !(WS_EX_LAYERED as isize));
+                if GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_LAYERED as isize != 0 {
+                    return false;
+                }
+                RemovePropW(root, property.as_ptr());
+            }
         } else {
-            SetWindowLongPtrW(root, GWL_EXSTYLE, style | (WS_EX_LAYERED as isize));
-            SetLayeredWindowAttributes(root, 0, alpha, LWA_ALPHA);
+            if !owned {
+                if SetPropW(root, property.as_ptr(), std::ptr::dangling_mut::<c_void>()) == 0 {
+                    return false;
+                }
+                SetWindowLongPtrW(root, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
+            }
+            if SetLayeredWindowAttributes(root, 0, alpha, LWA_ALPHA) == 0 {
+                if !owned {
+                    SetWindowLongPtrW(root, GWL_EXSTYLE, style);
+                    RemovePropW(root, property.as_ptr());
+                }
+                return false;
+            }
         }
         SetWindowPos(
             root,
@@ -1244,8 +1398,14 @@ pub fn set_window_opacity(root: HWND, alpha: u8) {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
+            SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOZORDER
+                | SWP_NOACTIVATE
+                | SWP_FRAMECHANGED
+                | SWP_ASYNCWINDOWPOS,
         );
+        true
     }
 }
 
@@ -1364,7 +1524,10 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
     // by the engine, so injected events pass straight through and never start a
     // second, hook-driven drag.
     let from_controller = hook_struct.dw_extra_info == crate::win32::CONTROLLER_EXTRA_INFO;
-    if !hook_should_handle(from_controller, ALTSNAP_ALLOW_PHYSICAL.load(Ordering::Relaxed)) {
+    if !hook_should_handle(
+        from_controller,
+        ALTSNAP_ALLOW_PHYSICAL.load(Ordering::Relaxed),
+    ) {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
 
@@ -1401,7 +1564,7 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                             rh = nh;
                         }
                     }
-                    ShowWindow(hwnd, SW_RESTORE);
+                    ShowWindowAsync(hwnd, SW_RESTORE);
                     let ratio_x = if wa.2 > 0 {
                         ((pt.x - wa.0) as f32 / wa.2 as f32).clamp(0.05, 0.95)
                     } else {
@@ -1422,7 +1585,13 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                 } else {
                     let mut r: RECT = std::mem::zeroed();
                     GetWindowRect(hwnd, &mut r);
-                    (r.left, r.top, (r.right - r.left).max(100), (r.bottom - r.top).max(50), false)
+                    (
+                        r.left,
+                        r.top,
+                        (r.right - r.left).max(100),
+                        (r.bottom - r.top).max(50),
+                        false,
+                    )
                 };
 
                 let frame = get_window_frame_rect(hwnd).unwrap_or(RECT {
@@ -1436,8 +1605,18 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                 let border_right = ((win_x + win_w) - frame.right).max(0);
                 let border_bottom = ((win_y + win_h) - frame.bottom).max(0);
 
-                let mut snap_targets: (HWND, Vec<RECT>) = (hwnd, Vec::new());
-                EnumWindows(enum_snap_windows, &mut snap_targets as *mut _ as LPARAM);
+                // Enumeration and DWM queries run on a worker, never in the hook.
+                // A contended cache is skipped rather than delaying mouse input.
+                let snap_targets = SNAP_TARGET_CACHE
+                    .try_lock()
+                    .map(|targets| {
+                        targets
+                            .iter()
+                            .filter(|(id, _)| *id != hwnd as usize)
+                            .map(|(_, rect)| *rect)
+                            .collect()
+                    })
+                    .unwrap_or_default();
 
                 let mode = MouseDragMode::Move {
                     hwnd: hwnd as usize,
@@ -1447,7 +1626,7 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                     work_area: wa,
                     unmaximized,
                     last_pos: (win_x, win_y),
-                    other_windows: snap_targets.1,
+                    other_windows: snap_targets,
                 };
                 set_drag_cursor(Some(&mode));
                 if let Ok(mut drag) = ACTIVE_DRAG.lock() {
@@ -1464,11 +1643,15 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
             if let Some(hwnd) = get_window_at(pt) {
                 SetForegroundWindow(hwnd);
                 let was_zoomed = IsZoomed(hwnd) != 0;
-                if was_zoomed {
-                    ShowWindow(hwnd, SW_RESTORE);
-                }
                 let mut rect: RECT = std::mem::zeroed();
                 if GetWindowRect(hwnd, &mut rect) != 0 {
+                    if was_zoomed {
+                        let Some(restored) = normal_window_rect(hwnd) else {
+                            return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+                        };
+                        rect = restored;
+                        ShowWindowAsync(hwnd, SW_RESTORE);
+                    }
                     let quad = detect_resize_quadrant(&rect, pt.x, pt.y);
                     let w = (rect.right - rect.left).max(100);
                     let h = (rect.bottom - rect.top).max(50);
@@ -1515,7 +1698,12 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                     if let Some(mode) = drag.take() {
                         IS_DRAGGING.store(false, Ordering::Relaxed);
                         match mode {
-                            MouseDragMode::Move { hwnd, start_window_rect, unmaximized, .. } => {
+                            MouseDragMode::Move {
+                                hwnd,
+                                start_window_rect,
+                                unmaximized,
+                                ..
+                            } => {
                                 if unmaximized {
                                     // It was maximized when it was picked up:
                                     // put it back maximized, not restored.
@@ -1532,7 +1720,12 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                                     );
                                 }
                             }
-                            MouseDragMode::Resize { hwnd, start_window_rect, was_zoomed, .. } => {
+                            MouseDragMode::Resize {
+                                hwnd,
+                                start_window_rect,
+                                was_zoomed,
+                                ..
+                            } => {
                                 if was_zoomed {
                                     ShowWindowAsync(hwnd as HWND, SW_MAXIMIZE);
                                 } else {
@@ -1614,7 +1807,8 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                                 }
 
                                 // Prevent vertical edge trap: only snap if window fits and not in unmaximize grace zone
-                                let in_unmaximize_grace = *unmaximized && (pt.y - start_cursor.1).abs() < snap_dist * 3;
+                                let in_unmaximize_grace =
+                                    *unmaximized && (pt.y - start_cursor.1).abs() < snap_dist * 3;
                                 if !in_unmaximize_grace && vis_h < work_area.3 - snap_dist * 3 {
                                     if (vis_y - wa_y).abs() <= snap_dist {
                                         outer_y = wa_y - borders.1;
@@ -1635,26 +1829,14 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                                     let mut best_y: Option<(i32, i32)> = None;
                                     for other in other_windows.iter() {
                                         if let Some((distance, value)) = magnetic_snap_x(
-                                            vis_x,
-                                            vis_w,
-                                            vis_y,
-                                            vis_h,
-                                            other,
-                                            borders.0,
-                                            snap_dist,
+                                            vis_x, vis_w, vis_y, vis_h, other, borders.0, snap_dist,
                                         ) {
                                             if best_x.is_none_or(|(best, _)| distance < best) {
                                                 best_x = Some((distance, value));
                                             }
                                         }
                                         if let Some((distance, value)) = magnetic_snap_y(
-                                            vis_y,
-                                            vis_h,
-                                            vis_x,
-                                            vis_w,
-                                            other,
-                                            borders.1,
-                                            snap_dist,
+                                            vis_y, vis_h, vis_x, vis_w, other, borders.1, snap_dist,
                                         ) {
                                             if best_y.is_none_or(|(best, _)| distance < best) {
                                                 best_y = Some((distance, value));
@@ -1754,7 +1936,14 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                 None
             };
 
-            if let Some(MouseDragMode::Move { hwnd, work_area, unmaximized, start_cursor, .. }) = was_dragging {
+            if let Some(MouseDragMode::Move {
+                hwnd,
+                work_area,
+                unmaximized,
+                start_cursor,
+                ..
+            }) = was_dragging
+            {
                 set_drag_cursor(None);
                 IS_DRAGGING.store(false, Ordering::Relaxed);
                 if ALTSNAP_AUTO_MAXIMIZE.load(Ordering::Relaxed) {
@@ -1836,6 +2025,28 @@ fn hook_wanted(enabled: bool, allow_physical: bool) -> bool {
 /// re-checked — the loop would otherwise sit in GetMessageW and never
 /// notice the change.
 pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::config::Config>>) {
+    let cache_running = running.clone();
+    std::thread::Builder::new()
+        .name("cc-snap-targets".into())
+        .spawn(move || {
+            while cache_running.load(Ordering::Relaxed) {
+                let mut targets = Vec::new();
+                if hook_wanted(
+                    ALTSNAP_ENABLED.load(Ordering::Relaxed),
+                    ALTSNAP_ALLOW_PHYSICAL.load(Ordering::Relaxed),
+                ) {
+                    unsafe {
+                        EnumWindows(enum_snap_windows, &mut targets as *mut _ as LPARAM);
+                    }
+                }
+                if let Ok(mut cache) = SNAP_TARGET_CACHE.lock() {
+                    *cache = targets;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        })
+        .ok();
+
     if let Ok(cfg) = config.lock() {
         update_config(&cfg.altsnap);
     }
@@ -1860,15 +2071,12 @@ pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::confi
                         ALTSNAP_ALLOW_PHYSICAL.load(Ordering::Relaxed),
                     );
                     if wanted && hook.is_null() {
-                        hook = SetWindowsHookExW(
-                            WH_MOUSE_LL,
-                            altsnap_mouse_proc,
-                            hmod,
-                            0,
-                        );
+                        hook = SetWindowsHookExW(WH_MOUSE_LL, altsnap_mouse_proc, hmod, 0);
                         if hook.is_null() {
                             let err = GetLastError();
-                            crate::platform::log_debug(&format!("[altsnap] failed to install WH_MOUSE_LL hook: error {err}"));
+                            crate::platform::log_debug(&format!(
+                                "[altsnap] failed to install WH_MOUSE_LL hook: error {err}"
+                            ));
                         } else {
                             crate::platform::log_debug("[altsnap] WH_MOUSE_LL hook installed");
                         }
@@ -1937,7 +2145,10 @@ mod tests {
             (0, 0, 0, 0),
         );
         assert_eq!(width, 1920, "the window is not made wider than the screen");
-        assert_eq!(height, 1080, "the window is not made taller than the screen");
+        assert_eq!(
+            height, 1080,
+            "the window is not made taller than the screen"
+        );
         assert_eq!((left, top), (100, 100));
         // The left edge moves with the width, and stops at the screen too.
         let (left, _, width, _) = resized_rect(
@@ -1999,22 +2210,53 @@ mod tests {
 
     #[test]
     fn test_detect_resize_quadrant() {
-        let rect = RECT { left: 100, top: 100, right: 400, bottom: 400 };
-        assert_eq!(detect_resize_quadrant(&rect, 110, 110), ResizeQuadrant::TopLeft);
-        assert_eq!(detect_resize_quadrant(&rect, 390, 110), ResizeQuadrant::TopRight);
-        assert_eq!(detect_resize_quadrant(&rect, 110, 390), ResizeQuadrant::BottomLeft);
-        assert_eq!(detect_resize_quadrant(&rect, 390, 390), ResizeQuadrant::BottomRight);
+        let rect = RECT {
+            left: 100,
+            top: 100,
+            right: 400,
+            bottom: 400,
+        };
+        assert_eq!(
+            detect_resize_quadrant(&rect, 110, 110),
+            ResizeQuadrant::TopLeft
+        );
+        assert_eq!(
+            detect_resize_quadrant(&rect, 390, 110),
+            ResizeQuadrant::TopRight
+        );
+        assert_eq!(
+            detect_resize_quadrant(&rect, 110, 390),
+            ResizeQuadrant::BottomLeft
+        );
+        assert_eq!(
+            detect_resize_quadrant(&rect, 390, 390),
+            ResizeQuadrant::BottomRight
+        );
         assert_eq!(detect_resize_quadrant(&rect, 250, 110), ResizeQuadrant::Top);
-        assert_eq!(detect_resize_quadrant(&rect, 250, 390), ResizeQuadrant::Bottom);
-        assert_eq!(detect_resize_quadrant(&rect, 110, 250), ResizeQuadrant::Left);
-        assert_eq!(detect_resize_quadrant(&rect, 390, 250), ResizeQuadrant::Right);
+        assert_eq!(
+            detect_resize_quadrant(&rect, 250, 390),
+            ResizeQuadrant::Bottom
+        );
+        assert_eq!(
+            detect_resize_quadrant(&rect, 110, 250),
+            ResizeQuadrant::Left
+        );
+        assert_eq!(
+            detect_resize_quadrant(&rect, 390, 250),
+            ResizeQuadrant::Right
+        );
     }
 
     #[test]
     fn a_neighbouring_window_is_snapped_to_by_the_nearest_edge() {
         let snap_dist = 15;
         // A window to the right of the one being dragged.
-        let other = RECT { left: 600, top: 100, right: 800, bottom: 400 };
+        let other = RECT {
+            left: 600,
+            top: 100,
+            right: 800,
+            bottom: 400,
+        };
         // Our window's left edge is 5px past their right edge.
         let (distance, value) =
             magnetic_snap_x(805, 200, 150, 100, &other, 0, snap_dist).expect("a snap is available");
@@ -2025,7 +2267,12 @@ mod tests {
         assert!(magnetic_snap_x(2000, 200, 150, 100, &other, 0, snap_dist).is_none());
         // A window that does not overlap vertically is not snapped to
         // horizontally either.
-        let far_below = RECT { left: 600, top: 900, right: 800, bottom: 1000 };
+        let far_below = RECT {
+            left: 600,
+            top: 900,
+            right: 800,
+            bottom: 1000,
+        };
         assert!(magnetic_snap_x(805, 200, 150, 100, &far_below, 0, snap_dist).is_none());
     }
 
@@ -2033,7 +2280,12 @@ mod tests {
     fn the_vertical_snap_picks_the_nearest_edge_too() {
         let snap_dist = 15;
         // A window below the one being dragged.
-        let other = RECT { left: 100, top: 600, right: 400, bottom: 800 };
+        let other = RECT {
+            left: 100,
+            top: 600,
+            right: 400,
+            bottom: 800,
+        };
         // Our window's top edge is 5px past their bottom edge.
         let (distance, value) =
             magnetic_snap_y(605, 200, 150, 100, &other, 0, snap_dist).expect("a snap is available");
@@ -2042,7 +2294,12 @@ mod tests {
 
         // A window that does not overlap horizontally is not snapped to
         // vertically either.
-        let far_right = RECT { left: 900, top: 600, right: 1200, bottom: 800 };
+        let far_right = RECT {
+            left: 900,
+            top: 600,
+            right: 1200,
+            bottom: 800,
+        };
         assert!(magnetic_snap_y(605, 200, 150, 100, &far_right, 0, snap_dist).is_none());
     }
 
@@ -2076,25 +2333,11 @@ mod tests {
         );
         assert_eq!((left, top, width, height), (150, 120, 350, 280));
         // An edge only moves that one axis.
-        let (left, top, width, height) = resized_rect(
-            start,
-            50,
-            0,
-            ResizeQuadrant::Right,
-            area,
-            0,
-            (0, 0, 0, 0),
-        );
+        let (left, top, width, height) =
+            resized_rect(start, 50, 0, ResizeQuadrant::Right, area, 0, (0, 0, 0, 0));
         assert_eq!((left, top, width, height), (100, 100, 450, 300));
-        let (left, top, width, height) = resized_rect(
-            start,
-            0,
-            20,
-            ResizeQuadrant::Bottom,
-            area,
-            0,
-            (0, 0, 0, 0),
-        );
+        let (left, top, width, height) =
+            resized_rect(start, 0, 20, ResizeQuadrant::Bottom, area, 0, (0, 0, 0, 0));
         assert_eq!((left, top, width, height), (100, 100, 400, 320));
     }
 
@@ -2107,9 +2350,11 @@ mod tests {
         let out = resized_rect(start, 0, 0, ResizeQuadrant::Right, area, 15, (0, 0, 0, 0));
         assert_eq!(out, start);
         // It cannot grow any further, but it can still be made smaller.
-        let (_, _, width, _) = resized_rect(start, 10, 0, ResizeQuadrant::Right, area, 0, (0, 0, 0, 0));
+        let (_, _, width, _) =
+            resized_rect(start, 10, 0, ResizeQuadrant::Right, area, 0, (0, 0, 0, 0));
         assert_eq!(width, 2600);
-        let (_, _, width, _) = resized_rect(start, -100, 0, ResizeQuadrant::Right, area, 0, (0, 0, 0, 0));
+        let (_, _, width, _) =
+            resized_rect(start, -100, 0, ResizeQuadrant::Right, area, 0, (0, 0, 0, 0));
         assert_eq!(width, 2500);
     }
 
@@ -2123,9 +2368,11 @@ mod tests {
             "an already-small window stays the size it was"
         );
         // It can grow, but not be shrunk below the size it already has.
-        let (_, _, width, _) = resized_rect(start, -10, 0, ResizeQuadrant::Right, area, 0, (0, 0, 0, 0));
+        let (_, _, width, _) =
+            resized_rect(start, -10, 0, ResizeQuadrant::Right, area, 0, (0, 0, 0, 0));
         assert_eq!(width, 120);
-        let (_, _, width, _) = resized_rect(start, 10, 0, ResizeQuadrant::Right, area, 0, (0, 0, 0, 0));
+        let (_, _, width, _) =
+            resized_rect(start, 10, 0, ResizeQuadrant::Right, area, 0, (0, 0, 0, 0));
         assert_eq!(width, 130);
     }
 
@@ -2141,7 +2388,12 @@ mod tests {
         ] {
             let ints = resized_rect(start, dx, dy, quad, area, 10, (0, 0, 0, 0));
             let (left, top, width, height) = resized_rect_f32(
-                (start.0 as f32, start.1 as f32, start.2 as f32, start.3 as f32),
+                (
+                    start.0 as f32,
+                    start.1 as f32,
+                    start.2 as f32,
+                    start.3 as f32,
+                ),
                 dx as f32,
                 dy as f32,
                 quad,
@@ -2185,10 +2437,15 @@ mod tests {
         let area = (0, 0, 1920, 1080);
         // A window whose right edge is 10px short of the right of the screen.
         let start = (1510, 100, 400, 300);
-        let (_, _, width, _) = resized_rect(start, 0, 0, ResizeQuadrant::Right, area, 15, (0, 0, 0, 0));
-        assert_eq!(width, 410, "the window is pulled out to the edge of the screen");
+        let (_, _, width, _) =
+            resized_rect(start, 0, 0, ResizeQuadrant::Right, area, 15, (0, 0, 0, 0));
+        assert_eq!(
+            width, 410,
+            "the window is pulled out to the edge of the screen"
+        );
         // Without snapping it stays where it is.
-        let (_, _, width, _) = resized_rect(start, 0, 0, ResizeQuadrant::Right, area, 0, (0, 0, 0, 0));
+        let (_, _, width, _) =
+            resized_rect(start, 0, 0, ResizeQuadrant::Right, area, 0, (0, 0, 0, 0));
         assert_eq!(width, 400);
     }
 
@@ -2219,20 +2476,37 @@ mod tests {
 
     #[test]
     fn the_middle_of_a_window_resizes_from_the_nearest_edge() {
-        let rect = RECT { left: 100, top: 100, right: 400, bottom: 400 };
+        let rect = RECT {
+            left: 100,
+            top: 100,
+            right: 400,
+            bottom: 400,
+        };
         // The middle third is not on any edge. It used to fall through to
         // the bottom-right corner, so a right-click in the middle of a
         // window always resized from one corner.
         assert_eq!(detect_resize_quadrant(&rect, 250, 150), ResizeQuadrant::Top);
-        assert_eq!(detect_resize_quadrant(&rect, 250, 350), ResizeQuadrant::Bottom);
-        assert_eq!(detect_resize_quadrant(&rect, 150, 250), ResizeQuadrant::Left);
-        assert_eq!(detect_resize_quadrant(&rect, 350, 250), ResizeQuadrant::Right);
+        assert_eq!(
+            detect_resize_quadrant(&rect, 250, 350),
+            ResizeQuadrant::Bottom
+        );
+        assert_eq!(
+            detect_resize_quadrant(&rect, 150, 250),
+            ResizeQuadrant::Left
+        );
+        assert_eq!(
+            detect_resize_quadrant(&rect, 350, 250),
+            ResizeQuadrant::Right
+        );
         // Exactly in the middle every edge is equally near.
         let middle = detect_resize_quadrant(&rect, 250, 250);
         assert!(
             matches!(
                 middle,
-                ResizeQuadrant::Left | ResizeQuadrant::Right | ResizeQuadrant::Top | ResizeQuadrant::Bottom
+                ResizeQuadrant::Left
+                    | ResizeQuadrant::Right
+                    | ResizeQuadrant::Top
+                    | ResizeQuadrant::Bottom
             ),
             "the centre must resolve to an edge, not a corner: {middle:?}"
         );
@@ -2249,11 +2523,22 @@ mod tests {
         let vis_x: i32 = outer_x + borders.0;
         let vis_y: i32 = outer_y + borders.1;
 
-        let snapped_x = if (vis_x - wa.0).abs() <= snap_dist { wa.0 - borders.0 } else { outer_x };
-        let snapped_y = if (vis_y - wa.1).abs() <= snap_dist { wa.1 - borders.1 } else { outer_y };
+        let snapped_x = if (vis_x - wa.0).abs() <= snap_dist {
+            wa.0 - borders.0
+        } else {
+            outer_x
+        };
+        let snapped_y = if (vis_y - wa.1).abs() <= snap_dist {
+            wa.1 - borders.1
+        } else {
+            outer_y
+        };
 
         assert_eq!(snapped_x, 0, "X must snap to 0");
-        assert_eq!(snapped_y, 300, "Y must remain 300 and NOT be altered by X snapping");
+        assert_eq!(
+            snapped_y, 300,
+            "Y must remain 300 and NOT be altered by X snapping"
+        );
     }
 
     #[test]
@@ -2264,14 +2549,22 @@ mod tests {
         let pt_y: i32 = 20; // user pulled down 10px
 
         let in_unmaximize_grace = unmaximized && (pt_y - start_cursor_y).abs() < snap_dist * 3;
-        assert!(in_unmaximize_grace, "Must be in grace zone so top edge doesn't trap window");
+        assert!(
+            in_unmaximize_grace,
+            "Must be in grace zone so top edge doesn't trap window"
+        );
 
         let pt_y_pulled_down: i32 = 60; // user pulled down 50px
-        let in_unmaximize_grace_after = unmaximized && (pt_y_pulled_down - start_cursor_y).abs() < snap_dist * 3;
-        assert!(!in_unmaximize_grace_after, "Grace zone expires once user intentionally moves away from top edge");
+        let in_unmaximize_grace_after =
+            unmaximized && (pt_y_pulled_down - start_cursor_y).abs() < snap_dist * 3;
+        assert!(
+            !in_unmaximize_grace_after,
+            "Grace zone expires once user intentionally moves away from top edge"
+        );
     }
 
     #[test]
+    #[ignore = "installs global mouse hooks; opt-in desktop integration test"]
     fn test_hook_installation() {
         unsafe {
             let hmod_null = std::ptr::null_mut();
@@ -2288,7 +2581,10 @@ mod tests {
             if !hook_real.is_null() {
                 UnhookWindowsHookEx(hook_real);
             }
-            assert!(!hook_real.is_null(), "SetWindowsHookExW with GetModuleHandleW must succeed! err={err_real}");
+            assert!(
+                !hook_real.is_null(),
+                "SetWindowsHookExW with GetModuleHandleW must succeed! err={err_real}"
+            );
         }
     }
 
@@ -2306,10 +2602,15 @@ mod tests {
             let mut buf_root = [0u16; 64];
             let len_root = GetClassNameW(root, buf_root.as_mut_ptr(), 64);
             let class_root = String::from_utf16_lossy(&buf_root[..len_root.max(0) as usize]);
-            eprintln!("DIAG: pt={:?}, under={:?}(class={}), root={:?}(class={}), root_owner={:?}",
-                pt, under, class_under, root, class_root, root_owner);
-            eprintln!("DIAG: is_visible(root)={}, is_iconic(root)={}",
-                IsWindowVisible(root), IsIconic(root));
+            eprintln!(
+                "DIAG: pt={:?}, under={:?}(class={}), root={:?}(class={}), root_owner={:?}",
+                pt, under, class_under, root, class_root, root_owner
+            );
+            eprintln!(
+                "DIAG: is_visible(root)={}, is_iconic(root)={}",
+                IsWindowVisible(root),
+                IsIconic(root)
+            );
         }
         let wnd = get_window_under_cursor();
         eprintln!("get_window_under_cursor returned: {:?}", wnd);
@@ -2321,7 +2622,12 @@ mod tests {
         let borders = (0, 0, 0, 0);
         let vis_h = 300;
 
-        let other = RECT { left: 0, top: 0, right: 400, bottom: 300 };
+        let other = RECT {
+            left: 0,
+            top: 0,
+            right: 400,
+            bottom: 300,
+        };
 
         // Case 1: Adjacent horizontally and overlaps vertically
         let mut outer_x = 410;
@@ -2332,32 +2638,60 @@ mod tests {
         if v_overlap && (vis_x - other.right).abs() <= snap_dist {
             outer_x = other.right - borders.0;
         }
-        assert_eq!(outer_x, 400, "X must snap to other.right because vertical bounds overlap");
+        assert_eq!(
+            outer_x, 400,
+            "X must snap to other.right because vertical bounds overlap"
+        );
 
         // Case 2: Adjacent horizontally but NO vertical overlap (800 is far below 300)
         let mut outer_x2 = 410;
         let vis_x2 = outer_x2;
         let vis_y2 = 800;
-        let v_overlap2 = vis_y2 < other.bottom + snap_dist && vis_y2 + vis_h > other.top - snap_dist;
+        let v_overlap2 =
+            vis_y2 < other.bottom + snap_dist && vis_y2 + vis_h > other.top - snap_dist;
         assert!(!v_overlap2);
         if v_overlap2 && (vis_x2 - other.right).abs() <= snap_dist {
             outer_x2 = other.right - borders.0;
         }
-        assert_eq!(outer_x2, 410, "X must NOT snap because there is no vertical overlap");
+        assert_eq!(
+            outer_x2, 410,
+            "X must NOT snap because there is no vertical overlap"
+        );
     }
 
     #[test]
     fn the_drop_zone_prefers_a_corner_over_a_maximise() {
         let wa = (0, 0, 1920, 1080);
-        assert_eq!(drop_quadrant((0, -30, 800, 600), wa), Some(SnapQuadrant::TopLeft));
-        assert_eq!(drop_quadrant((1120, -30, 800, 600), wa), Some(SnapQuadrant::TopRight));
-        assert_eq!(drop_quadrant((0, 500, 800, 600), wa), Some(SnapQuadrant::BottomLeft));
-        assert_eq!(drop_quadrant((1120, 500, 800, 600), wa), Some(SnapQuadrant::BottomRight));
+        assert_eq!(
+            drop_quadrant((0, -30, 800, 600), wa),
+            Some(SnapQuadrant::TopLeft)
+        );
+        assert_eq!(
+            drop_quadrant((1120, -30, 800, 600), wa),
+            Some(SnapQuadrant::TopRight)
+        );
+        assert_eq!(
+            drop_quadrant((0, 500, 800, 600), wa),
+            Some(SnapQuadrant::BottomLeft)
+        );
+        assert_eq!(
+            drop_quadrant((1120, 500, 800, 600), wa),
+            Some(SnapQuadrant::BottomRight)
+        );
         // Over the top, but not at a side: maximise.
-        assert_eq!(drop_quadrant((500, -30, 800, 600), wa), Some(SnapQuadrant::Maximize));
+        assert_eq!(
+            drop_quadrant((500, -30, 800, 600), wa),
+            Some(SnapQuadrant::Maximize)
+        );
         // At a side, far from the top and bottom: a half.
-        assert_eq!(drop_quadrant((0, 300, 800, 600), wa), Some(SnapQuadrant::LeftHalf));
-        assert_eq!(drop_quadrant((1120, 300, 800, 600), wa), Some(SnapQuadrant::RightHalf));
+        assert_eq!(
+            drop_quadrant((0, 300, 800, 600), wa),
+            Some(SnapQuadrant::LeftHalf)
+        );
+        assert_eq!(
+            drop_quadrant((1120, 300, 800, 600), wa),
+            Some(SnapQuadrant::RightHalf)
+        );
         // Nowhere near an edge: no snap.
         assert_eq!(drop_quadrant((500, 300, 800, 600), wa), None);
         // A window wider or taller than the screen is not "at the edge"
@@ -2369,9 +2703,18 @@ mod tests {
     #[test]
     fn a_preview_rectangle_is_the_half_or_quarter_of_the_work_area() {
         let wa = (100, 50, 1000, 800);
-        assert_eq!(snap_quadrant_rect(SnapQuadrant::LeftHalf, wa), Some((100, 50, 500, 800)));
-        assert_eq!(snap_quadrant_rect(SnapQuadrant::TopRight, wa), Some((600, 50, 500, 400)));
-        assert_eq!(snap_quadrant_rect(SnapQuadrant::BottomLeft, wa), Some((100, 450, 500, 400)));
+        assert_eq!(
+            snap_quadrant_rect(SnapQuadrant::LeftHalf, wa),
+            Some((100, 50, 500, 800))
+        );
+        assert_eq!(
+            snap_quadrant_rect(SnapQuadrant::TopRight, wa),
+            Some((600, 50, 500, 400))
+        );
+        assert_eq!(
+            snap_quadrant_rect(SnapQuadrant::BottomLeft, wa),
+            Some((100, 450, 500, 400))
+        );
         assert_eq!(snap_quadrant_rect(SnapQuadrant::Maximize, wa), Some(wa));
         assert_eq!(snap_quadrant_rect(SnapQuadrant::Center, wa), None);
         // An odd width loses nothing to rounding.
@@ -2448,8 +2791,69 @@ mod tests {
         let (left, top, width, height) =
             resized_rect(start, 0, 0, ResizeQuadrant::Left, area, 15, borders);
         assert_eq!((top, height), (100, 600));
-        assert_eq!(left, -1927, "the invisible border goes past the screen edge");
+        assert_eq!(
+            left, -1927,
+            "the invisible border goes past the screen edge"
+        );
         assert_eq!(left + borders.0, -1920, "the visible edge meets the screen");
         assert_eq!(left + width - borders.2, -1121);
+    }
+}
+
+#[cfg(test)]
+mod opacity_owner_regressions {
+    use super::*;
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateWindowExW(
+            ex: u32,
+            class: *const u16,
+            title: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            parent: HWND,
+            menu: HWND,
+            instance: HWND,
+            param: *mut c_void,
+        ) -> HWND;
+        fn DestroyWindow(hwnd: HWND) -> i32;
+    }
+    #[test]
+    fn app_owned_layered_windows_are_untouched_and_our_style_is_reversible() {
+        let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            for layered in [false, true] {
+                let hwnd = CreateWindowExW(
+                    if layered { WS_EX_LAYERED as u32 } else { 0 },
+                    class.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    0,
+                    0,
+                    10,
+                    10,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+                assert!(!hwnd.is_null());
+                let before = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                if layered {
+                    assert!(!set_window_opacity(hwnd, 100));
+                    assert!(!set_window_opacity(hwnd, 255));
+                } else {
+                    assert!(set_window_opacity(hwnd, 100));
+                    assert!(owns_layered_style(hwnd));
+                    assert!(set_window_opacity(hwnd, 255));
+                    assert!(!owns_layered_style(hwnd));
+                }
+                assert_eq!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE), before);
+                DestroyWindow(hwnd);
+            }
+        }
     }
 }

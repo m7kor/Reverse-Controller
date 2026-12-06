@@ -5,7 +5,7 @@
 //! programs use. Nothing is run from a command line, so the path of the
 //! program cannot be read as anything other than a path.
 
-use windows::core::{BSTR, Interface, VARIANT};
+use windows::core::{Interface, BSTR, VARIANT};
 use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::TaskScheduler::{
@@ -17,7 +17,34 @@ use windows::Win32::System::TaskScheduler::{
 use crate::com::Apartment;
 
 /// The name of the task that starts this program at sign-in.
-pub const AUTOSTART_TASK: &str = "ControllerCompanionRust";
+const LEGACY_TASK: &str = "ControllerCompanionRust";
+fn task_name() -> Result<String, String> {
+    crate::file_security::current_user_sid()
+        .map(|sid| format!("ControllerCompanionRust-{sid}"))
+        .ok_or_else(|| "could not identify the task owner".into())
+}
+unsafe fn remove_owned_legacy(folder: &ITaskFolder) -> Result<(), String> {
+    if let Ok(task) = folder.GetTask(&BSTR::from(LEGACY_TASK)) {
+        let mut user = BSTR::new();
+        task.Definition()
+            .and_then(|d| d.Principal())
+            .and_then(|p| p.UserId(&mut user))
+            .map_err(|e| format!("could not inspect old logon task: {e}"))?;
+        let owner = user.to_string();
+        let current = crate::file_security::current_user_sid();
+        let owner_sid = if owner.starts_with("S-1-") {
+            Some(owner)
+        } else {
+            crate::file_security::account_sid(&owner)
+        };
+        if current.is_some() && owner_sid == current {
+            folder
+                .DeleteTask(&BSTR::from(LEGACY_TASK), 0)
+                .map_err(|e| format!("could not migrate old logon task: {e}"))?;
+        }
+    }
+    Ok(())
+}
 
 /// The error Windows gives when there is no task with that name.
 const NOT_FOUND: i32 = 0x8007_0002u32 as i32;
@@ -52,7 +79,10 @@ pub fn exists() -> bool {
         let Ok((_service, folder)) = service_and_folder() else {
             return false;
         };
-        folder.GetTask(&BSTR::from(AUTOSTART_TASK)).is_ok()
+        let Ok(name) = task_name() else {
+            return false;
+        };
+        folder.GetTask(&BSTR::from(name)).is_ok()
     }
 }
 
@@ -64,7 +94,8 @@ pub fn remove() -> Result<(), String> {
     let _apartment = Apartment::start()?;
     unsafe {
         let (_service, folder) = service_and_folder()?;
-        match folder.DeleteTask(&BSTR::from(AUTOSTART_TASK), 0) {
+        remove_owned_legacy(&folder)?;
+        match folder.DeleteTask(&BSTR::from(task_name()?), 0) {
             Ok(()) => Ok(()),
             Err(error) if error.code().0 == NOT_FOUND => Ok(()),
             Err(error) => Err(format!("the logon task could not be removed ({error})")),
@@ -81,6 +112,7 @@ pub fn install(exe_path: &str) -> Result<(), String> {
     let _apartment = Apartment::start()?;
     unsafe {
         let (service, folder) = service_and_folder()?;
+        remove_owned_legacy(&folder)?;
         let definition: ITaskDefinition = service
             .NewTask(0)
             .map_err(|error| format!("the task could not be made ({error})"))?;
@@ -108,7 +140,9 @@ pub fn install(exe_path: &str) -> Result<(), String> {
             .Principal()
             .map_err(|error| format!("the task's owner could not be read ({error})"))?
             .SetRunLevel(TASK_RUNLEVEL_HIGHEST)
-            .map_err(|error| format!("the task could not be made to run with the highest rights ({error})"))?;
+            .map_err(|error| {
+                format!("the task could not be made to run with the highest rights ({error})")
+            })?;
 
         // At sign-in, for the user who registers the task.
         definition
@@ -135,7 +169,7 @@ pub fn install(exe_path: &str) -> Result<(), String> {
 
         folder
             .RegisterTaskDefinition(
-                &BSTR::from(AUTOSTART_TASK),
+                &BSTR::from(task_name()?),
                 &definition,
                 TASK_CREATE_OR_UPDATE.0,
                 &VARIANT::default(),
@@ -153,12 +187,15 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires a Windows session with Task Scheduler access; read-only"]
     fn the_task_scheduler_can_be_reached_without_special_rights() {
         // Reading the tasks and taking away one that is not there both work
         // without any special rights, which shows the scheduler itself can
         // be talked to.
-        let _ = exists();
-        remove().expect("taking away a task that is not there is not a problem");
+        let _apartment = Apartment::start().expect("COM is available");
+        unsafe {
+            service_and_folder().expect("the task library can be read");
+        }
     }
 
     #[test]

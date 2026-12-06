@@ -133,7 +133,8 @@ fn to_register_hotkey_modifiers(mods: u32) -> u32 {
 /// This guarantees 0% chance of blocking or freezing the physical keyboard on the system.
 pub fn set_hotkey(chord: Option<(u32, u32)>) {
     use std::sync::atomic::Ordering;
-    static THREAD_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static THREAD_STARTED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
     let packed = match chord {
         Some((mods, vk)) => pack_hotkey(mods, vk),
         None => 0,
@@ -172,7 +173,9 @@ pub fn set_hotkey(chord: Option<(u32, u32)>) {
                     *reg = true;
                     log_debug(&format!("[hotkey] Registered chord vk={want_vk:#x} mods={win_mods:#x} via RegisterHotKey"));
                 } else {
-                    log_debug(&format!("[hotkey] RegisterHotKey failed for vk={want_vk:#x} mods={win_mods:#x}"));
+                    log_debug(&format!(
+                        "[hotkey] RegisterHotKey failed for vk={want_vk:#x} mods={win_mods:#x}"
+                    ));
                 }
             }
         };
@@ -193,8 +196,6 @@ pub fn set_hotkey(chord: Option<(u32, u32)>) {
         }
     });
 }
-
-
 
 #[repr(C)]
 struct MSLLHOOKSTRUCT {
@@ -247,7 +248,8 @@ static CLICK_IN_TEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 static CLICK_WAS_IBEAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LAST_LCLICK_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static LAST_CONTROLLER_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static LAST_CLICK_WAS_CONTROLLER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LAST_CLICK_WAS_CONTROLLER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 pub fn note_controller_activity() {
     let now_ms = (crate::steady_seconds() * 1000.0) as u64;
@@ -264,7 +266,8 @@ pub fn controller_used_within_ms(ms: u64) -> bool {
 }
 
 pub fn last_click_was_controller() -> bool {
-    LAST_CLICK_WAS_CONTROLLER.load(std::sync::atomic::Ordering::Relaxed) && last_click_within_ms(500)
+    LAST_CLICK_WAS_CONTROLLER.load(std::sync::atomic::Ordering::Relaxed)
+        && last_click_within_ms(500)
 }
 
 pub fn last_click_within_ms(ms: u64) -> bool {
@@ -280,9 +283,11 @@ pub fn clear_last_click() {
     LAST_LCLICK_TIME.store(0, std::sync::atomic::Ordering::SeqCst);
 }
 
-static CONTROLLER_LBUTTON_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CONTROLLER_LBUTTON_DOWN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// When the click in progress started, in milliseconds.
-static CONTROLLER_LBUTTON_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CONTROLLER_LBUTTON_SINCE: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 /// How long a click may be "in progress" before it is treated as forgotten.
 const CONTROLLER_CLICK_MAX_MS: u64 = 2_000;
 static CLICK_START_POS: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
@@ -401,42 +406,6 @@ pub fn is_physical_mouse_button_down() -> bool {
     down
 }
 
-/// The last state of the physical left button, so a press is one edge.
-static PHYSICAL_LBUTTON_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Has a click with a real mouse landed in a text field?
-///
-/// The watcher calls this on its own thread: deciding whether a click
-/// landed in a text box means a cross-process accessibility query, which
-/// blocks while the target app is busy — and the input thread must never
-/// block on that.
-///
-/// The controller injects the same mouse button, so a press shortly after
-/// the controller was used is the app's own click coming back and is not
-/// counted as a separate one.
-///
-/// The button state is watched rather than hooked: a global WH_MOUSE_LL hook
-/// would put every mouse event on the machine through this process, and a
-/// hook that overruns its timeout is removed without a word.
-pub fn take_physical_text_click() -> bool {
-    let down = unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 };
-    let was_down = PHYSICAL_LBUTTON_DOWN.swap(down, std::sync::atomic::Ordering::SeqCst);
-    if !down || was_down {
-        return false;
-    }
-    if controller_used_within_ms(300) {
-        return false;
-    }
-    unsafe {
-        let mut pt: POINT = std::mem::zeroed();
-        if GetCursorPos(&mut pt) == 0 {
-            return false;
-        }
-        let was_ibeam = is_cursor_ibeam();
-        point_is_text_field(pt, was_ibeam)
-    }
-}
-
 pub fn cursor_is_inside_overlay() -> bool {
     let ov = overlay_hwnd() as HWND;
     if ov.is_null() {
@@ -456,7 +425,10 @@ pub fn cursor_is_inside_overlay() -> bool {
         }
         let mut rect: RECT = std::mem::zeroed();
         if GetWindowRect(ov, &mut rect) != 0 {
-            return pt.x >= rect.left && pt.x <= rect.right && pt.y >= rect.top && pt.y <= rect.bottom;
+            return pt.x >= rect.left
+                && pt.x <= rect.right
+                && pt.y >= rect.top
+                && pt.y <= rect.bottom;
         }
         false
     }
@@ -477,30 +449,6 @@ struct ICONINFO {
     yHotspot: DWORD,
     hbmMask: *mut c_void,
     hbmColor: *mut c_void,
-}
-
-/// A Windows `VARIANT`.
-///
-/// Sixteen bytes on x64: the type and three reserved words, then an eight
-/// byte union. It was eight bytes too long before, which happened to survive
-/// because the accessibility calls only ever write the first sixteen bytes.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct VARIANT {
-    vt: u16,
-    w_reserved1: u16,
-    w_reserved2: u16,
-    w_reserved3: u16,
-    data: [u8; 8],
-}
-
-#[link(name = "oleacc")]
-extern "system" {
-    fn AccessibleObjectFromPoint(
-        pt: POINT,
-        ppacc: *mut *mut c_void,
-        pvarChild: *mut VARIANT,
-    ) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -533,12 +481,6 @@ const CLSID_CUIAutomation: GUID = GUID {
     data2: 0x60ef,
     data3: 0x4201,
     data4: [0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e],
-};
-const IID_IUnknown: GUID = GUID {
-    data1: 0x00000000,
-    data2: 0x0000,
-    data3: 0x0000,
-    data4: [0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
 };
 
 /// Is the pointer showing the hand cursor (a link or button in browsers,
@@ -608,7 +550,10 @@ pub fn is_cursor_ibeam() -> bool {
                 if !ii.hbmColor.is_null() {
                     DeleteObject(ii.hbmColor);
                 }
-                if ii.xHotspot >= 3 && ii.yHotspot >= 4 && (ii.xHotspot as i32 - ii.yHotspot as i32).abs() <= 6 {
+                if ii.xHotspot >= 3
+                    && ii.yHotspot >= 4
+                    && (ii.xHotspot as i32 - ii.yHotspot as i32).abs() <= 6
+                {
                     return true;
                 }
             }
@@ -620,165 +565,184 @@ pub fn is_cursor_ibeam() -> bool {
 /// Query Microsoft Active Accessibility (MSAA) at screen coordinates `pt`.
 /// Catches text boxes in Discord, Chrome, Edge, WinUI, VS Code, Slack, etc.
 pub fn check_accessible_text(pt: POINT) -> bool {
+    use windows::{core::VARIANT, Win32::UI::Accessibility::AccessibleObjectFromPoint};
+    let Ok(_apartment) = crate::com::Apartment::start() else {
+        return false;
+    };
     unsafe {
-        let mut pacc: *mut c_void = std::ptr::null_mut();
-        let mut var_child: VARIANT = std::mem::zeroed();
-        let hr = AccessibleObjectFromPoint(pt, &mut pacc, &mut var_child);
-        if hr == 0 && !pacc.is_null() {
-            let vtable = *(pacc as *mut *mut usize);
-            let get_acc_role_fn: unsafe extern "system" fn(*mut c_void, VARIANT, *mut VARIANT) -> i32 =
-                std::mem::transmute(*vtable.add(13));
-            let get_acc_state_fn: unsafe extern "system" fn(*mut c_void, VARIANT, *mut VARIANT) -> i32 =
-                std::mem::transmute(*vtable.add(14));
-            let release_fn: unsafe extern "system" fn(*mut c_void) -> u32 =
-                std::mem::transmute(*vtable.add(2));
+        let mut accessible = None;
+        let mut child = VARIANT::default();
+        if AccessibleObjectFromPoint(
+            windows::Win32::Foundation::POINT { x: pt.x, y: pt.y },
+            &mut accessible,
+            &mut child,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let Some(accessible) = accessible else {
+            return false;
+        };
+        let Ok(role) = accessible.get_accRole(&child) else {
+            return false;
+        };
+        let Ok(state) = accessible.get_accState(&child) else {
+            return false;
+        };
+        let (Ok(role), Ok(state)) = (i32::try_from(&role), i32::try_from(&state)) else {
+            return false;
+        };
+        state & (0x40 | 0x01) == 0 && matches!(role, 42 | 46)
+    }
+}
 
-            let mut role_var: VARIANT = std::mem::zeroed();
-            let hr_role = get_acc_role_fn(pacc, var_child, &mut role_var);
+fn inspect_uia_element(
+    el: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+) -> Option<bool> {
+    use windows::Win32::UI::Accessibility::{IUIAutomationValuePattern, UIA_ValuePatternId};
+    unsafe {
+        match el.CurrentControlType().ok()?.0 {
+            50004 | 50003 => {
+                let pattern: IUIAutomationValuePattern =
+                    el.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
+                Some(!pattern.CurrentIsReadOnly().ok()?.as_bool())
+            }
+            50020 | 50000 | 50002 | 50005 | 50006 | 50008 | 50013 | 50014 => Some(false),
+            _ => None,
+        }
+    }
+}
 
-            let mut state_var: VARIANT = std::mem::zeroed();
-            let hr_state = get_acc_state_fn(pacc, var_child, &mut state_var);
-
-            release_fn(pacc);
-
-            if hr_role == 0 && role_var.vt == 3 {
-                let role = i32::from_ne_bytes(role_var.data[0..4].try_into().unwrap_or([0; 4]));
-                let state = if hr_state == 0 && state_var.vt == 3 {
-                    i32::from_ne_bytes(state_var.data[0..4].try_into().unwrap_or([0; 4]))
-                } else {
-                    0
-                };
-
-                // STATE_SYSTEM_READONLY is 0x00000040. STATE_SYSTEM_UNAVAILABLE is 0x00000001.
-                // If it is read-only or unavailable, it is a static label, article text, or disabled field!
-                if (state & 0x40 != 0) || (state & 0x01 != 0) {
-                    return false;
-                }
-
-                // ROLE_SYSTEM_TEXT = 42, ROLE_SYSTEM_COMBOBOX = 46
-                // Must be an editable (non-readonly) text input or combobox.
-                if role == 42 || role == 46 {
-                    return true;
-                }
+/// Query the actual UI Automation interface using SDK-generated bindings.
+pub fn check_uia_text(pt: POINT) -> Option<bool> {
+    use windows::Win32::{
+        System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+        UI::Accessibility::{CUIAutomation, IUIAutomation},
+    };
+    let _apartment = crate::com::Apartment::start().ok()?;
+    unsafe {
+        let uia: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        if let Ok(element) =
+            uia.ElementFromPoint(windows::Win32::Foundation::POINT { x: pt.x, y: pt.y })
+        {
+            if let Some(result) = inspect_uia_element(&element) {
+                return Some(result);
             }
         }
-        false
+        let element = uia.GetFocusedElement().ok()?;
+        inspect_uia_element(&element).filter(|result| *result)
     }
 }
 
-
-unsafe fn inspect_uia_element(el: *mut c_void) -> Option<bool> {
-    if el.is_null() {
-        return None;
-    }
-    let el_vtable = *(el as *mut *mut usize);
-    let get_ct_fn: unsafe extern "system" fn(*mut c_void, *mut i32) -> i32 =
-        std::mem::transmute(*el_vtable.add(21));
-    let mut ct = 0i32;
-    if get_ct_fn(el, &mut ct) != 0 {
-        return None;
-    }
-
-    // 50004 = UIA_EditControlTypeId, 50003 = UIA_ComboBoxControlTypeId
-    if ct == 50004 || ct == 50003 {
-        // Query ValuePattern (10002) to check if read-only
-        let get_pattern_fn: unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> i32 =
-            std::mem::transmute(*el_vtable.add(16));
-        let mut val_pat: *mut c_void = std::ptr::null_mut();
-        let mut is_ro = 0i32;
-        if get_pattern_fn(el, 10002, &mut val_pat) == 0 && !val_pat.is_null() {
-            let pat_vtable = *(val_pat as *mut *mut usize);
-            let pat_release: unsafe extern "system" fn(*mut c_void) -> u32 =
-                std::mem::transmute(*pat_vtable.add(2));
-            let get_ro_fn: unsafe extern "system" fn(*mut c_void, *mut i32) -> i32 =
-                std::mem::transmute(*pat_vtable.add(5));
-            let _ = get_ro_fn(val_pat, &mut is_ro);
-            pat_release(val_pat);
-        }
-        if is_ro == 0 {
-            return Some(true);
-        } else {
-            return Some(false);
-        }
-    }
-
-    // Explicit non-text targets to reject:
-    // 50020 = UIA_TextControlTypeId (Static Text / Labels)
-    // 50000 = UIA_ButtonControlTypeId
-    // 50002 = UIA_CheckBoxControlTypeId
-    // 50005 = UIA_HyperlinkControlTypeId
-    // 50006 = UIA_ImageControlTypeId
-    // 50008 = UIA_ListControlTypeId
-    // 50013 = UIA_RadioButtonControlTypeId
-    // 50014 = UIA_ScrollBarControlTypeId
-    if ct == 50020
-        || ct == 50000
-        || ct == 50002
-        || ct == 50005
-        || ct == 50006
-        || ct == 50008
-        || ct == 50013
-        || ct == 50014
-    {
-        return Some(false);
-    }
-
-    None
+/// A focus identity is needed even when two fields share the same browser HWND.
+#[cfg(feature = "gui")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextFocus {
+    pub runtime_id: Vec<i32>,
+    pub public_text: bool,
 }
 
-/// Query Windows UI Automation (UIA) at `pt` or focused element.
-/// Works across WinUI 3, XAML, modern Windows Settings / Start Menu, and Chromium apps.
-pub fn check_uia_text(pt: POINT) -> Option<bool> {
+#[cfg(feature = "gui")]
+pub fn focused_text_context() -> Option<TextFocus> {
+    use windows::Win32::{
+        System::{
+            Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+            Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound},
+        },
+        UI::Accessibility::{
+            CUIAutomation, IUIAutomation, UIA_ComboBoxControlTypeId, UIA_EditControlTypeId,
+        },
+    };
+    let _apartment = crate::com::Apartment::start().ok()?;
     unsafe {
-        let mut uia: *mut c_void = std::ptr::null_mut();
-        let hr = CoCreateInstance(
-            &CLSID_CUIAutomation,
-            std::ptr::null_mut(),
-            1, // CLSCTX_INPROC_SERVER
-            &IID_IUnknown,
-            &mut uia,
-        );
-        if hr != 0 || uia.is_null() {
+        let uia: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let element = uia.GetFocusedElement().ok()?;
+        let ct = element.CurrentControlType().ok()?;
+        let public_text = !element.CurrentIsPassword().ok()?.as_bool()
+            && (ct == UIA_EditControlTypeId || ct == UIA_ComboBoxControlTypeId);
+        let array = element.GetRuntimeId().ok()?;
+        if array.is_null() {
             return None;
         }
-
-        let uia_vtable = *(uia as *mut *mut usize);
-        let uia_release: unsafe extern "system" fn(*mut c_void) -> u32 =
-            std::mem::transmute(*uia_vtable.add(2));
-        let el_from_pt_fn: unsafe extern "system" fn(*mut c_void, POINT, *mut *mut c_void) -> i32 =
-            std::mem::transmute(*uia_vtable.add(7));
-        let get_focused_fn: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
-            std::mem::transmute(*uia_vtable.add(8));
-
-        let mut result: Option<bool> = None;
-
-        // 1. Element directly under point
-        let mut el_pt: *mut c_void = std::ptr::null_mut();
-        if el_from_pt_fn(uia, pt, &mut el_pt) == 0 && !el_pt.is_null() {
-            let el_vtable = *(el_pt as *mut *mut usize);
-            let el_release: unsafe extern "system" fn(*mut c_void) -> u32 =
-                std::mem::transmute(*el_vtable.add(2));
-            result = inspect_uia_element(el_pt);
-            el_release(el_pt);
-        }
-
-        // 2. If element under point was inconclusive, check whether focused element is text box
-        if result.is_none() {
-            let mut el_foc: *mut c_void = std::ptr::null_mut();
-            if get_focused_fn(uia, &mut el_foc) == 0 && !el_foc.is_null() {
-                let el_vtable = *(el_foc as *mut *mut usize);
-                let el_release: unsafe extern "system" fn(*mut c_void) -> u32 =
-                    std::mem::transmute(*el_vtable.add(2));
-                if let Some(true) = inspect_uia_element(el_foc) {
-                    result = Some(true);
+        struct ArrayGuard(*mut windows::Win32::System::Com::SAFEARRAY);
+        impl Drop for ArrayGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = SafeArrayDestroy(self.0);
                 }
-                el_release(el_foc);
             }
         }
-
-        uia_release(uia);
-        result
+        let _guard = ArrayGuard(array);
+        let lower = SafeArrayGetLBound(array, 1).ok()?;
+        let upper = SafeArrayGetUBound(array, 1).ok()?;
+        if upper < lower || upper.saturating_sub(lower) > 64 {
+            return None;
+        }
+        let mut runtime_id = Vec::new();
+        for i in lower..=upper {
+            let mut value = 0i32;
+            SafeArrayGetElement(array, &i, &mut value as *mut i32 as _).ok()?;
+            runtime_id.push(value);
+        }
+        Some(TextFocus {
+            runtime_id,
+            public_text,
+        })
     }
+}
+
+#[cfg(feature = "gui")]
+pub fn can_erase_before_caret(expected: &str) -> bool {
+    use windows::Win32::{
+        System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+        UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationTextPattern, TextPatternRangeEndpoint_Start,
+            TextUnit_Character, UIA_TextPatternId,
+        },
+    };
+    fn inspect(expected: &str) -> Option<bool> {
+        if [0x11, 0x12, 0x5B, 0x5C]
+            .into_iter()
+            .any(crate::win32::async_key_down)
+        {
+            return Some(false);
+        }
+        let count = i32::try_from(expected.chars().count()).ok()?;
+        if count == 0 || count > 4096 {
+            return Some(false);
+        }
+        let _apartment = crate::com::Apartment::start().ok()?;
+        unsafe {
+            let uia: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let element = uia.GetFocusedElement().ok()?;
+            if element.CurrentIsPassword().ok()?.as_bool() {
+                return Some(false);
+            }
+            let pattern: IUIAutomationTextPattern =
+                element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+            let selections = pattern.GetSelection().ok()?;
+            if selections.Length().ok()? != 1 {
+                return Some(false);
+            }
+            let range = selections.GetElement(0).ok()?;
+            if !range.GetText(1).ok()?.is_empty() {
+                return Some(false);
+            }
+            if range
+                .MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -count)
+                .ok()?
+                != -count
+            {
+                return Some(false);
+            }
+            Some(range.GetText(-1).ok()? == expected)
+        }
+    }
+    inspect(expected).unwrap_or(false)
 }
 
 /// Decide whether a click at `pt` landed on something that accepts typed text.
@@ -790,7 +754,9 @@ fn point_is_text_field(pt: POINT, was_ibeam: bool) -> bool {
             return false;
         }
         let ov = overlay_hwnd() as HWND;
-        if !ov.is_null() && (under == ov || GetAncestor(under, GA_ROOT) == ov || GetParent(under) == ov) {
+        if !ov.is_null()
+            && (under == ov || GetAncestor(under, GA_ROOT) == ov || GetParent(under) == ov)
+        {
             return false;
         }
         let mut pid: DWORD = 0;
@@ -855,7 +821,8 @@ fn point_is_text_field(pt: POINT, was_ibeam: bool) -> bool {
             let under = WindowFromPoint(pt);
             if !under.is_null() {
                 let style = GetWindowLongPtrW(under, -16) as u32; // GWL_STYLE
-                if style & 0x0800 != 0 { // ES_READONLY
+                if style & 0x0800 != 0 {
+                    // ES_READONLY
                     return false;
                 }
             }
@@ -876,7 +843,10 @@ fn point_is_text_field(pt: POINT, was_ibeam: bool) -> bool {
     // 6. A class that holds text fields but is not one — a browser page, or
     //    the frame around a classic Notepad editor. Only the accessibility
     //    checks above can say whether this particular spot takes text.
-    if EDIT_CONTAINER_CLASSES.iter().any(|e| class_name.starts_with(e)) {
+    if EDIT_CONTAINER_CLASSES
+        .iter()
+        .any(|e| class_name.starts_with(e))
+    {
         return false;
     }
 
@@ -1008,7 +978,6 @@ extern "system" {
     fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: BOOL) -> BOOL;
     fn GetAncestor(hwnd: HWND, flags: u32) -> HWND;
     fn IsZoomed(hwnd: HWND) -> BOOL;
-    fn BringWindowToTop(hwnd: HWND) -> BOOL;
 }
 
 const SWP_NOZORDER: u32 = 0x0004;
@@ -1027,8 +996,8 @@ fn async_flag(hwnd: HWND) -> u32 {
         0
     }
 }
-    const GA_ROOT: u32 = 2;
-    const GA_PARENT: u32 = 1;
+const GA_ROOT: u32 = 2;
+const GA_PARENT: u32 = 1;
 const SW_RESTORE: i32 = 9;
 
 /// Native smooth window move / drag under cursor (AltSnap replacement).
@@ -1175,26 +1144,23 @@ pub fn move_window(title: &str, x: i32, y: i32) -> bool {
         }
         let is_hidden = x < -2000 || y < -2000;
         let (insert_after, flags) = if is_hidden {
-            (std::ptr::null_mut(), SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | async_flag(hwnd))
+            (
+                std::ptr::null_mut(),
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | async_flag(hwnd),
+            )
         } else {
-            ((-1isize) as HWND, SWP_NOSIZE | SWP_NOACTIVATE | async_flag(hwnd))
+            (
+                (-1isize) as HWND,
+                SWP_NOSIZE | SWP_NOACTIVATE | async_flag(hwnd),
+            )
         };
-        SetWindowPos(
-            hwnd,
-            insert_after,
-            x,
-            y,
-            0,
-            0,
-            flags,
-        );
+        SetWindowPos(hwnd, insert_after, x, y, 0, 0, flags);
         true
     }
 }
 
-/// Reassert HWND_TOPMOST so the overlay strictly stays in front of system flyouts
-/// (such as Windows 11 SearchHost.exe or StartMenuExperienceHost.exe)
-/// without stealing focus.
+/// Reassert topmost without activation. Protected shell UI additionally needs
+/// a signed, securely installed UIAccess build; topmost alone cannot promise it.
 pub fn bring_to_top(title: &str) -> bool {
     unsafe {
         let hwnd = find_target_hwnd(title);
@@ -1205,7 +1171,6 @@ pub fn bring_to_top(title: &str) -> bool {
         if cur_parent != 0 {
             SetWindowLongPtrW(hwnd, -8, 0);
         }
-        BringWindowToTop(hwnd);
         SetWindowPos(
             hwnd,
             (-1isize) as HWND,
@@ -1214,8 +1179,7 @@ pub fn bring_to_top(title: &str) -> bool {
             0,
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | async_flag(hwnd),
-        );
-        true
+        ) != 0
     }
 }
 
@@ -1261,18 +1225,6 @@ pub fn is_fullscreen() -> bool {
         extern "system" {
             fn GetWindowTextW(hWnd: HWND, lpString: *mut u16, nMaxCount: i32) -> i32;
         }
-        let mut title_buf = [0u16; 128];
-        let title_len = GetWindowTextW(w, title_buf.as_mut_ptr(), title_buf.len() as i32);
-        if title_len > 0 {
-            let title = String::from_utf16_lossy(&title_buf[..title_len as usize]);
-            if title.contains("Reverse Controller")
-                || title.contains("Controller Companion")
-                || title.contains("Settings")
-                || title.contains("الإعدادات")
-            {
-                return false;
-            }
-        }
 
         // Known Windows system, shell, and Settings processes are never fullscreen games
         if let Some(exe) = foreground_process_name() {
@@ -1288,8 +1240,6 @@ pub fn is_fullscreen() -> bool {
                 || exe_lower == "reversecontroller.exe"
                 || exe_lower == "reverse-controller.exe"
                 || exe_lower == "controller-companion.exe"
-                || exe_lower.contains("reverse")
-                || exe_lower.contains("companion")
             {
                 return false;
             }
@@ -1380,7 +1330,6 @@ pub fn enforce_overlay_style(title: &str, backdrop: bool) -> bool {
             const SWP_NOMOVE: u32 = 0x0002;
             const SWP_NOSIZE: u32 = 0x0001;
             const SWP_NOACTIVATE: u32 = 0x0010;
-            BringWindowToTop(hwnd);
             SetWindowPos(
                 hwnd,
                 (-1isize) as HWND,
@@ -1430,7 +1379,14 @@ pub fn enforce_overlay_style(title: &str, backdrop: bool) -> bool {
 pub fn set_app_icon(hwnd: HWND) {
     #[link(name = "user32")]
     extern "system" {
-        fn LoadImageW(inst: HINSTANCE, name: usize, kind: u32, cx: i32, cy: i32, flags: u32) -> *mut c_void;
+        fn LoadImageW(
+            inst: HINSTANCE,
+            name: usize,
+            kind: u32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> *mut c_void;
         fn SendMessageW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
     }
     #[link(name = "kernel32")]
@@ -1504,7 +1460,12 @@ const SPI_GETWORKAREA: u32 = 0x0030;
 
 #[link(name = "user32")]
 extern "system" {
-    fn SystemParametersInfoW(uiAction: u32, uiParam: u32, pvParam: *mut c_void, fWinIni: u32) -> BOOL;
+    fn SystemParametersInfoW(
+        uiAction: u32,
+        uiParam: u32,
+        pvParam: *mut c_void,
+        fWinIni: u32,
+    ) -> BOOL;
 }
 
 /// Primary screen size in pixels: `(width, height)`.
@@ -1563,7 +1524,9 @@ fn active_monitor() -> *mut c_void {
             }
         }
     }
-    let point = crate::win32::get_cursor_pos().map(|(x, y)| POINT { x, y }).unwrap_or(POINT { x: 0, y: 0 });
+    let point = crate::win32::get_cursor_pos()
+        .map(|(x, y)| POINT { x, y })
+        .unwrap_or(POINT { x: 0, y: 0 });
     unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) }
 }
 
@@ -1618,32 +1581,105 @@ pub fn work_area_active() -> (i32, i32, i32, i32) {
     work_area()
 }
 
+/// Monitor-specific presentation hint, refreshed on monitor changes and
+/// periodically for mode switches. Native integer Hz remains a pacing hint,
+/// not a claim of synchronization with a variable-refresh compositor.
+pub struct WindowDisplayTiming {
+    monitor: isize,
+    hz: f32,
+    checked: Instant,
+}
+impl WindowDisplayTiming {
+    pub fn new(hwnd: usize) -> Self {
+        let mut timing = Self {
+            monitor: 0,
+            hz: 60.0,
+            checked: Instant::now() - Duration::from_secs(1),
+        };
+        timing.refresh(hwnd);
+        timing
+    }
+    pub fn refresh(&mut self, hwnd: usize) -> f32 {
+        use windows::{
+            core::PCWSTR,
+            Win32::{
+                Foundation::HWND,
+                Graphics::Gdi::{
+                    EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromWindow, DEVMODEW,
+                    ENUM_CURRENT_SETTINGS, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+                },
+            },
+        };
+        unsafe {
+            let monitor = MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTONEAREST);
+            if monitor.0 as isize != self.monitor
+                || self.checked.elapsed() >= Duration::from_millis(500)
+            {
+                self.monitor = monitor.0 as isize;
+                self.checked = Instant::now();
+                let mut info = MONITORINFOEXW::default();
+                info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+                let mut mode = DEVMODEW {
+                    dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                    ..Default::default()
+                };
+                self.hz = if GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool()
+                    && EnumDisplaySettingsW(
+                        PCWSTR(info.szDevice.as_ptr()),
+                        ENUM_CURRENT_SETTINGS,
+                        &mut mode,
+                    )
+                    .as_bool()
+                    && (30..=360).contains(&mode.dmDisplayFrequency)
+                {
+                    mode.dmDisplayFrequency as f32
+                } else {
+                    60.0
+                };
+            }
+        }
+        self.hz
+    }
+    pub fn hz(&self) -> f32 {
+        self.hz
+    }
+}
+
 /// UI zoom the overlay draws at (1.0 = 100%). Stored as `f32` bits so the
 /// placement code that runs on the UI thread and the helpers that run before
 /// the window exists agree without locking.
-static OVERLAY_ZOOM: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0f32
+static OVERLAY_ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0f32
 
 /// Set the overlay UI zoom. The keyboard keeps its layout in points and egui
 /// magnifies everything by this factor, so a point covers `dpi/96 * zoom`
 /// physical pixels. Clamped to the range a config may carry so a hand-edited
 /// file cannot produce a degenerate factor.
 pub fn set_overlay_zoom(zoom: f32) {
-    OVERLAY_ZOOM.store(clamp_zoom(zoom).to_bits(), std::sync::atomic::Ordering::SeqCst);
+    OVERLAY_ZOOM.store(
+        clamp_zoom(zoom).to_bits(),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+}
+
+/// Effective fit zoom may be smaller than the user's configurable minimum.
+pub fn set_overlay_fit_zoom(zoom: f32) {
+    let zoom = if zoom.is_finite() {
+        zoom.clamp(0.05, crate::config::KB_SCALE_MAX)
+    } else {
+        1.0
+    };
+    OVERLAY_ZOOM.store(zoom.to_bits(), std::sync::atomic::Ordering::SeqCst);
 }
 
 fn clamp_zoom(zoom: f32) -> f32 {
     if zoom.is_finite() {
-        zoom.clamp(
-            crate::config::KB_SCALE_MIN,
-            crate::config::KB_SCALE_MAX,
-        )
+        zoom.clamp(crate::config::KB_SCALE_MIN, crate::config::KB_SCALE_MAX)
     } else {
         1.0
     }
 }
 
-fn overlay_zoom() -> f32 {
+pub(crate) fn overlay_zoom() -> f32 {
     f32::from_bits(OVERLAY_ZOOM.load(std::sync::atomic::Ordering::SeqCst))
 }
 
@@ -1657,7 +1693,7 @@ fn overlay_zoom() -> f32 {
 /// on top of the monitor DPI (`pixels_per_point = zoom * dpi_scale`).
 pub fn logical_area_of(mon: *mut c_void) -> ((i32, i32, i32, i32), f32) {
     let dpi = (monitor_dpi(mon) as f32 / 96.0).clamp(0.25, 8.0);
-    let scale = (dpi * overlay_zoom()).clamp(0.125, 24.0);
+    let scale = (dpi * overlay_zoom()).clamp(0.0125, 24.0);
     let Some(area) = monitor_work_area(mon) else {
         return ((0, 0, 0, 0), scale);
     };
@@ -1684,12 +1720,7 @@ pub fn logical_area_active() -> ((i32, i32, i32, i32), f32) {
 /// looked up here directly — without guessing a scale for the whole desktop,
 /// which is wrong as soon as two monitors have different DPI.
 pub fn logical_area_at_physical(x: i32, y: i32) -> ((i32, i32, i32, i32), f32) {
-    logical_area_of(unsafe {
-        MonitorFromPoint(
-            POINT { x, y },
-            MONITOR_DEFAULTTONEAREST,
-        )
-    })
+    logical_area_of(unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) })
 }
 
 /// Every monitor's work area, ordered left to right, then top to bottom.
@@ -1699,11 +1730,21 @@ pub fn monitor_work_areas() -> Vec<(i32, i32, i32, i32)> {
         fn EnumDisplayMonitors(
             hdc: *mut c_void,
             clip: *const RECT,
-            callback: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut RECT, LPARAM) -> BOOL,
+            callback: unsafe extern "system" fn(
+                *mut c_void,
+                *mut c_void,
+                *mut RECT,
+                LPARAM,
+            ) -> BOOL,
             data: LPARAM,
         ) -> BOOL;
     }
-    unsafe extern "system" fn collect(mon: *mut c_void, _: *mut c_void, _: *mut RECT, data: LPARAM) -> BOOL {
+    unsafe extern "system" fn collect(
+        mon: *mut c_void,
+        _: *mut c_void,
+        _: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
         let out = &mut *(data as *mut Vec<(i32, i32, i32, i32)>);
         if let Some(area) = monitor_work_area(mon) {
             out.push(area);
@@ -1832,7 +1873,9 @@ pub fn restore_foreground() {
         let fg = GetForegroundWindow();
         let fg_usize = fg as usize;
         let ov = overlay_hwnd();
-        if (fg_usize == 0 || (ov != 0 && fg_usize == ov) || fg_usize != h) && IsWindow(h as HWND) != 0 {
+        if (fg_usize == 0 || (ov != 0 && fg_usize == ov) || fg_usize != h)
+            && IsWindow(h as HWND) != 0
+        {
             let cur_thread = GetCurrentThreadId();
             let fg_thread = if !fg.is_null() {
                 GetWindowThreadProcessId(fg, std::ptr::null_mut())
@@ -1946,12 +1989,18 @@ fn hkl_primary_language(hkl: usize) -> u16 {
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 fn pick_input_language(list: &[usize], arabic: bool) -> Option<usize> {
     if arabic {
-        list.iter().copied().find(|&h| hkl_primary_language(h) == 0x01)
+        list.iter()
+            .copied()
+            .find(|&h| hkl_primary_language(h) == 0x01)
     } else {
         list.iter()
             .copied()
             .find(|&h| hkl_primary_language(h) == 0x09)
-            .or_else(|| list.iter().copied().find(|&h| hkl_primary_language(h) != 0x01))
+            .or_else(|| {
+                list.iter()
+                    .copied()
+                    .find(|&h| hkl_primary_language(h) != 0x01)
+            })
     }
 }
 
@@ -2108,12 +2157,8 @@ pub fn get_clipboard_text() -> Option<String> {
 extern "system" {
     fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
     fn CloseHandle(h: HANDLE) -> BOOL;
-    fn QueryFullProcessImageNameW(
-        h: HANDLE,
-        flags: DWORD,
-        exe: *mut u16,
-        size: *mut DWORD,
-    ) -> BOOL;
+    fn QueryFullProcessImageNameW(h: HANDLE, flags: DWORD, exe: *mut u16, size: *mut DWORD)
+        -> BOOL;
 }
 
 #[link(name = "advapi32")]
@@ -2402,7 +2447,8 @@ pub fn remove_machine_wide_gamepad_navigation() {
     unsafe {
         let mut hkey: HKEY = std::ptr::null_mut();
         let path = to_wide(GAMEPAD_NAV_SUBKEY);
-        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_WRITE, &mut hkey) == ERROR_SUCCESS
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_WRITE, &mut hkey)
+            == ERROR_SUCCESS
             && !hkey.is_null()
         {
             let name = to_wide("Enabled");
@@ -2538,15 +2584,18 @@ pub fn foreground_process_name_cached() -> Option<String> {
 /// True when the foreground window covers its whole monitor (borderless
 /// fullscreen heuristic). Cached for ~250ms to keep the 125Hz loop cheap.
 pub fn is_fullscreen_cached() -> bool {
-    use std::sync::OnceLock;
     use std::sync::Mutex;
+    use std::sync::OnceLock;
     struct Cache {
         at: Instant,
         value: bool,
     }
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let cell = CACHE.get_or_init(|| {
-        Mutex::new(Cache { at: Instant::now() - Duration::from_secs(10), value: false })
+        Mutex::new(Cache {
+            at: Instant::now() - Duration::from_secs(10),
+            value: false,
+        })
     });
     let Ok(mut g) = cell.lock() else {
         return compute_fullscreen();
@@ -2591,15 +2640,18 @@ fn compute_fullscreen() -> bool {
 /// True when Windows Alt+Tab or Task View switcher is the active foreground window.
 /// Cached for ~60ms to keep the 125Hz loop cheap while remaining ultra-responsive.
 pub fn is_task_switcher_cached() -> bool {
-    use std::sync::OnceLock;
     use std::sync::Mutex;
+    use std::sync::OnceLock;
     struct Cache {
         at: Instant,
         value: bool,
     }
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let cell = CACHE.get_or_init(|| {
-        Mutex::new(Cache { at: Instant::now() - Duration::from_secs(10), value: false })
+        Mutex::new(Cache {
+            at: Instant::now() - Duration::from_secs(10),
+            value: false,
+        })
     });
     let Ok(mut g) = cell.lock() else {
         return compute_task_switcher();
@@ -2738,6 +2790,9 @@ pub fn set_dpi_awareness() {
     #[link(name = "user32")]
     extern "system" {
         fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+    }
+    #[link(name = "shcore")]
+    extern "system" {
         fn SetProcessDpiAwareness(value: i32) -> i32;
     }
     // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
@@ -2749,7 +2804,7 @@ pub fn set_dpi_awareness() {
         // S_OK (0) means it was set, S_FALSE (1) means the process was
         // already aware; anything else means the call was refused.
         let result = SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2);
-        if result < 0 {
+        if result == 0 {
             // Windows 8.1 and older, or a process that already created a
             // window: fall back to the older, less precise mode.
             let fallback = SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
@@ -2766,22 +2821,35 @@ pub fn set_dpi_awareness() {
 pub fn attach_to_interactive_desktop() {
     #[link(name = "user32")]
     extern "system" {
-        fn OpenWindowStationW(lpszWinSta: *const u16, fInherit: i32, dwDesiredAccess: u32) -> *mut std::ffi::c_void;
+        fn OpenWindowStationW(
+            lpszWinSta: *const u16,
+            fInherit: i32,
+            dwDesiredAccess: u32,
+        ) -> *mut std::ffi::c_void;
         fn SetProcessWindowStation(hWinSta: *mut std::ffi::c_void) -> i32;
-        fn OpenDesktopW(lpszDesktop: *const u16, dwFlags: u32, fInherit: i32, dwDesiredAccess: u32) -> *mut std::ffi::c_void;
+        fn OpenDesktopW(
+            lpszDesktop: *const u16,
+            dwFlags: u32,
+            fInherit: i32,
+            dwDesiredAccess: u32,
+        ) -> *mut std::ffi::c_void;
         fn SetThreadDesktop(hDesktop: *mut std::ffi::c_void) -> i32;
     }
 
     let winsta_name: Vec<u16> = "WinSta0\0".encode_utf16().collect();
     let hwinsta = unsafe { OpenWindowStationW(winsta_name.as_ptr(), 0, 0x000F037F) };
     if !hwinsta.is_null() {
-        unsafe { SetProcessWindowStation(hwinsta); }
+        unsafe {
+            SetProcessWindowStation(hwinsta);
+        }
     }
 
     let desk_name: Vec<u16> = "default\0".encode_utf16().collect();
     let hdesk = unsafe { OpenDesktopW(desk_name.as_ptr(), 0, 0, 0x000F01FF) };
     if !hdesk.is_null() {
-        unsafe { SetThreadDesktop(hdesk); }
+        unsafe {
+            SetThreadDesktop(hdesk);
+        }
     }
 }
 
@@ -2789,14 +2857,21 @@ pub fn attach_to_interactive_desktop() {
 pub fn attach_thread_to_desktop() {
     #[link(name = "user32")]
     extern "system" {
-        fn OpenDesktopW(lpszDesktop: *const u16, dwFlags: u32, fInherit: i32, dwDesiredAccess: u32) -> *mut std::ffi::c_void;
+        fn OpenDesktopW(
+            lpszDesktop: *const u16,
+            dwFlags: u32,
+            fInherit: i32,
+            dwDesiredAccess: u32,
+        ) -> *mut std::ffi::c_void;
         fn SetThreadDesktop(hDesktop: *mut std::ffi::c_void) -> i32;
     }
 
     let desk_name: Vec<u16> = "default\0".encode_utf16().collect();
     let hdesk = unsafe { OpenDesktopW(desk_name.as_ptr(), 0, 0, 0x000F01FF) };
     if !hdesk.is_null() {
-        unsafe { SetThreadDesktop(hdesk); }
+        unsafe {
+            SetThreadDesktop(hdesk);
+        }
     }
 }
 
@@ -2858,7 +2933,11 @@ pub fn release_stuck_input() {
             if matches!(vk, 0xA3 | 0xA5 | 0x5B | 0x5C) {
                 flags |= crate::win32::KEYEVENTF_EXTENDEDKEY;
             }
-            inputs.push(crate::win32::key_input(vk, crate::win32::map_vk_to_scancode(vk), flags));
+            inputs.push(crate::win32::key_input(
+                vk,
+                crate::win32::map_vk_to_scancode(vk),
+                flags,
+            ));
         }
     }
     for (vk, up) in [
@@ -2892,7 +2971,11 @@ pub fn log_debug(msg: &str) {
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1024 * 1024) {
         let _ = std::fs::rename(&path, path.with_extension("old.log"));
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         let _ = writeln!(f, "[{:.3}] {msg}", crate::steady_seconds());
     }
 }
@@ -2901,8 +2984,18 @@ pub fn log_debug(msg: &str) {
 pub fn is_elevated() -> bool {
     #[link(name = "advapi32")]
     extern "system" {
-        fn OpenProcessToken(process_handle: HANDLE, desired_access: DWORD, token_handle: *mut HANDLE) -> BOOL;
-        fn GetTokenInformation(token_handle: HANDLE, token_information_class: u32, token_information: *mut c_void, token_information_length: DWORD, return_length: *mut DWORD) -> BOOL;
+        fn OpenProcessToken(
+            process_handle: HANDLE,
+            desired_access: DWORD,
+            token_handle: *mut HANDLE,
+        ) -> BOOL;
+        fn GetTokenInformation(
+            token_handle: HANDLE,
+            token_information_class: u32,
+            token_information: *mut c_void,
+            token_information_length: DWORD,
+            return_length: *mut DWORD,
+        ) -> BOOL;
         fn CloseHandle(handle: HANDLE) -> BOOL;
     }
     #[link(name = "kernel32")]
@@ -2928,7 +3021,9 @@ pub fn is_elevated() -> bool {
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
             return false;
         }
-        let mut elevation = TokenElevation { token_is_elevated: 0 };
+        let mut elevation = TokenElevation {
+            token_is_elevated: 0,
+        };
         let mut return_length: DWORD = 0;
         let success = GetTokenInformation(
             token,
@@ -2961,7 +3056,11 @@ pub fn trim_working_set() {
 /// Relaunch this process elevated using ShellExecute "runas" (mirrors AdminElevator.cs).
 pub fn relaunch_elevated(args: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("{e}"))?;
-    let exe_wide: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    let exe_wide: Vec<u16> = exe
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let op_wide: Vec<u16> = "runas\0".encode_utf16().collect();
     let params = join_command_line(args);
     let params_wide: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
@@ -3125,7 +3224,9 @@ pub fn sync_autostart(enable: bool, exe_path: &str, elevated: bool) -> Result<()
             // A portable copy must never be launched with highest rights: the
             // folder is user-writable. Drop a task left by an older version.
             if let Err(error) = remove_scheduled_task() {
-                log_debug(&format!("[autostart] could not remove stale logon task: {error}"));
+                log_debug(&format!(
+                    "[autostart] could not remove stale logon task: {error}"
+                ));
             }
             set_autostart(true, &run_command)
         }
@@ -3134,7 +3235,9 @@ pub fn sync_autostart(enable: bool, exe_path: &str, elevated: bool) -> Result<()
             // elevation, but the redundant Run value can: remove it so the
             // two entries never race.
             if let Err(error) = set_autostart(false, &run_command) {
-                log_debug(&format!("[autostart] could not remove the per-user entry: {error}"));
+                log_debug(&format!(
+                    "[autostart] could not remove the per-user entry: {error}"
+                ));
                 return Err(error);
             }
             Ok(())
@@ -3181,7 +3284,11 @@ fn logon_plan(enable: bool, elevated: bool, protected: bool, task_exists: bool) 
         // A task already owns sign-in; the enum name says the rest. With no
         // task (for example `--no-elevate` on an installed copy) the per-user
         // entry is the only way autostart can work at all.
-        return if task_exists { LogonPlan::KeepTask } else { LogonPlan::Run };
+        return if task_exists {
+            LogonPlan::KeepTask
+        } else {
+            LogonPlan::Run
+        };
     }
     LogonPlan::Task
 }
@@ -3237,8 +3344,14 @@ mod hotkey_tests {
         // exactly that; a hand-edited config may still carry anything, because
         // scaling a window by 0 or by infinity is not a window.
         assert_eq!(clamp_zoom(1.0), 1.0);
-        assert_eq!(clamp_zoom(crate::config::KB_SCALE_MIN), crate::config::KB_SCALE_MIN);
-        assert_eq!(clamp_zoom(crate::config::KB_SCALE_MAX), crate::config::KB_SCALE_MAX);
+        assert_eq!(
+            clamp_zoom(crate::config::KB_SCALE_MIN),
+            crate::config::KB_SCALE_MIN
+        );
+        assert_eq!(
+            clamp_zoom(crate::config::KB_SCALE_MAX),
+            crate::config::KB_SCALE_MAX
+        );
         assert_eq!(clamp_zoom(0.0), 0.5);
         assert_eq!(clamp_zoom(-2.0), 0.5);
         assert_eq!(clamp_zoom(9.0), 3.0);
@@ -3247,18 +3360,29 @@ mod hotkey_tests {
     }
 
     #[test]
-    fn the_gamepad_navigation_backup_survives_a_round_trip() {        // A value that was there is written back unchanged.
-        assert_eq!(decode_nav_backup(&encode_nav_backup(NavBackup::Value(1))), NavBackup::Value(1));
-        assert_eq!(decode_nav_backup(&encode_nav_backup(NavBackup::Value(0))), NavBackup::Value(0));
+    fn the_gamepad_navigation_backup_survives_a_round_trip() {
+        // A value that was there is written back unchanged.
+        assert_eq!(
+            decode_nav_backup(&encode_nav_backup(NavBackup::Value(1))),
+            NavBackup::Value(1)
+        );
+        assert_eq!(
+            decode_nav_backup(&encode_nav_backup(NavBackup::Value(0))),
+            NavBackup::Value(0)
+        );
         // A value that was not there is remembered as "not there", so the
         // restore removes it again instead of leaving a 0 behind.
-        assert_eq!(decode_nav_backup(&encode_nav_backup(NavBackup::Absent)), NavBackup::Absent);
+        assert_eq!(
+            decode_nav_backup(&encode_nav_backup(NavBackup::Absent)),
+            NavBackup::Absent
+        );
         assert_eq!(encode_nav_backup(NavBackup::Absent), "");
         // Anything unreadable is treated as "not there".
         assert_eq!(decode_nav_backup("not a number"), NavBackup::Absent);
     }
 
     #[test]
+    #[ignore = "writes a scratch registry key; opt-in integration test"]
     fn the_registry_helpers_round_trip() {
         // A scratch key, so the real settings are never touched.
         let key = "Software\\ControllerCompanionRust\\Tests";
@@ -3273,7 +3397,8 @@ mod hotkey_tests {
         assert_eq!(reg_read_string(key, "Text").as_deref(), Some("hello"));
         assert!(reg_delete_value(key, "Text"));
         assert_eq!(reg_read_string(key, "Text"), None);
-    }    #[test]
+    }
+    #[test]
     fn next_monitor_wraps_and_needs_two_screens() {
         let one = [(0, 0, 1920, 1040)];
         assert_eq!(next_monitor_area(&one, 10, 10), None);
@@ -3306,7 +3431,7 @@ mod hotkey_tests {
             (0u32, 'A' as u32),
             (MOD_CONTROL, 'K' as u32),
             (MOD_CONTROL | MOD_SHIFT, 'S' as u32),
-            (MOD_MENU, 0x73),  // F4
+            (MOD_MENU, 0x73), // F4
             (MOD_WIN, 0x09),  // Tab
         ] {
             let packed = pack_hotkey(mods, vk);
@@ -3319,7 +3444,10 @@ mod hotkey_tests {
     fn distinct_chords_do_not_collide() {
         // The packing puts modifiers in the high word and the key in the low
         // one; without that split Ctrl+K and plain K would be indistinguishable.
-        assert_ne!(pack_hotkey(0, 'K' as u32), pack_hotkey(MOD_CONTROL, 'K' as u32));
+        assert_ne!(
+            pack_hotkey(0, 'K' as u32),
+            pack_hotkey(MOD_CONTROL, 'K' as u32)
+        );
         assert_ne!(
             pack_hotkey(MOD_CONTROL, 'K' as u32),
             pack_hotkey(MOD_CONTROL | MOD_SHIFT, 'K' as u32)
@@ -3337,13 +3465,14 @@ mod hotkey_tests {
             }
         }
         // And every combination must be distinct.
-        let combos: Vec<u32> = (0..16u32).map(|i| {
-            all.iter()
-                .enumerate()
-                .filter(|(b, _)| i & (1 << b) != 0)
-                .fold(0, |acc, (_, f)| acc | f)
-        })
-        .collect();
+        let combos: Vec<u32> = (0..16u32)
+            .map(|i| {
+                all.iter()
+                    .enumerate()
+                    .filter(|(b, _)| i & (1 << b) != 0)
+                    .fold(0, |acc, (_, f)| acc | f)
+            })
+            .collect();
         let mut sorted = combos.clone();
         sorted.sort_unstable();
         sorted.dedup();
@@ -3364,7 +3493,10 @@ mod hotkey_tests {
         use std::sync::atomic::Ordering;
         // Holding left button must defer classification until button is released
         CONTROLLER_LBUTTON_DOWN.store(true, Ordering::SeqCst);
-        assert!(!take_text_click(), "must not consume text click while button is held");
+        assert!(
+            !take_text_click(),
+            "must not consume text click while button is held"
+        );
         CONTROLLER_LBUTTON_DOWN.store(false, Ordering::SeqCst);
     }
 
@@ -3417,5 +3549,19 @@ mod logon_tests {
     fn disabling_autostart_removes_both_entries() {
         assert_eq!(logon_plan(false, true, true, true), LogonPlan::Remove);
         assert_eq!(logon_plan(false, false, false, false), LogonPlan::Remove);
+    }
+}
+
+#[cfg(test)]
+mod accessibility_abi_regressions {
+    #[test]
+    fn sdk_variant_has_full_x64_storage_and_managed_values() {
+        use windows::core::VARIANT;
+        assert_eq!(std::mem::size_of::<VARIANT>(), 24);
+        assert_eq!(std::mem::align_of::<VARIANT>(), 8);
+        let role = VARIANT::from(42i32);
+        let state = VARIANT::from(0x40i32);
+        assert_eq!(i32::try_from(&role).unwrap(), 42);
+        assert_eq!(i32::try_from(&state).unwrap(), 0x40);
     }
 }

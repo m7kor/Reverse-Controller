@@ -61,53 +61,176 @@ pub struct PadBindingDef {
 pub fn default_profile() -> Vec<PadBindingDef> {
     use Action as A;
     use Input as I;
-    let d = |input: I, action: A| PadBindingDef { input, modifier: None, action };
-    let dm = |input: I, m: Modifier, action: A| PadBindingDef { input, modifier: Some(m), action };
+    let d = |input: I, action: A| PadBindingDef {
+        input,
+        modifier: None,
+        action,
+    };
+    let dm = |input: I, m: Modifier, action: A| PadBindingDef {
+        input,
+        modifier: Some(m),
+        action,
+    };
     let back = Modifier::Back;
 
     let mut v = vec![
         // --- Base (no modifier) ---
         d(I::A, A::MouseClick(MouseButton::Left)),
-        d(I::B, A::Key { key: Key::Backspace, repeat: true }),
+        d(
+            I::B,
+            A::Key {
+                key: Key::Backspace,
+                repeat: true,
+            },
+        ),
         d(I::X, A::MouseClick(MouseButton::Right)),
-        d(I::Y, A::Key { key: Key::MediaPlayPause, repeat: false }),
-        d(I::DPadLeft, A::Key { key: Key::Left, repeat: true }),
-        d(I::DPadRight, A::Key { key: Key::Right, repeat: true }),
-        d(I::DPadUp, A::Key { key: Key::Up, repeat: true }),
-        d(I::DPadDown, A::Key { key: Key::Down, repeat: true }),
-        d(I::LeftShoulder, A::Key { key: Key::MediaPreviousTrack, repeat: false }),
-        d(I::RightShoulder, A::Key { key: Key::MediaNextTrack, repeat: false }),
+        d(
+            I::Y,
+            A::Key {
+                key: Key::MediaPlayPause,
+                repeat: false,
+            },
+        ),
+        d(
+            I::DPadLeft,
+            A::Key {
+                key: Key::Left,
+                repeat: true,
+            },
+        ),
+        d(
+            I::DPadRight,
+            A::Key {
+                key: Key::Right,
+                repeat: true,
+            },
+        ),
+        d(
+            I::DPadUp,
+            A::Key {
+                key: Key::Up,
+                repeat: true,
+            },
+        ),
+        d(
+            I::DPadDown,
+            A::Key {
+                key: Key::Down,
+                repeat: true,
+            },
+        ),
+        d(
+            I::LeftShoulder,
+            A::Key {
+                key: Key::MediaPreviousTrack,
+                repeat: false,
+            },
+        ),
+        d(
+            I::RightShoulder,
+            A::Key {
+                key: Key::MediaNextTrack,
+                repeat: false,
+            },
+        ),
         // LeftThumb (stick click) toggles the on-screen virtual keyboard.
         d(I::LeftThumb, A::ToggleVirtualKeyboard),
         d(I::RightThumb, A::MouseClick(MouseButton::Middle)),
         // Triggers act as held modifier keys.
-        d(I::LeftTrigger, A::Key { key: Key::LControl, repeat: false }),
-        d(I::RightTrigger, A::Key { key: Key::LShift, repeat: false }),
+        d(
+            I::LeftTrigger,
+            A::Key {
+                key: Key::LControl,
+                repeat: false,
+            },
+        ),
+        d(
+            I::RightTrigger,
+            A::Key {
+                key: Key::LShift,
+                repeat: false,
+            },
+        ),
         // Sticks: mouse movement + scroll.
         d(I::LeftStick, A::MouseMove { inverted: false }),
         d(I::RightStick, A::MouseScroll { flip_y: false }),
-        d(I::Start, A::Key { key: Key::Enter, repeat: false }),
+        d(
+            I::Start,
+            A::Key {
+                key: Key::Enter,
+                repeat: false,
+            },
+        ),
         d(I::Back, A::Modifier(Modifier::Back)),
         // Steam removed: Guide always opens the Windows Start menu.
-        d(I::Guide, A::Key { key: Key::LWin, repeat: false }),
+        d(
+            I::Guide,
+            A::Key {
+                key: Key::LWin,
+                repeat: false,
+            },
+        ),
         // --- Back-modified layer ---
         dm(I::Guide, back, A::TurnOffController),
         dm(I::A, back, A::DisplaySwitch(DisplayMode::External)),
         dm(I::Y, back, A::DisplaySwitch(DisplayMode::Internal)),
         dm(I::X, back, A::Combo(vec![Key::LWin, Key::M])),
-        dm(I::RightShoulder, back, A::Combo(vec![Key::LControl, Key::LMenu, Key::Tab])),
-        dm(I::LeftShoulder, back, A::Key { key: Key::VolumeMute, repeat: false }),
+        dm(
+            I::RightShoulder,
+            back,
+            A::Combo(vec![Key::LControl, Key::LMenu, Key::Tab]),
+        ),
+        dm(
+            I::LeftShoulder,
+            back,
+            A::Key {
+                key: Key::VolumeMute,
+                repeat: false,
+            },
+        ),
         dm(I::Start, back, A::ToggleEnabled),
         dm(I::LeftThumb, back, A::ToggleDragLock),
         dm(I::RightStick, back, A::WindowDrag),
         dm(I::LeftStick, back, A::WindowResize),
-        dm(I::RightTrigger, back, A::Combo(vec![Key::LControl, Key::LMenu, Key::Tab])),
-        dm(I::LeftTrigger, back, A::Key { key: Key::MediaPreviousTrack, repeat: false }),
+        dm(
+            I::RightTrigger,
+            back,
+            A::Combo(vec![Key::LControl, Key::LMenu, Key::Tab]),
+        ),
+        dm(
+            I::LeftTrigger,
+            back,
+            A::Key {
+                key: Key::MediaPreviousTrack,
+                repeat: false,
+            },
+        ),
         dm(I::DPadLeft, back, A::SnapWindowLeft),
         dm(I::DPadRight, back, A::SnapWindowRight),
-        dm(I::DPadUp, back, A::Key { key: Key::VolumeUp, repeat: false }),
-        dm(I::DPadDown, back, A::Key { key: Key::VolumeDown, repeat: false }),
-        dm(I::B, back, A::Key { key: Key::Escape, repeat: false }),
+        dm(
+            I::DPadUp,
+            back,
+            A::Key {
+                key: Key::VolumeUp,
+                repeat: false,
+            },
+        ),
+        dm(
+            I::DPadDown,
+            back,
+            A::Key {
+                key: Key::VolumeDown,
+                repeat: false,
+            },
+        ),
+        dm(
+            I::B,
+            back,
+            A::Key {
+                key: Key::Escape,
+                repeat: false,
+            },
+        ),
         dm(I::RightThumb, back, A::RadialMenu),
     ];
     // Deterministic ordering: modifier-specific bindings first for a given input
@@ -132,17 +255,23 @@ mod tests {
         }));
         // Back must act as the modifier producer.
         assert!(p.iter().any(|b| {
-            b.input == Input::Back && b.modifier.is_none() && matches!(b.action, Action::Modifier(Modifier::Back))
+            b.input == Input::Back
+                && b.modifier.is_none()
+                && matches!(b.action, Action::Modifier(Modifier::Back))
         }));
         // Left stick drives mouse movement, right stick scrolls.
         assert!(p
             .iter()
             .any(|b| b.input == Input::LeftStick && matches!(b.action, Action::MouseMove { .. })));
-        assert!(p
-            .iter()
-            .any(|b| b.input == Input::RightStick && matches!(b.action, Action::MouseScroll { .. })));
+        assert!(p.iter().any(
+            |b| b.input == Input::RightStick && matches!(b.action, Action::MouseScroll { .. })
+        ));
         // A healthy default profile is non-trivial.
-        assert!(p.len() >= 20, "expected a full default profile, got {}", p.len());
+        assert!(
+            p.len() >= 20,
+            "expected a full default profile, got {}",
+            p.len()
+        );
     }
 
     #[test]
@@ -164,7 +293,9 @@ mod tests {
         let dump = format!("{:?}", p);
         let lower = dump.to_lowercase();
         assert!(
-            !lower.contains("steam") && !lower.contains("workshop") && !lower.contains("bigpicture"),
+            !lower.contains("steam")
+                && !lower.contains("workshop")
+                && !lower.contains("bigpicture"),
             "Steam features must be fully removed"
         );
     }
@@ -173,7 +304,13 @@ mod tests {
     fn default_profile_covers_back_modifier_layer() {
         let p = default_profile();
         // There must be Back-modified entries (the second-function row).
-        let back_entries = p.iter().filter(|b| b.modifier == Some(Modifier::Back)).count();
-        assert!(back_entries >= 5, "expected a Back modifier layer, got {back_entries}");
+        let back_entries = p
+            .iter()
+            .filter(|b| b.modifier == Some(Modifier::Back))
+            .count();
+        assert!(
+            back_entries >= 5,
+            "expected a Back modifier layer, got {back_entries}"
+        );
     }
 }

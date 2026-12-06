@@ -43,7 +43,12 @@ pub fn scroll_horizontal(ticks: i32) {
     if ticks == 0 {
         return;
     }
-    w32::send_inputs(&[w32::mouse_input(0, 0, ticks as u32, w32::MOUSEEVENTF_HWHEEL)]);
+    w32::send_inputs(&[w32::mouse_input(
+        0,
+        0,
+        ticks as u32,
+        w32::MOUSEEVENTF_HWHEEL,
+    )]);
 }
 
 fn button_flags(btn: MouseButton, up: bool) -> (u32, u32) {

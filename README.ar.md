@@ -15,7 +15,7 @@
   <p dir="ltr">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange?style=flat-square" alt="PolyForm Noncommercial license"></a>
   </p>
-  <p><strong>الإصدار 2.0.1 · للاستخدام غير التجاري</strong></p>
+  <p><strong>نسخة 2.0.2 مرشحة وغير منشورة · للاستخدام غير التجاري</strong></p>
   <p>
     <a href="https://github.com/m7kor/Reverse-Controller/releases/latest"><strong>تحميل البرنامج</strong></a>
     &nbsp;·&nbsp; <a href="CHANGELOG.md">سجل التغييرات</a>
