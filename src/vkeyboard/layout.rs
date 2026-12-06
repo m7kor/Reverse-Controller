@@ -714,6 +714,54 @@ mod tests {
     const ENGLISH_US: usize = 0x0409_0409;
     const HEBREW: usize = 0x040D_040D;
 
+    #[link(name = "user32")]
+    extern "system" {
+        fn LoadKeyboardLayoutW(id: *const u16, flags: u32) -> usize;
+        fn UnloadKeyboardLayout(hkl: usize) -> i32;
+        fn GetKeyboardLayoutList(count: i32, list: *mut usize) -> i32;
+    }
+
+    /// Takes a layout this test loaded back out when it is dropped, even if
+    /// the check fails.
+    struct AddedLayout(usize);
+
+    impl Drop for AddedLayout {
+        fn drop(&mut self) {
+            unsafe {
+                UnloadKeyboardLayout(self.0);
+            }
+        }
+    }
+
+    /// Run `check` with the Arabic (Saudi Arabia) layout loaded.
+    ///
+    /// Windows only answers for a layout that is loaded. A developer's
+    /// machine usually has Arabic ready, but a build machine may not, so
+    /// the layout is asked for by name. If it was already there it is used
+    /// as it is; if this test loaded it, it is taken away again, so running
+    /// the tests does not change the computer's list of input languages.
+    fn with_arabic_layout(check: impl FnOnce(usize)) {
+        let count = unsafe { GetKeyboardLayoutList(0, std::ptr::null_mut()) };
+        if count > 0 {
+            let mut loaded = vec![0usize; count as usize];
+            let filled = unsafe { GetKeyboardLayoutList(count, loaded.as_mut_ptr()) };
+            if filled > 0 && loaded[..filled as usize].contains(&ARABIC_SAUDI) {
+                check(ARABIC_SAUDI);
+                return;
+            }
+        }
+
+        let mut id: Vec<u16> = "00000401".encode_utf16().collect();
+        id.push(0);
+        let hkl = unsafe { LoadKeyboardLayoutW(id.as_ptr(), 0) };
+        if hkl == 0 {
+            eprintln!("the Arabic (Saudi Arabia) layout is not available here");
+            return;
+        }
+        let _added = AddedLayout(hkl);
+        check(hkl);
+    }
+
     #[test]
     fn arabic_letters_are_told_apart_from_latin_ones() {
         assert!(is_arabic_letter('\u{0636}'), "ض is an Arabic letter");
@@ -737,10 +785,12 @@ mod tests {
         // sublanguage: only Saudi Arabia has 1 there, so every other Arabic
         // variant was mistaken for a Latin one. The detection asks the
         // layout what it produces instead.
-        assert!(
-            layout_is_arabic(ARABIC_SAUDI),
-            "the Arabic (Saudi Arabia) layout must be recognised as Arabic"
-        );
+        with_arabic_layout(|hkl| {
+            assert!(
+                layout_is_arabic(hkl),
+                "the Arabic (Saudi Arabia) layout must be recognised as Arabic"
+            );
+        });
         assert!(
             !layout_is_arabic(ENGLISH_US),
             "the English (United States) layout must not be taken for Arabic"

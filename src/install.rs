@@ -618,8 +618,14 @@ mod tests {
         let written = std::fs::metadata(&lnk).expect("the shortcut file exists");
         assert!(written.len() > 0, "the shortcut is not empty");
         let read_back = shortcut_target(&lnk).expect("the shortcut can be read back");
+        // The shell may give the path back in its 8.3 short form (a build
+        // machine's profile can be RUNNER~1). Both names point at the same
+        // file, so compare what they resolve to rather than their spelling.
+        let read_back = std::fs::canonicalize(Path::new(&read_back))
+            .expect("resolve the shortcut target");
+        let target = std::fs::canonicalize(&target).expect("resolve the program path");
         assert_eq!(
-            read_back.to_lowercase(),
+            read_back.to_string_lossy().to_lowercase(),
             target.to_string_lossy().to_lowercase(),
             "the shortcut points at the program"
         );
