@@ -1,4 +1,4 @@
-# Licensing and transition / الترخيص والانتقال
+# Licensing / الترخيص
 
 ## Current releases: PolyForm Noncommercial 1.0.0
 
@@ -12,15 +12,11 @@ Starting with **2.0.1**, Reverse Controller's project-owned application code, do
 
 The complete English license controls. This page summarizes it and does not add to or change its terms. Official text: <https://polyformproject.org/licenses/noncommercial/1.0.0>.
 
-## Existing permissions and third-party components
-
-Versions through **2.0.0** were distributed under MIT. Copies already obtained under MIT keep those permissions; changing this repository's current license or deleting GitHub releases does not revoke them. [LICENSES/MIT-previous.txt](../LICENSES/MIT-previous.txt) preserves that historical notice. It is not an alternative license offer for the new 2.0.1 artwork or release changes.
+## Third-party components
 
 Third-party crates and bundled fonts remain under their own licenses. The release includes `THIRD-PARTY-NOTICES.txt`; the project license does not replace or restrict those independent licenses. Windows fonts loaded from the operating system are not redistributed.
 
 The project owner confirmed authority to relicense the existing contributions before this transition. Future contributions must be submitted under the project's current license; contributors retain their copyrights unless separately agreed.
-
-Removing a GitHub release removes that release entry and its attached downloads. Historical commits and Git tags remain available with the license recorded at each revision.
 
 ## بالعربية
 
@@ -30,6 +26,7 @@ Removing a GitHub release removes that release entry and its attached downloads.
 
 أي إذن تجاري يحتاج موافقة مستقلة من أصحاب الحقوق. النص الإنجليزي الكامل في [LICENSE](../LICENSE) هو المرجع؛ هذا الملخص لا يضيف شروطاً إليه. المشروع متاح المصدر للاستخدام غير التجاري، وليس تحت رخصة مفتوحة المصدر وفق تعريف OSI.
 
-النسخ المنشورة حتى **2.0.0** كانت تحت MIT، ولا يلغي تغيير الرخصة أو حذف الإصدارات الصلاحيات التي مُنحت سابقاً. حُفظ نص MIT التاريخي في `LICENSES/MIT-previous.txt`، ولا يمثل ترخيصاً بديلاً للتغييرات والأيقونة الجديدة في 2.0.1. تراخيص المكتبات والخطوط الخارجية تبقى مستقلة كما هي.
 
-أكد مالك المشروع امتلاكه الحقوق أو موافقات المساهمين اللازمة قبل تغيير الرخصة. حذف إصدارات GitHub لا يحذف سجل الشفرة أو وسوم Git التاريخية.
+تراخيص المكتبات والخطوط الخارجية مستقلة.
+
+أكد مالك المشروع امتلاكه الحقوق أو موافقات المساهمين اللازمة لتطبيق الرخصة الحالية.

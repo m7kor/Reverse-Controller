@@ -82,7 +82,7 @@ Get-FileHash .\ReverseController.exe -Algorithm SHA256
 Get-FileHash .\ReverseController-v2.0.1-windows-x64.zip -Algorithm SHA256
 ```
 
-Extract the ZIP before running the EXE. The ZIP includes `LICENSE`, `NOTICE`, historical license information and `THIRD-PARTY-NOTICES.txt`; keep these when sharing the package for a permitted noncommercial purpose.
+Extract the ZIP before running the EXE. The ZIP includes `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES.txt`; keep these when sharing the package for a permitted noncommercial purpose.
 
 ---
 
@@ -344,6 +344,6 @@ The default folder is `%APPDATA%\ControllerCompanionRust`:
 
 Noncommercial use, modification and redistribution are allowed under the official terms. Selling the application, selling repackaged copies and other commercial exploitation by individuals or businesses are not permitted by this license. The license explicitly permits its listed personal and noncommercial-organization uses. Commercial permission requires a separate agreement with the relevant rightsholders.
 
-This is source-available software with a noncommercial restriction. **Earlier MIT releases retain their previously granted permissions**; deleting their GitHub downloads does not revoke those rights. Third-party dependencies and bundled fonts retain their own licenses, reproduced in `THIRD-PARTY-NOTICES.txt`. See [licensing and transition](docs/LICENSING.md) and the [historical MIT notice](LICENSES/MIT-previous.txt).
+The project is source-available for noncommercial use. Third-party dependencies and bundled fonts retain their own licenses, reproduced in `THIRD-PARTY-NOTICES.txt`. See [licensing details](docs/LICENSING.md).
 
 This is an independent reimplementation without Steam integration; see [port notes](docs/PORT_NOTES.md) for origins and scope.
