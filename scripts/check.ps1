@@ -15,6 +15,11 @@ Push-Location $root
 try {
     & cargo fmt --all -- --check
     if ($LASTEXITCODE -ne 0) { throw 'Formatting failed' }
+    $buildScriptTests = Join-Path $scratch 'build-script-tests.exe'
+    & rustc --edition=2021 --test build.rs -o $buildScriptTests
+    if ($LASTEXITCODE -ne 0) { throw 'Build script test compilation failed' }
+    & $buildScriptTests
+    if ($LASTEXITCODE -ne 0) { throw 'Build script tests failed' }
     & cargo test --locked -- --test-threads=1
     if ($LASTEXITCODE -ne 0) { throw 'Application tests failed' }
     & cargo test --locked --no-default-features -- --test-threads=1

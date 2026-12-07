@@ -821,8 +821,15 @@ fn main() {
             .name("cc-input-watchdog".into())
             .spawn(move || {
                 let mut stalled = false;
+                let mut last_emergency_release =
+                    Instant::now() - Duration::from_secs(10);
                 while watch_running.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(500));
+                    // A release rejected by UIPI remains pending until this
+                    // session can accept input again. Retry without touching
+                    // any key or button that still has an active owner.
+                    keys::retry_pending_key_releases();
+                    mouse::retry_pending_button_releases();
                     let last = heartbeat.load(Ordering::Relaxed);
                     let now = (steady_seconds() * 1000.0) as u64;
                     let silent_ms = now.saturating_sub(last);
@@ -830,7 +837,13 @@ fn main() {
                         if !stalled {
                             stalled = true;
                             platform::log_debug(&format!("[watchdog] input loop silent for {silent_ms} ms; releasing held input"));
+                        }
+                        // Keep trying if the first emergency release was
+                        // denied while another desktop or privilege level
+                        // had focus. One failed attempt is not a recovery.
+                        if last_emergency_release.elapsed() >= Duration::from_secs(2) {
                             platform::release_stuck_input();
+                            last_emergency_release = Instant::now();
                         }
                     } else if stalled {
                         stalled = false;

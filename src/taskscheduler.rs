@@ -24,23 +24,31 @@ fn task_name() -> Result<String, String> {
         .ok_or_else(|| "could not identify the task owner".into())
 }
 unsafe fn remove_owned_legacy(folder: &ITaskFolder) -> Result<(), String> {
-    if let Ok(task) = folder.GetTask(&BSTR::from(LEGACY_TASK)) {
-        let mut user = BSTR::new();
-        task.Definition()
-            .and_then(|d| d.Principal())
-            .and_then(|p| p.UserId(&mut user))
-            .map_err(|e| format!("could not inspect old logon task: {e}"))?;
-        let owner = user.to_string();
-        let current = crate::file_security::current_user_sid();
-        let owner_sid = if owner.starts_with("S-1-") {
-            Some(owner)
-        } else {
-            crate::file_security::account_sid(&owner)
-        };
-        if current.is_some() && owner_sid == current {
-            folder
-                .DeleteTask(&BSTR::from(LEGACY_TASK), 0)
-                .map_err(|e| format!("could not migrate old logon task: {e}"))?;
+    match folder.GetTask(&BSTR::from(LEGACY_TASK)) {
+        Ok(task) => {
+            let mut user = BSTR::new();
+            task.Definition()
+                .and_then(|d| d.Principal())
+                .and_then(|p| p.UserId(&mut user))
+                .map_err(|e| format!("could not inspect old logon task: {e}"))?;
+            let owner = user.to_string();
+            let current = crate::file_security::current_user_sid();
+            let owner_sid = if owner.starts_with("S-1-") {
+                Some(owner)
+            } else {
+                crate::file_security::account_sid(&owner)
+            };
+            if current.is_some() && owner_sid == current {
+                folder
+                    .DeleteTask(&BSTR::from(LEGACY_TASK), 0)
+                    .map_err(|e| format!("could not migrate old logon task: {e}"))?;
+            }
+        }
+        Err(error) if error.code().0 == NOT_FOUND => {}
+        Err(error) => {
+            return Err(format!(
+                "could not inspect existing legacy logon task: {error}"
+            ));
         }
     }
     Ok(())

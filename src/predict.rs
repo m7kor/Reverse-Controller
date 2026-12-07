@@ -419,6 +419,65 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+/// Settings runs in a separate process from the input engine. The reset
+/// marker and the learned-words file must be changed under one cross-process
+/// lock; otherwise a flush of *new* words between marker write and deletion
+/// can be accidentally deleted by "Forget all".
+struct LearningFileGuard(*mut std::ffi::c_void);
+
+impl LearningFileGuard {
+    fn acquire(path: &std::path::Path) -> std::io::Result<Self> {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateMutexW(
+                attributes: *mut std::ffi::c_void,
+                initial_owner: i32,
+                name: *const u16,
+            ) -> *mut std::ffi::c_void;
+            fn WaitForSingleObject(handle: *mut std::ffi::c_void, timeout: u32) -> u32;
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        }
+        // Stable across separately launched processes, unlike HashMap's
+        // randomly seeded hasher. Do not expose the directory or typed words
+        // in the Windows object name.
+        let mut hash = 0xcbf29ce484222325u64;
+        for &byte in path.to_string_lossy().to_lowercase().as_bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
+        let name: Vec<u16> = format!("Local\\ReverseController.WordLearning.{hash:016x}")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        // 0 = signalled, 0x80 = abandoned (the former writer crashed).
+        let result = unsafe { WaitForSingleObject(handle, 5000) };
+        if result != 0 && result != 0x80 {
+            unsafe { CloseHandle(handle) };
+            return Err(std::io::Error::other(format!(
+                "learned-word file lock unavailable: wait result {result:#x}"
+            )));
+        }
+        Ok(Self(handle))
+    }
+}
+
+impl Drop for LearningFileGuard {
+    fn drop(&mut self) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn ReleaseMutex(handle: *mut std::ffi::c_void) -> i32;
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        }
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
 /// A word must be typed this many times before it is suggested, so a single
 /// typo never becomes a suggestion.
 const MIN_COUNT_TO_SUGGEST: u32 = 2;
@@ -464,7 +523,14 @@ impl WordMemory {
             if let Some(victim) = self
                 .counts
                 .iter()
-                .min_by_key(|(w, &c)| (c, std::cmp::Reverse(w.len())))
+                // Equal counts and lengths need a stable tie-breaker, or the
+                // randomized HashMap iteration order discards a different
+                // word in every run of the same learning sequence.
+                .min_by(|(a, &ca), (b, &cb)| {
+                    ca.cmp(&cb)
+                        .then_with(|| b.len().cmp(&a.len()))
+                        .then_with(|| a.cmp(b))
+                })
                 .map(|(w, _)| w.clone())
             {
                 self.counts.remove(&victim);
@@ -575,6 +641,10 @@ pub fn learn(word: &str) {
 pub fn flush() {
     let Ok(mut g) = MEMORY.lock() else { return };
     let Some(st) = g.as_mut() else { return };
+    let Ok(_file_guard) = LearningFileGuard::acquire(&st.path) else {
+        // Do not clear unsaved data when the other process is resetting.
+        return;
+    };
     refresh_reset(st);
     if st.unsaved == 0 {
         return;
@@ -602,12 +672,18 @@ pub fn flush() {
 
 /// Forget every remembered word and delete the file at `path`.
 pub fn forget_all(path: &std::path::Path) -> std::io::Result<()> {
+    let mut memory = MEMORY
+        .lock()
+        .map_err(|_| std::io::Error::other("learned-word memory lock poisoned"))?;
+    let _file_guard = LearningFileGuard::acquire(path)?;
     let revision = format!("{}-{:?}", std::process::id(), std::time::SystemTime::now());
     crate::storage::write_atomic(&path.with_extension("reset"), revision.as_bytes())?;
-    if let Ok(mut g) = MEMORY.lock() {
-        if let Some(st) = g.as_mut() {
+    if let Some(st) = memory.as_mut() {
+        if st.path == path {
             st.memory = WordMemory::default();
             st.unsaved = 0;
+            st.reset_revision = revision.into_bytes();
+            st.file_known = false;
         }
     }
     match std::fs::remove_file(path) {
@@ -712,6 +788,31 @@ mod tests {
     }
 
     #[test]
+    fn tied_word_eviction_is_independent_of_hashmap_order() {
+        // More than MAX_WORDS equally common, equally long words previously
+        // evicted arbitrary entries due to HashMap's per-run random seed.
+        let words: Vec<String> = (0..MAX_WORDS + 1)
+            .map(|i| {
+                format!("{i:05}")
+                    .bytes()
+                    .map(|digit| (b'a' + digit - b'0') as char)
+                    .collect()
+            })
+            .collect();
+        let mut ascending = WordMemory::default();
+        let mut descending = WordMemory::default();
+        for word in &words {
+            ascending.learn(word);
+        }
+        for word in words.iter().rev() {
+            descending.learn(word);
+        }
+        assert_eq!(ascending.counts, descending.counts);
+        assert_eq!(ascending.len(), MAX_WORDS);
+        assert!(!ascending.counts.contains_key("aaaaa"));
+    }
+
+    #[test]
     fn word_memory_round_trips_as_json() {
         let mut m = WordMemory::default();
         m.learn("keyboard");
@@ -765,6 +866,32 @@ mod tests {
 #[cfg(test)]
 mod audit_regressions {
     use super::*;
+
+    #[test]
+    fn settings_and_engine_serialize_learning_file_mutations() {
+        let path = std::env::temp_dir().join(format!(
+            "rc-word-lock-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let first = LearningFileGuard::acquire(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let contender = std::thread::spawn(move || {
+            let acquired = LearningFileGuard::acquire(&path).is_ok();
+            tx.send(acquired).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(60))
+                .is_err(),
+            "a second process must not write while the first holds the mutex"
+        );
+        drop(first);
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+            "the lock must be released when the first writer finishes"
+        );
+        contender.join().unwrap();
+    }
 
     #[test]
     fn another_process_can_forget_even_unsaved_words() {

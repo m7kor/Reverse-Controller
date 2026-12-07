@@ -5511,16 +5511,16 @@ impl SettingsApp {
                 row(
                     ui,
                     lang,
-                    &format!("{}: {learned}", t("Words remembered", "كلمات محفوظة", lang)),
+                    &format!(
+                        "{}: {learned}",
+                        t("Words saved on disk", "كلمات محفوظة على القرص", lang)
+                    ),
                     "",
                     |ui| {
-                        if ui
-                            .add_enabled(
-                                learned > 0,
-                                egui::Button::new(t("Forget all", "حذف الكل", lang)),
-                            )
-                            .clicked()
-                        {
+                        // Settings runs in a separate process. The live engine
+                        // can have unsaved learned words even when its on-disk
+                        // count is zero; always allow a reset request.
+                        if ui.button(t("Forget all", "حذف الكل", lang)).clicked() {
                             self.confirm = Some(Confirm::ForgetWords);
                         }
                     },

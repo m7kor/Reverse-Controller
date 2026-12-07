@@ -100,7 +100,15 @@ pub fn recover_pending_install_files_with(
         for item in entries.iter().rev() {
             if item.existed {
                 let original = std::fs::read(recovery.join(&item.backup))?;
-                write_atomic(&item.path, &original)?;
+                // Recovery is deliberately idempotent. Replacing an already
+                // restored executable can fail while another process has it
+                // open, and needlessly modifies an otherwise clean install.
+                let already_restored = std::fs::read(&item.path)
+                    .map(|current| current == original)
+                    .unwrap_or(false);
+                if !already_restored {
+                    write_atomic(&item.path, &original)?;
+                }
             } else {
                 match std::fs::remove_file(&item.path) {
                     Ok(()) => {}
@@ -506,6 +514,36 @@ mod install_transaction_regressions {
         assert_eq!(std::fs::read(&files[0].0).unwrap(), b"old program");
         assert!(!files[1].0.exists());
         assert!(!recovery.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_does_not_replace_an_already_restored_locked_executable() {
+        let (dir, files) = setup("locked-already-restored");
+        let recovery = dir.join(".install-recovery-locked");
+        std::fs::create_dir(&recovery).unwrap();
+        write_atomic(&recovery.join("0.before"), b"old program").unwrap();
+        let journal = vec![InstallJournalEntry {
+            path: files[0].0.clone(),
+            backup: "0.before".into(),
+            existed: true,
+        }];
+        write_atomic(
+            &recovery.join("journal.json"),
+            &serde_json::to_vec(&journal).unwrap(),
+        )
+        .unwrap();
+        // Reading is permitted, but replacing the file requires DELETE
+        // sharing and fails while this handle is alive.
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&files[0].0)
+            .unwrap();
+        recover_pending_install_files(&dir).unwrap();
+        assert_eq!(std::fs::read(&files[0].0).unwrap(), b"old program");
+        assert!(!recovery.exists());
+        drop(locked);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

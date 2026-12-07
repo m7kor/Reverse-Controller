@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [Unreleased — v2.0.4-rc.1] — local engineering candidate
+
+### Reliability and privacy repairs
+- Fix the keyboard overlay's ghost-grey rectangle after hiding: remove the independent DWM Acrylic backdrop from its transparent eframe window, cloak it before asynchronous hide, serialize visibility transitions, and reconcile them on the window thread.
+- Add native Win32 regression coverage for transparency, Topmost/NoActivate/tool-window styles, and 32 consecutive show/hide cycles.
+- Align the optional signed accessibility build with administrator-account launch preference using highestAvailable, while reporting actual Windows TokenUIAccess permission in --doctor.
+- Serialize mouse button injection with OS acknowledgement, track failed releases independently from active owners, and reconcile watchdog epochs to avoid stuck or phantom mouse clicks after cleanup races.
+- Detect failed key injection and rejected key-up events, preserve pending cleanup without leaking a reference count, and retry pending releases without disturbing active holders.
+- Repeat emergency input cleanup while the input loop remains stalled, rather than assuming an initial UIPI-denied attempt succeeded.
+- Allow users to forget learned words even if the settings process has not yet seen a disk save. Serialize the reset-marker and memory-file changes across processes, so a new-generation flush cannot be deleted by a concurrent reset.
+- Make learned-word capacity eviction deterministic for equal-ranked words.
+- Stop the installed instance before replaying an interrupted installation, and avoid replacing an already-correct executable held open by another process.
+- Keep uninstall registration until startup cleanup and all file removals succeed; preserve the old uninstall path when a tombstone cleanup fails.
+- Report failed launch attempts instead of silently exiting, and do not misclassify inaccessible legacy scheduled tasks as absent.
+
+### Release status
+- **Not published.** This is a local release candidate, not an assertion that all bugs are eliminated.
+- Remaining manual acceptance includes administrator UAC, multiple Windows users, physical controllers, multi-monitor DPI and reboot-time cleanup; tasks belonging to other users require a documented machine-wide cleanup strategy.
+
 ## [v2.0.3] — 2026-12-06
 
 ### Fixed

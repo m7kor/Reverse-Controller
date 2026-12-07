@@ -661,6 +661,12 @@ pub fn install() -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
     crate::file_security::protect_install_path(dir)
         .map_err(|e| format!("could not secure install directory: {e}"))?;
+    // A previous interrupted transaction can have the installed EXE locked
+    // open. Stop that *specific* process before replaying the recovery
+    // journal, not after: replay itself may need to replace that EXE.
+    if !same_file(&me, &target) {
+        stop_running_copy(std::slice::from_ref(&target))?;
+    }
     crate::storage::recover_pending_install_files_with(dir, |raw| {
         let metadata: InstallRecoveryMetadata =
             serde_json::from_slice(raw).map_err(std::io::Error::other)?;
@@ -687,7 +693,6 @@ pub fn install() -> Result<PathBuf, String> {
         .map_err(|error| format!("could not stage recovery metadata: {error}"))?;
     let mut payloads = Vec::new();
     if !same_file(&me, &target) {
-        stop_running_copy(std::slice::from_ref(&target))?;
         // The current image is read completely before touching the installed image.
         payloads.push((
             target.clone(),
@@ -790,7 +795,14 @@ fn remove_dir_tree(dir: &Path) -> std::io::Result<()> {
         };
         deleted.or_else(|_| schedule_removal_on_restart(path))
     }
-    remove_one(&retired_directory)
+    let result = remove_one(&retired_directory);
+    if result.is_err() && !dir.exists() && retired_directory.exists() {
+        // Restore the original uninstall entry's executable path when a
+        // cleanup fails after retirement. Deferred delete requests still
+        // refer to the abandoned tombstone, never to this restored path.
+        let _ = std::fs::rename(&retired_directory, dir);
+    }
+    result
 }
 
 /// Rename a path before scheduling a pending delete so future installations
@@ -895,13 +907,12 @@ fn cleanup_legacy_install(me: &Path, target: &Path) {
 }
 
 /// Start the installed copy of the program.
-fn launch(exe: &Path) {
-    if let Err(error) = crate::platform::spawn_program(exe, &[]) {
-        crate::platform::log_debug(&format!(
-            "[install] could not start {}: {error}",
-            exe.display()
-        ));
-    }
+fn launch(exe: &Path) -> Result<(), String> {
+    crate::platform::spawn_program(exe, &[]).map_err(|error| {
+        let detail = format!("could not start {}: {error}", exe.display());
+        crate::platform::log_debug(&format!("[install] {detail}"));
+        detail
+    })
 }
 
 /// At start-up: offer to install (or update) when running a downloaded copy.
@@ -916,8 +927,17 @@ pub fn offer_on_launch() -> bool {
     match installed {
         Some(path) if installed_version().as_deref() == Some(version) => {
             // Same version already installed: just use that copy.
-            launch(&path);
-            true
+            match launch(&path) {
+                Ok(()) => true,
+                Err(error) => {
+                    message(
+                        &format!("Installed copy could not be launched: {error}. This downloaded copy will run instead."),
+                        &format!("تعذر تشغيل النسخة المثبتة: {error}. سيتم تشغيل النسخة المحمولة بدلاً منها."),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                    false
+                }
+            }
         }
         Some(_) => {
             let answer = message(
@@ -989,7 +1009,12 @@ pub fn install_command() {
     match install() {
         Ok(path) => {
             println!("Installed to {}", path.display());
-            launch(&path);
+            if let Err(error) = launch(&path) {
+                eprintln!(
+                    "Installation finished but the application could not be started: {error}"
+                );
+                std::process::exit(1);
+            }
         }
         Err(error) => {
             message(
@@ -1004,6 +1029,20 @@ pub fn install_command() {
 }
 
 /// `--uninstall [--quiet]`: what Windows "Installed apps" runs.
+fn fail_uninstall(quiet: bool, failures: &[String]) -> ! {
+    let details = failures.join("; ");
+    crate::platform::log_debug(&format!("[install] uninstall incomplete: {details}"));
+    if !quiet {
+        message(
+            &format!("Some parts could not be removed: {details}"),
+            &format!("لم تكتمل إزالة بعض الأجزاء: {details}"),
+            MB_OK | MB_ICONWARNING,
+        );
+    }
+    eprintln!("Uninstall incomplete: {details}");
+    std::process::exit(1);
+}
+
 pub fn uninstall_command(quiet: bool) {
     if !quiet {
         let answer = message(
@@ -1075,6 +1114,11 @@ pub fn uninstall_command(quiet: bool) {
     if let Err(error) = crate::platform::restore_windows_gamepad_navigation_checked() {
         failures.push(format!("Windows gamepad navigation restore: {error}"));
     }
+    if !failures.is_empty() {
+        // Do not remove files or uninstall registration while any startup or
+        // Windows-state cleanup failed. Leave the installed retry path intact.
+        fail_uninstall(quiet, &failures);
+    }
     // The machine-wide input setting is intentionally left untouched: older
     // builds did not preserve its original value, so ownership is unknown.
     for shortcut in [start_menu_shortcut(), legacy_start_menu_shortcut()]
@@ -1088,13 +1132,8 @@ pub fn uninstall_command(quiet: bool) {
             _ => {}
         }
     }
-    unsafe {
-        for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
-            let status = RegDeleteTreeW(root, wide(UNINSTALL_KEY).as_ptr());
-            if status != 0 && status != 2 && status != 3 {
-                failures.push(format!("uninstall registration: Windows error {status}"));
-            }
-        }
+    if !failures.is_empty() {
+        fail_uninstall(quiet, &failures);
     }
     // The running program cannot delete itself: it and its folder are removed
     // at the next restart. Other folders go straight away.
@@ -1107,17 +1146,21 @@ pub fn uninstall_command(quiet: bool) {
         }
     }
     if !failures.is_empty() {
-        let details = failures.join("; ");
-        crate::platform::log_debug(&format!("[install] uninstall incomplete: {details}"));
-        if !quiet {
-            message(
-                &format!("Some parts could not be removed: {details}"),
-                &format!("لم تكتمل إزالة بعض الأجزاء: {details}"),
-                MB_OK | MB_ICONWARNING,
-            );
+        // On failure, preserve the uninstall registration for a retry.
+        fail_uninstall(quiet, &failures);
+    }
+    // Only forget how to uninstall after all installation files have either
+    // been deleted or have a confirmed delayed-delete request.
+    unsafe {
+        for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+            let status = RegDeleteTreeW(root, wide(UNINSTALL_KEY).as_ptr());
+            if status != 0 && status != 2 && status != 3 {
+                failures.push(format!("uninstall registration: Windows error {status}"));
+            }
         }
-        eprintln!("Uninstall incomplete: {details}");
-        std::process::exit(1);
+    }
+    if !failures.is_empty() {
+        fail_uninstall(quiet, &failures);
     }
     if !quiet {
         message(

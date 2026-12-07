@@ -313,6 +313,9 @@ static KEY_EPOCH: AtomicU64 = AtomicU64::new(0);
 static CLEANING_KEYS: AtomicBool = AtomicBool::new(false);
 static KEY_DISPATCH: Mutex<()> = Mutex::new(());
 static HELD_VKS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
+// A failed OS key-up is not a logical holder: otherwise a later down/up pair
+// only increments and decrements a ghost reference forever.
+static PENDING_KEY_UP: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
 
 #[cfg(test)]
 fn mark_held(vk: u16) {
@@ -335,15 +338,48 @@ pub fn release_held_keys() {
     if CLEANING_KEYS.swap(true, Ordering::SeqCst) {
         return;
     }
+    // Normal cleanup can serialize against in-flight key injection. If this
+    // is a panic in the thread already holding the dispatcher, try_lock
+    // avoids deadlocking the panic hook and the epoch still invalidates the
+    // interrupted owner's bookkeeping.
+    let _dispatch = KEY_DISPATCH.try_lock().ok();
     KEY_EPOCH.fetch_add(1, Ordering::SeqCst);
     for (vk, slot) in HELD_VKS.iter().enumerate() {
-        if slot.swap(0, Ordering::SeqCst) != 0 {
+        let pending = &PENDING_KEY_UP[vk];
+        if slot.load(Ordering::SeqCst) != 0 || pending.load(Ordering::SeqCst) {
             if let Some(key) = key_from_vk(vk as u16) {
-                send_key_up(key);
+                if send_key_up(key) {
+                    slot.store(0, Ordering::SeqCst);
+                    pending.store(false, Ordering::SeqCst);
+                } else {
+                    slot.store(0, Ordering::SeqCst);
+                    pending.store(true, Ordering::SeqCst);
+                }
             }
         }
     }
     CLEANING_KEYS.store(false, Ordering::SeqCst);
+}
+
+/// Periodic low-cost retry for key-up events that Windows rejected while an
+/// elevated or protected desktop had focus. Never releases an active owner.
+pub fn retry_pending_key_releases() {
+    let _dispatch = match KEY_DISPATCH.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poison)) => poison.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+    if CLEANING_KEYS.load(Ordering::SeqCst) {
+        return;
+    }
+    for (vk, pending) in PENDING_KEY_UP.iter().enumerate() {
+        if pending.load(Ordering::SeqCst)
+            && HELD_VKS[vk].load(Ordering::SeqCst) == 0
+            && key_from_vk(vk as u16).is_some_and(send_key_up)
+        {
+            pending.store(false, Ordering::SeqCst);
+        }
+    }
 }
 
 fn key_down_input(key: Key) -> w32::INPUT {
@@ -355,13 +391,60 @@ fn key_down_input(key: Key) -> w32::INPUT {
     w32::key_input(key.vk(), w32::map_vk_to_scancode(key.vk()), flags)
 }
 
-fn send_key_up(key: Key) {
+fn send_key_up(key: Key) -> bool {
     let vk = key.vk();
     let mut flags = w32::KEYEVENTF_KEYUP;
     if key.is_extended() {
         flags |= w32::KEYEVENTF_EXTENDEDKEY;
     }
-    w32::send_inputs(&[w32::key_input(vk, w32::map_vk_to_scancode(vk), flags)]);
+    w32::send_inputs(&[w32::key_input(vk, w32::map_vk_to_scancode(vk), flags)]) == 1
+}
+
+/// Requires KEY_DISPATCH to be held in production. Record ownership only for
+/// successfully injected events; keep the last owner if Windows rejects UP.
+fn apply_key_transition(
+    slot: &AtomicU32,
+    pending: &AtomicBool,
+    up: bool,
+    mut inject: impl FnMut(bool) -> bool,
+) -> bool {
+    if up {
+        match slot.load(Ordering::SeqCst) {
+            0 => true,
+            1 => {
+                let delivered = inject(true);
+                let _ = slot.compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst);
+                pending.store(!delivered, Ordering::SeqCst);
+                delivered
+            }
+            _ => {
+                // Emergency cleanup may clear the slot while a caller holds
+                // the dispatch lock; never underflow to u32::MAX.
+                let _ = slot.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                    n.checked_sub(1).filter(|&remaining| remaining > 0)
+                });
+                true
+            }
+        }
+    } else if slot.load(Ordering::SeqCst) == 0 {
+        if pending.load(Ordering::SeqCst) {
+            if !inject(true) {
+                return false;
+            }
+            pending.store(false, Ordering::SeqCst);
+        }
+        if inject(false) {
+            slot.store(1, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    } else {
+        let _ = slot.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            (n != 0).then_some(n.saturating_add(1))
+        });
+        true
+    }
 }
 
 /// Tracks how many bindings currently hold each virtual key down, so a release
@@ -413,32 +496,33 @@ impl KeyPresser {
         }
     }
 
-    fn send_key(&self, key: Key, up: bool) {
+    fn send_key(&self, key: Key, up: bool) -> bool {
         // Serialize the ownership transition and its OS event across pressers.
         // Emergency cleanup still drains the atomics without taking this lock.
         let _dispatch = KEY_DISPATCH.lock().unwrap_or_else(|e| e.into_inner());
         if CLEANING_KEYS.load(Ordering::SeqCst) || self.epoch != KEY_EPOCH.load(Ordering::SeqCst) {
-            return;
+            return false;
         }
         let slot = &HELD_VKS[key.vk() as usize];
-        if up {
-            if slot.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)) == Ok(1)
-            {
-                send_key_up(key);
+        let pending = &PENDING_KEY_UP[key.vk() as usize];
+        let delivered = apply_key_transition(slot, pending, up, |up| {
+            if up {
+                send_key_up(key)
+            } else {
+                w32::send_inputs(&[key_down_input(key)]) == 1
             }
-        } else if slot.fetch_add(1, Ordering::SeqCst) == 0 {
-            w32::send_inputs(&[key_down_input(key)]);
-        }
-        if self.epoch != KEY_EPOCH.load(Ordering::SeqCst) {
+        });
+        if self.epoch != KEY_EPOCH.load(Ordering::SeqCst) && send_key_up(key) {
             slot.store(0, Ordering::SeqCst);
-            send_key_up(key);
+            pending.store(false, Ordering::SeqCst);
         }
+        delivered
     }
 
     pub fn down(&mut self, key: Key) {
         self.synchronize_epoch();
-        if count_press(&mut self.down, key.vk()) {
-            self.send_key(key, false);
+        if count_press(&mut self.down, key.vk()) && !self.send_key(key, false) {
+            count_release(&mut self.down, key.vk());
         }
     }
 
@@ -697,6 +781,48 @@ fn key_from_vk(vk: u16) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_key_down_does_not_create_a_phantom_owner() {
+        let slot = AtomicU32::new(0);
+        let pending = AtomicBool::new(false);
+        assert!(!apply_key_transition(&slot, &pending, false, |_| false));
+        assert_eq!(slot.load(Ordering::SeqCst), 0);
+        assert!(apply_key_transition(&slot, &pending, false, |_| true));
+        assert_eq!(slot.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn failed_key_up_remains_releasable_and_shared_owners_are_preserved() {
+        let slot = AtomicU32::new(0);
+        let pending = AtomicBool::new(false);
+        assert!(apply_key_transition(&slot, &pending, false, |_| true));
+        assert!(apply_key_transition(&slot, &pending, false, |_| panic!(
+            "no second physical DOWN"
+        )));
+        assert_eq!(slot.load(Ordering::SeqCst), 2);
+        assert!(apply_key_transition(&slot, &pending, true, |_| panic!(
+            "another owner holds the key"
+        )));
+        assert_eq!(slot.load(Ordering::SeqCst), 1);
+        assert!(!apply_key_transition(&slot, &pending, true, |_| false));
+        assert_eq!(slot.load(Ordering::SeqCst), 0);
+        assert!(pending.load(Ordering::SeqCst));
+        let mut events = Vec::new();
+        assert!(apply_key_transition(&slot, &pending, false, |up| {
+            events.push(up);
+            true
+        }));
+        assert_eq!(
+            events,
+            vec![true, false],
+            "retry stale UP before a fresh DOWN"
+        );
+        assert_eq!(slot.load(Ordering::SeqCst), 1);
+        assert!(apply_key_transition(&slot, &pending, true, |_| true));
+        assert_eq!(slot.load(Ordering::SeqCst), 0);
+        assert!(!pending.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn a_shared_key_is_released_only_when_the_last_holder_lets_go() {

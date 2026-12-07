@@ -1275,6 +1275,20 @@ pub fn set_window_visible(title: &str, visible: bool) -> bool {
         if hwnd.is_null() {
             return false;
         }
+        // Keep the compositor from presenting a retained frame (or its
+        // system backdrop) while ShowWindowAsync waits on the overlay thread.
+        // Cloaking is independent of the Win32 WS_VISIBLE flag, and must be
+        // lifted again when the window reopens.
+        const DWMWA_CLOAK: u32 = 13;
+        let cloak: BOOL = if visible { 0 } else { 1 };
+        if !visible {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK,
+                &cloak as *const _ as *const c_void,
+                std::mem::size_of::<BOOL>() as DWORD,
+            );
+        }
         let cmd = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
         if async_flag(hwnd) != 0 {
             ShowWindowAsync(hwnd, cmd);
@@ -1282,6 +1296,12 @@ pub fn set_window_visible(title: &str, visible: bool) -> bool {
             ShowWindow(hwnd, cmd);
         }
         if visible {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK,
+                &cloak as *const _ as *const c_void,
+                std::mem::size_of::<BOOL>() as DWORD,
+            );
             let cur_parent = GetWindowLongPtrW(hwnd, -8 /* GWLP_HWNDPARENT */);
             if cur_parent != 0 {
                 SetWindowLongPtrW(hwnd, -8, 0);
@@ -1313,7 +1333,12 @@ extern "system" {
 
 /// Force a window (found by exact title) to be a topmost, tool, no-activate
 /// overlay so clicking its keys never steals focus from the target app.
-pub fn enforce_overlay_style(title: &str, backdrop: bool) -> bool {
+///
+/// The renderer already owns the alpha channel for the rounded keyboard
+/// panel. A DWM Acrylic system backdrop adds an *independent, opaque window-
+/// sized surface*, which can survive a delayed asynchronous hide as a grey
+/// rectangle. It must never be applied to this per-pixel transparent overlay.
+pub fn enforce_overlay_style(title: &str, _backdrop: bool) -> bool {
     unsafe {
         let hwnd = find_target_hwnd(title);
         if hwnd.is_null() {
@@ -1351,18 +1376,19 @@ pub fn enforce_overlay_style(title: &str, backdrop: bool) -> bool {
             &dark_mode as *const _ as *const c_void,
             std::mem::size_of::<BOOL>() as DWORD,
         );
-        // The keyboard is a rounded acrylic panel. The radial menu is round, so
-        // it gets neither a backdrop nor window corners: either would paint a
-        // grey square behind the circle.
-        let corner_round: u32 = if backdrop { 2 } else { 1 }; // DWMWCP_ROUND / DONOTROUND
+        // eframe paints rounded corners itself; DWM's own opaque rounded
+        // frame is separate from the alpha-composited keyboard graphics.
+        let corner_round: u32 = 1; // DWMWCP_DONOTROUND
         let _ = DwmSetWindowAttribute(
             hwnd,
             33, // DWMWA_WINDOW_CORNER_PREFERENCE
             &corner_round as *const _ as *const c_void,
             std::mem::size_of::<u32>() as DWORD,
         );
-        // DWMWA_SYSTEMBACKDROP_TYPE = 38: DWMSBT_TRANSIENTWINDOW (acrylic) = 3, DWMSBT_NONE = 1
-        let backdrop_type: u32 = if backdrop { 3 } else { 1 };
+        // DWMWA_SYSTEMBACKDROP_TYPE = 38: DWMSBT_NONE = 1.
+        // In particular, NEVER use DWMSBT_TRANSIENTWINDOW (Desktop Acrylic)
+        // with eframe's .with_transparent(true) native window.
+        let backdrop_type: u32 = 1;
         let _ = DwmSetWindowAttribute(
             hwnd,
             38, // DWMWA_SYSTEMBACKDROP_TYPE
@@ -1370,6 +1396,145 @@ pub fn enforce_overlay_style(title: &str, backdrop: bool) -> bool {
             std::mem::size_of::<u32>() as DWORD,
         );
         true
+    }
+}
+
+#[cfg(test)]
+mod overlay_composition_regressions {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static NEXT_TITLE: AtomicU32 = AtomicU32::new(1);
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateWindowExW(
+            ex_style: DWORD,
+            class: *const u16,
+            title: *const u16,
+            style: DWORD,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            parent: HWND,
+            menu: HWND,
+            instance: HINSTANCE,
+            param: *mut c_void,
+        ) -> HWND;
+        fn DestroyWindow(hwnd: HWND) -> BOOL;
+        fn IsWindowVisible(hwnd: HWND) -> BOOL;
+    }
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(
+            hwnd: HWND,
+            attribute: DWORD,
+            value: *mut c_void,
+            size: DWORD,
+        ) -> i32;
+    }
+
+    struct TestWindow(HWND);
+    impl Drop for TestWindow {
+        fn drop(&mut self) {
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    #[test]
+    fn transparent_window_has_no_acrylic_and_hide_removes_its_dwm_surface() {
+        let title = format!(
+            "RC-overlay-compositor-test-{}-{}",
+            std::process::id(),
+            NEXT_TITLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0x0008_0000, // WS_EX_LAYERED: same transparency class as the overlay
+                to_wide("STATIC").as_ptr(),
+                to_wide(&title).as_ptr(),
+                0x8000_0000 | 0x1000_0000, // WS_POPUP | WS_VISIBLE
+                0,
+                0,
+                180,
+                100,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(!hwnd.is_null(), "test window must be created");
+        let _window = TestWindow(hwnd);
+        assert!(enforce_overlay_style(&title, true));
+        let exstyle = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+        assert_ne!(exstyle & WS_EX_TOPMOST, 0, "overlay must stay topmost");
+        assert_ne!(
+            exstyle & WS_EX_TOOLWINDOW,
+            0,
+            "overlay is not a taskbar window"
+        );
+        assert_ne!(
+            exstyle & WS_EX_NOACTIVATE,
+            0,
+            "typing focus must be preserved"
+        );
+        assert_eq!(
+            exstyle & 0x0004_0000,
+            0,
+            "overlay must not be an app window"
+        );
+        let mut backdrop: u32 = 0;
+        let backdrop_hr = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                38, // DWMWA_SYSTEMBACKDROP_TYPE
+                &mut backdrop as *mut _ as *mut c_void,
+                std::mem::size_of::<u32>() as DWORD,
+            )
+        };
+        if backdrop_hr == 0 {
+            assert_eq!(backdrop, 1, "transparent overlays must never have Acrylic");
+        }
+
+        assert!(set_window_visible(&title, false));
+        assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
+        let mut cloaked: u32 = 0;
+        let cloak_hr = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                14, // DWMWA_CLOAKED (read-only counterpart to DWMWA_CLOAK)
+                &mut cloaked as *mut _ as *mut c_void,
+                std::mem::size_of::<u32>() as DWORD,
+            )
+        };
+        if cloak_hr == 0 {
+            assert_ne!(cloaked, 0, "hidden window must be cloaked");
+        }
+
+        assert!(set_window_visible(&title, true));
+        assert_ne!(unsafe { IsWindowVisible(hwnd) }, 0);
+        if cloak_hr == 0 {
+            let hr = unsafe {
+                DwmGetWindowAttribute(
+                    hwnd,
+                    14,
+                    &mut cloaked as *mut _ as *mut c_void,
+                    std::mem::size_of::<u32>() as DWORD,
+                )
+            };
+            assert_eq!(hr, 0);
+            assert_eq!(cloaked, 0, "shown window must be uncloaked");
+        }
+        // Exercise the exact lifecycle repeatedly: repeated asynchronous
+        // transitions previously left a window-sized composited rectangle.
+        for _ in 0..32 {
+            assert!(set_window_visible(&title, false));
+            assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
+            assert!(set_window_visible(&title, true));
+            assert_ne!(unsafe { IsWindowVisible(hwnd) }, 0);
+        }
     }
 }
 

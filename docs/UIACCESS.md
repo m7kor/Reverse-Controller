@@ -4,6 +4,48 @@ The ordinary portable build has normal HWND_TOPMOST behaviour. That does not
 guarantee placement above Start, Search, or other protected shell surfaces.
 Running as administrator alone is not an implementation of UIAccess.
 
+## Overlay architecture and privileges
+
+Reverse Controller has two related but separate responsibilities:
+
+1. **Controller input and Windows automation:** the normal installed app
+   continues to request administrator rights for input to applications that
+   are themselves elevated, as the user expects. The portable build
+   remains supported.
+2. **A trusted accessibility keyboard overlay:** it uses a per-pixel
+   transparent `WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE` window,
+   with no separate DWM Acrylic system backdrop. Show/hide transitions are
+   serialized, the overlay is cloaked when hidden, and the keyboard
+   renderer draws its own rounded panel. These rules apply to ordinary
+   unsigned builds too and target the ghost-grey-background defect.
+
+If a **signed and protected** UIAccess-enabled build is used, Windows may
+permit the keyboard to remain available above protected shell surfaces
+such as Start and Search. This is closer to an accessibility keyboard; it
+does **not** turn the project into the built-in Windows Touch Keyboard, TSF
+input processor, a SYSTEM process, or a separate desktop. Replacing the
+operating-system keyboard requires a distinct Windows input integration
+project and does not follow from running this program as administrator.
+
+**Never** attempt to bypass UAC, disable secure desktop, or silently
+install a trusted root certificate. The normal unsigned EXE is not
+UIAccess-capable. The `--doctor` report shows the actual `TokenUIAccess`
+value, not a build-time assumption.
+
+The optional accessibility build now requests highestAvailable alongside
+uiAccess=true; this keeps the administrator-launch preference for admin
+accounts. UIAccess is still granted only after signature and location
+validation, not by elevation alone.
+
+**Bootstrap limitation:** a uiAccess=true binary cannot be treated as a
+regular self-installer launched from Downloads. Windows may reject running
+the executable in a user-writable location before it can install itself.
+A production package needs a **separate standard signed installer** that
+copies the verified accessibility binary to Program Files with consent.
+Only then can the protected UIAccess binary be started. Until the certificate
+and secure bootstrapper exist and pass Windows 10/11 acceptance, the regular
+non-UIAccess EXE and portable ZIP remain the supported distributions.
+
 The opt-in `ui-access` feature embeds a Windows accessibility manifest. This
 application provides an on-screen keyboard and controller input for desktop
 accessibility. Windows must also trust its Authenticode signature, and it must
@@ -23,8 +65,9 @@ accepts `-UiAccess`, `-CertificateThumbprint`, `-TimestampUrl`, and optionally
 `-SignToolPath`. It signs the packaged copy, requires a trusted timestamped
 signature, verifies it, and only then creates its checksums and ZIP. It does not
 create certificates, change trust stores, or change Windows security policies.
-Install that signed package using its normal installer, and confirm the runtime
-log reports `ui_access=true`. Accept Start/Search placement and preserved typing
+Install the signed executable with a separate elevated bootstrapper under
+Program Files, then confirm the actual TokenUIAccess value using --doctor.
+Accept Start/Search placement and preserved typing
 focus on Windows 10/11 before publishing. Do not expect access to the secure UAC
 desktop or logon screen.
 

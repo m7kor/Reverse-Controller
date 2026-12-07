@@ -24,7 +24,12 @@ fn main() {
     // Authenticode signature and installation in a protected location.
     if std::env::var_os("CARGO_FEATURE_UI_ACCESS").is_some() {
         println!("cargo:rustc-link-arg-bin=reverse-controller=/MANIFEST:EMBED,ID=1");
-        println!("cargo:rustc-link-arg-bin=reverse-controller=/MANIFESTUAC:level='asInvoker' uiAccess='true'");
+        // Windows can grant this requested accessibility token only when
+        // the executable is Authenticode-signed and installed securely.
+        // For administrator accounts, highestAvailable also matches our
+        // existing normal-launch elevation policy. It is not SYSTEM and
+        // does not enable the secure UAC or sign-in desktop.
+        println!("cargo:rustc-link-arg-bin=reverse-controller=/MANIFESTUAC:level='highestAvailable' uiAccess='true'");
     }
     let Some(rc) = find_rc() else {
         println!("cargo:warning=rc.exe (Windows SDK) not found; building without the app icon");
@@ -36,8 +41,7 @@ fn main() {
             .join("assets")
             .join("icon.ico");
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
-    let mut parts: Vec<u32> = version.split('.').map(|p| p.parse().unwrap_or(0)).collect();
-    parts.resize(4, 0);
+    let parts = win32_version_components(&version);
     let commas = parts
         .iter()
         .map(u32::to_string)
@@ -90,6 +94,28 @@ END
         println!("cargo:rustc-link-arg-bins={}", res_file.display());
     } else {
         println!("cargo:warning=rc.exe failed; building without the app icon");
+    }
+}
+
+// The Windows VERSIONINFO numeric fields must contain only decimal
+// components. A Cargo prerelease (e.g. 2.0.4-rc.1) is still a 2.0.4 build,
+// not 2.0.0: never parse its patch field as a whole semver identifier.
+fn win32_version_components(version: &str) -> [u32; 4] {
+    let core = version.split_once('-').map_or(version, |(core, _)| core);
+    let mut parts = [0; 4];
+    for (out, component) in parts.iter_mut().zip(core.split('.')) {
+        *out = component.parse().unwrap_or(0);
+    }
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn prerelease_version_keeps_its_numeric_patch_value() {
+        assert_eq!(win32_version_components("2.0.4-rc.1"), [2, 0, 4, 0]);
+        assert_eq!(win32_version_components("2.0.3"), [2, 0, 3, 0]);
     }
 }
 

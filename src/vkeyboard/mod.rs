@@ -44,6 +44,24 @@ pub enum OverlayMode {
 
 static OVERLAY_MODE: AtomicU8 = AtomicU8::new(0); // 0 = Keyboard, 1 = RadialMenu
 static EGUI_CTX: Mutex<Option<egui::Context>> = Mutex::new(None);
+// Show and hide can arrive from the controller thread, text watcher, or the
+// eframe window thread. The native calls are async across threads; without
+// this lock an old UI frame could re-show the window after the user closed it.
+static VISIBILITY_LOCK: Mutex<()> = Mutex::new(());
+
+fn reconcile_native_visibility(flag: &Arc<AtomicBool>, expected: bool) -> bool {
+    let _guard = VISIBILITY_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if flag.load(Ordering::SeqCst) != expected {
+        return false;
+    }
+    let applied = platform::set_window_visible(WINDOW_TITLE, expected);
+    if !expected {
+        platform::move_window(WINDOW_TITLE, -4000, -4000);
+    }
+    applied
+}
 
 /// Wake up the virtual keyboard UI immediately from any thread.
 pub fn request_vkeyboard_repaint() {
@@ -143,6 +161,9 @@ pub fn opening_origin(
 
 /// Show the on-screen keyboard at its preferred size and place.
 pub fn show_keyboard(flag: &Arc<AtomicBool>) {
+    let _guard = VISIBILITY_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     OVERLAY_MODE.store(0, Ordering::SeqCst);
     SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
     platform::push_foreground();
@@ -173,9 +194,14 @@ pub fn show_keyboard(flag: &Arc<AtomicBool>) {
 
 /// Hide the overlay (keyboard or radial menu).
 pub fn hide_keyboard(flag: &Arc<AtomicBool>) {
-    flag.store(false, Ordering::SeqCst);
-    platform::set_window_visible(WINDOW_TITLE, false);
-    platform::move_window(WINDOW_TITLE, -4000, -4000);
+    {
+        let _guard = VISIBILITY_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        flag.store(false, Ordering::SeqCst);
+        platform::set_window_visible(WINDOW_TITLE, false);
+        platform::move_window(WINDOW_TITLE, -4000, -4000);
+    }
     request_vkeyboard_repaint();
 }
 
@@ -201,6 +227,9 @@ pub fn toggle_radial_menu(flag: Option<Arc<AtomicBool>>) {
             hide_keyboard(&f);
             return;
         } else {
+            let _guard = VISIBILITY_LOCK
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             OVERLAY_MODE.store(1, Ordering::SeqCst);
             SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
             platform::push_foreground();
@@ -507,7 +536,7 @@ impl VKbdApp {
     }
 
     fn hide(&mut self) {
-        self.visible.store(false, Ordering::SeqCst);
+        hide_keyboard(&self.visible);
         self.reset_transient();
     }
 
@@ -574,6 +603,9 @@ impl VKbdApp {
             ctx.request_repaint();
         }
         if !self.visible.load(Ordering::SeqCst) {
+            // Enforce the hide on the native window's own thread even if a
+            // queued external show arrived after a previous hide.
+            reconcile_native_visibility(&self.visible, false);
             if self.shown || !self.parked {
                 self.reset_transient();
                 self.shown = false;
@@ -923,12 +955,10 @@ impl VKbdApp {
     fn dismiss_overlay(&mut self) {
         // Both calls are async. Hiding *and* parking means the next frame
         // cannot flash the keyboard back at its old spot between them.
-        platform::set_window_visible(WINDOW_TITLE, false);
-        platform::move_window(WINDOW_TITLE, -4000, -4000);
+        hide_keyboard(&self.visible);
         self.parked = true;
         self.shown = false;
         self.sized = (0.0, 0.0);
-        self.visible.store(false, Ordering::SeqCst);
         self.reset_transient();
         // A close/hide that arrived just as the keyboard went away must not
         // fire again and dismiss the next showing in its first frame.
@@ -1607,8 +1637,7 @@ impl eframe::App for VKbdApp {
             // frame yet: otherwise the keyboard could be shown and hidden
             // between two frames and stay on screen.
             if !self.parked {
-                platform::set_window_visible(WINDOW_TITLE, false);
-                platform::move_window(WINDOW_TITLE, -4000, -4000);
+                reconcile_native_visibility(&self.visible, false);
                 self.parked = true;
                 self.shown = false;
                 self.sized = (0.0, 0.0);
@@ -1859,7 +1888,7 @@ impl eframe::App for VKbdApp {
             }
         }
 
-        if !self.shown && want.0 > 0.0 && platform::set_window_visible(WINDOW_TITLE, true) {
+        if !self.shown && want.0 > 0.0 && reconcile_native_visibility(&self.visible, true) {
             self.shown = true;
             // Each time the keyboard appears, optionally start on the cheat sheet.
             self.hints = self.prefs.show_hints_on_open;
