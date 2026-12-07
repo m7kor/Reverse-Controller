@@ -1424,6 +1424,8 @@ mod overlay_composition_regressions {
         ) -> HWND;
         fn DestroyWindow(hwnd: HWND) -> BOOL;
         fn IsWindowVisible(hwnd: HWND) -> BOOL;
+        fn GetWindowThreadProcessId(hwnd: HWND, process_id: *mut DWORD) -> DWORD;
+        fn PostMessageW(hwnd: HWND, msg: DWORD, wparam: usize, lparam: isize) -> BOOL;
     }
     #[link(name = "dwmapi")]
     extern "system" {
@@ -1534,6 +1536,120 @@ mod overlay_composition_regressions {
             assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
             assert!(set_window_visible(&title, true));
             assert_ne!(unsafe { IsWindowVisible(hwnd) }, 0);
+        }
+    }
+
+    /// Opt-in: creates the real eframe/WGPU keyboard on the current desktop.
+    /// Unlike the STATIC-window regression above, these transitions go through
+    /// vkeyboard::hide_keyboard and show_keyboard on the *real* overlay.
+    #[cfg(feature = "gui")]
+    #[test]
+    #[ignore = "interactive desktop test: displays the real keyboard overlay"]
+    fn real_keyboard_cloaks_and_uncloaks_without_ghost_surface() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        let occupied = find_target_hwnd(crate::vkeyboard::WINDOW_TITLE);
+        assert!(
+            occupied.is_null(),
+            "cannot exercise the actual overlay when another instance owns its window"
+        );
+        let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let nav = Arc::new(Mutex::new(crate::vknav::VkNav::default()));
+        let (flag, handle) = crate::vkeyboard::spawn(
+            nav,
+            crate::config::KeyboardPrefs::default(),
+            true,
+            true,
+            running.clone(),
+        );
+        let mut failure: Option<String> = None;
+        let started = Instant::now();
+        let hwnd = loop {
+            let hwnd = find_target_hwnd(crate::vkeyboard::WINDOW_TITLE);
+            if !hwnd.is_null() {
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+                if pid == std::process::id() {
+                    break hwnd;
+                }
+                failure = Some(format!(
+                    "keyboard overlay owned by a different process: {pid}"
+                ));
+                break std::ptr::null_mut();
+            }
+            if started.elapsed() > Duration::from_secs(9) {
+                failure = Some("real keyboard window was not created".to_string());
+                break std::ptr::null_mut();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        if !hwnd.is_null() {
+            for cycle in 0..20 {
+                crate::vkeyboard::hide_keyboard(&flag);
+                let hide_deadline = Instant::now() + Duration::from_millis(1000);
+                let hidden = loop {
+                    let mut cloaked = 0u32;
+                    let result = unsafe {
+                        DwmGetWindowAttribute(
+                            hwnd,
+                            14, // DWMWA_CLOAKED
+                            &mut cloaked as *mut _ as *mut c_void,
+                            std::mem::size_of::<u32>() as DWORD,
+                        )
+                    };
+                    let invisible = unsafe { IsWindowVisible(hwnd) } == 0;
+                    if invisible && result == 0 && cloaked != 0 {
+                        break true;
+                    }
+                    if Instant::now() >= hide_deadline {
+                        break false;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                };
+                if !hidden {
+                    failure = Some(format!(
+                        "cycle {cycle}: hide left the keyboard visible/uncloaked"
+                    ));
+                    break;
+                }
+
+                crate::vkeyboard::show_keyboard(&flag);
+                let show_deadline = Instant::now() + Duration::from_millis(1500);
+                let shown = loop {
+                    let mut cloaked = 1u32;
+                    let result = unsafe {
+                        DwmGetWindowAttribute(
+                            hwnd,
+                            14,
+                            &mut cloaked as *mut _ as *mut c_void,
+                            std::mem::size_of::<u32>() as DWORD,
+                        )
+                    };
+                    if unsafe { IsWindowVisible(hwnd) } != 0 && result == 0 && cloaked == 0 {
+                        break true;
+                    }
+                    if Instant::now() >= show_deadline {
+                        break false;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                };
+                if !shown {
+                    failure = Some(format!("cycle {cycle}: show did not uncloak the keyboard"));
+                    break;
+                }
+            }
+        }
+        running.store(false, Ordering::SeqCst);
+        crate::vkeyboard::request_vkeyboard_repaint();
+        if !hwnd.is_null() {
+            unsafe { PostMessageW(hwnd, 0x0010, 0, 0) }; // WM_CLOSE
+        }
+        if handle.join().is_err() {
+            failure.get_or_insert_with(|| "keyboard renderer panicked during shutdown".into());
+        }
+        if let Some(error) = failure {
+            panic!("{error}");
         }
     }
 }
