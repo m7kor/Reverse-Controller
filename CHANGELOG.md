@@ -6,10 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
-## [Unreleased — v2.0.4-rc.1] — local engineering candidate
+## [Unreleased — v2.0.4-rc.2] — local engineering candidate
 
 ### Reliability and privacy repairs
 - Fix the keyboard overlay's ghost-grey rectangle after hiding: remove the independent DWM Acrylic backdrop from its transparent eframe window, cloak it before asynchronous hide, serialize visibility transitions, and reconcile them on the window thread.
+- Remove conflicting native window ownership: the controller/text watcher now queue nonblocking ShowWindowAsync visibility transitions only; the eframe window thread owns all geometry and synchronous native window updates. This prevents a confirmed cross-thread SetWindowPos/visibility-lock deadlock reproduced by concurrent open/close requests.
+- Remove the unused global mirrors of keyboard size/preferences, so the UI has one authoritative layout and preference owner instead of a stale parallel copy.
+- Stress-test the real eframe/WGPU window against 1,280 concurrent cross-thread visibility requests across eight independent sessions, plus 160 deterministic hide/show cycles.
 - Add native Win32 regression coverage for transparency, Topmost/NoActivate/tool-window styles, and 32 consecutive show/hide cycles.
 - Align the optional signed accessibility build with administrator-account launch preference using highestAvailable, while reporting actual Windows TokenUIAccess permission in --doctor.
 - Serialize mouse button injection with OS acknowledgement, track failed releases independently from active owners, and reconcile watchdog epochs to avoid stuck or phantom mouse clicks after cleanup races.

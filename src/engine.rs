@@ -1486,7 +1486,7 @@ impl Engine {
                 crate::platform::log_debug("[engine] Fullscreen game detected -> desktop control paused (native gamepad mode)");
                 #[cfg(feature = "gui")]
                 if let Some(f) = &self.vk_visible {
-                    f.store(false, Ordering::SeqCst);
+                    crate::vkeyboard::hide_keyboard(f);
                 }
                 if self.nav_mouse_down {
                     mouse::button_up(mouse::MouseButton::Left);
@@ -3276,6 +3276,9 @@ impl Engine {
                     nav.close += 1;
                     self.nav_suppress_buttons |= B_B;
                     if let Some(f) = &self.vk_visible {
+                        #[cfg(feature = "gui")]
+                        crate::vkeyboard::hide_keyboard(f);
+                        #[cfg(not(feature = "gui"))]
                         f.store(false, Ordering::SeqCst);
                     }
                 }
@@ -3357,6 +3360,9 @@ impl Engine {
                         nav.hide += 1;
                         self.nav_suppress_buttons |= action;
                         if let Some(f) = &self.vk_visible {
+                            #[cfg(feature = "gui")]
+                            crate::vkeyboard::hide_keyboard(f);
+                            #[cfg(not(feature = "gui"))]
                             f.store(false, Ordering::SeqCst);
                         }
                     } else {

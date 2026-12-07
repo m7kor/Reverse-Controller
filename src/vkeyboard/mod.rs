@@ -44,10 +44,31 @@ pub enum OverlayMode {
 
 static OVERLAY_MODE: AtomicU8 = AtomicU8::new(0); // 0 = Keyboard, 1 = RadialMenu
 static EGUI_CTX: Mutex<Option<egui::Context>> = Mutex::new(None);
-// Show and hide can arrive from the controller thread, text watcher, or the
-// eframe window thread. The native calls are async across threads; without
-// this lock an old UI frame could re-show the window after the user closed it.
+// Multiple threads may request visibility changes, but only the eframe
+// window thread is allowed to size/position the HWND. Requests serialize
+// their *nonblocking* native visibility wakeups; Win32 must never synchronously
+// wait for the eframe thread while this lock is held.
 static VISIBILITY_LOCK: Mutex<()> = Mutex::new(());
+
+/// Called only with VISIBILITY_LOCK held. All requesters use this one
+/// transition: Win32 is woken/hidden immediately (an invisible winit window
+/// does not reliably schedule an egui frame), but geometry is NEVER written
+/// here. Only the eframe owner thread may size or position the overlay.
+fn publish_visibility_locked(flag: &Arc<AtomicBool>, visible: bool, mode: OverlayMode) {
+    if visible {
+        OVERLAY_MODE.store(
+            if mode == OverlayMode::Keyboard { 0 } else { 1 },
+            Ordering::SeqCst,
+        );
+        SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
+        platform::push_foreground();
+    }
+    flag.store(visible, Ordering::SeqCst);
+    // On hide this cloaks the DWM surface before the asynchronous Win32 hide,
+    // so even a delayed window message cannot expose a grey retained frame.
+    // On show it wakes winit so the UI thread can recalculate native geometry.
+    platform::queue_window_visibility(WINDOW_TITLE, visible);
+}
 
 fn reconcile_native_visibility(flag: &Arc<AtomicBool>, expected: bool) -> bool {
     let _guard = VISIBILITY_LOCK
@@ -72,14 +93,6 @@ pub fn request_vkeyboard_repaint() {
     }
 }
 
-/// The latest keyboard preferences, for code outside the overlay thread.
-static CURRENT_LAYOUT_SIZE: Mutex<(f32, f32)> = Mutex::new((BASE_W, BASE_H));
-fn keyboard_window_size() -> (f32, f32) {
-    CURRENT_LAYOUT_SIZE
-        .lock()
-        .map(|size| *size)
-        .unwrap_or((BASE_W, BASE_H))
-}
 fn natural_window_size(rows: &[Vec<KDef>]) -> (f32, f32) {
     let (w, h) = layout_px(rows);
     (w + PAD * 2.0, h + PAD * 2.0)
@@ -93,7 +106,6 @@ fn fitting_zoom(requested: f32, native_area: (f32, f32), size: (f32, f32)) -> f3
         .max(0.05)
 }
 
-static CURRENT_PREFS: Mutex<Option<crate::config::KeyboardPrefs>> = Mutex::new(None);
 /// Where the user last dragged or moved the keyboard, in **physical**
 /// virtual-desktop pixels, saved on exit.
 ///
@@ -103,14 +115,6 @@ static CURRENT_PREFS: Mutex<Option<crate::config::KeyboardPrefs>> = Mutex::new(N
 /// dragged across monitors. Readers resolve the monitor from the physical
 /// point and convert with that monitor's factor.
 static LAST_POSITION: Mutex<Option<(i32, i32)>> = Mutex::new(None);
-
-fn current_prefs() -> crate::config::KeyboardPrefs {
-    CURRENT_PREFS
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .unwrap_or_default()
-}
 
 /// The position the user last moved the keyboard to in this session.
 pub fn last_position() -> Option<(i32, i32)> {
@@ -161,34 +165,14 @@ pub fn opening_origin(
 
 /// Show the on-screen keyboard at its preferred size and place.
 pub fn show_keyboard(flag: &Arc<AtomicBool>) {
-    let _guard = VISIBILITY_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    OVERLAY_MODE.store(0, Ordering::SeqCst);
-    SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
-    platform::push_foreground();
-    flag.store(true, Ordering::SeqCst);
-    let prefs = current_prefs();
-    let remembered = last_position().or(prefs.last_position);
-    let ((x, y), scale) = opening_origin(&prefs, remembered);
-    let (w, h) = keyboard_window_size();
-    let _ = platform::enforce_overlay_style(WINDOW_TITLE, true);
-    // Show first, then place: Windows re-evaluates a window's DPI when a
-    // *visible* window is moved, and that is what tells winit the display
-    // scale changed while the keyboard was hidden. Placing the hidden window
-    // left egui on the old pixels-per-point, so a keyboard reopened after
-    // Windows scaling changed drew oversized keys until it was moved again.
-    // The window is parked off-screen, so it is never visible at the old spot.
-    platform::set_window_visible(WINDOW_TITLE, true);
-    platform::place_window_logical(
-        WINDOW_TITLE,
-        scale,
-        x,
-        y,
-        w.round() as i32,
-        h.round() as i32,
-    );
-    platform::bring_to_top(WINDOW_TITLE);
+    {
+        let _guard = VISIBILITY_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        publish_visibility_locked(flag, true, OverlayMode::Keyboard);
+    }
+    // Send only the desired state from non-UI threads. The owner of the
+    // eframe window does all Win32 placement/show operations in update().
     request_vkeyboard_repaint();
 }
 
@@ -198,9 +182,7 @@ pub fn hide_keyboard(flag: &Arc<AtomicBool>) {
         let _guard = VISIBILITY_LOCK
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        flag.store(false, Ordering::SeqCst);
-        platform::set_window_visible(WINDOW_TITLE, false);
-        platform::move_window(WINDOW_TITLE, -4000, -4000);
+        publish_visibility_locked(flag, false, OverlayMode::Keyboard);
     }
     request_vkeyboard_repaint();
 }
@@ -208,49 +190,36 @@ pub fn hide_keyboard(flag: &Arc<AtomicBool>) {
 /// Toggle the on-screen virtual keyboard.
 pub fn toggle_keyboard(flag: Option<Arc<AtomicBool>>) {
     if let Some(f) = flag {
-        let cur_vis = f.load(Ordering::SeqCst);
-        let cur_mode = OVERLAY_MODE.load(Ordering::SeqCst);
-        if cur_vis && cur_mode == 0 {
-            hide_keyboard(&f);
-        } else {
-            show_keyboard(&f);
+        {
+            let _guard = VISIBILITY_LOCK
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let cur_vis = f.load(Ordering::SeqCst);
+            let cur_mode = OVERLAY_MODE.load(Ordering::SeqCst);
+            if cur_vis && cur_mode == 0 {
+                publish_visibility_locked(&f, false, OverlayMode::Keyboard);
+            } else {
+                publish_visibility_locked(&f, true, OverlayMode::Keyboard);
+            }
         }
+        request_vkeyboard_repaint();
     }
 }
 
 /// Toggle the quick radial / pie menu.
 pub fn toggle_radial_menu(flag: Option<Arc<AtomicBool>>) {
     if let Some(f) = flag {
-        let cur_vis = f.load(Ordering::SeqCst);
-        let cur_mode = OVERLAY_MODE.load(Ordering::SeqCst);
-        if cur_vis && cur_mode == 1 {
-            hide_keyboard(&f);
-            return;
-        } else {
+        {
             let _guard = VISIBILITY_LOCK
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            OVERLAY_MODE.store(1, Ordering::SeqCst);
-            SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
-            platform::push_foreground();
-            f.store(true, Ordering::SeqCst);
-            let ((wx, wy, ww, wh), scale) = platform::logical_area_active();
-            let want = (430.0f32, 430.0f32);
-            let origin = (
-                (wx as f32 + (ww as f32 - want.0) / 2.0).round() as i32,
-                (wy as f32 + (wh as f32 - want.1) / 2.0).round() as i32,
-            );
-            platform::set_window_visible(WINDOW_TITLE, true);
-            platform::place_window_logical(
-                WINDOW_TITLE,
-                scale,
-                origin.0,
-                origin.1,
-                want.0 as i32,
-                want.1 as i32,
-            );
-            let _ = platform::enforce_overlay_style(WINDOW_TITLE, false);
-            platform::bring_to_top(WINDOW_TITLE);
+            let cur_vis = f.load(Ordering::SeqCst);
+            let cur_mode = OVERLAY_MODE.load(Ordering::SeqCst);
+            if cur_vis && cur_mode == 1 {
+                publish_visibility_locked(&f, false, OverlayMode::RadialMenu);
+            } else {
+                publish_visibility_locked(&f, true, OverlayMode::RadialMenu);
+            }
         }
         request_vkeyboard_repaint();
     }
@@ -267,9 +236,6 @@ static SHOW_GENERATION: AtomicU32 = AtomicU32::new(0);
 
 pub fn update_prefs(prefs: crate::config::KeyboardPrefs) {
     crate::platform::set_overlay_zoom(prefs.scale);
-    if let Ok(mut lock) = CURRENT_PREFS.lock() {
-        *lock = Some(prefs.clone());
-    }
     if let Ok(mut lock) = LIVE_PREFS.lock() {
         *lock = Some(prefs);
     }
@@ -279,8 +245,10 @@ pub fn set_trace(on: bool) {
     TRACE.store(on, Ordering::Relaxed);
 }
 
-// Window size at scale 1.0
+// Reference maximum geometry, used by the layout acceptance tests only.
+#[cfg(test)]
 pub const BASE_W: f32 = crate::config::KB_BASE_W;
+#[cfg(test)]
 pub const BASE_H: f32 = crate::config::KB_BASE_H;
 
 // Timing
@@ -488,9 +456,6 @@ impl VKbdApp {
 
     fn rebuild(&mut self) {
         self.rows = build_layout(self.lang, self.layer);
-        if let Ok(mut size) = CURRENT_LAYOUT_SIZE.lock() {
-            *size = natural_window_size(&self.rows);
-        }
         self.sized = (0.0, 0.0);
         self.dirty = false;
         self.clamp_cursor();
@@ -537,6 +502,9 @@ impl VKbdApp {
 
     fn hide(&mut self) {
         hide_keyboard(&self.visible);
+        // We are already on the eframe thread: apply the requested hide
+        // before returning to the painter, not one frame later.
+        reconcile_native_visibility(&self.visible, false);
         self.reset_transient();
     }
 
@@ -953,9 +921,10 @@ impl VKbdApp {
     /// The window is parked off-screen rather than destroyed, so the next
     /// showing does not have to build it again.
     fn dismiss_overlay(&mut self) {
-        // Both calls are async. Hiding *and* parking means the next frame
-        // cannot flash the keyboard back at its old spot between them.
+        // On the eframe owner thread, hide before the frame is submitted.
+        // No other thread may independently re-show or reposition this HWND.
         hide_keyboard(&self.visible);
+        reconcile_native_visibility(&self.visible, false);
         self.parked = true;
         self.shown = false;
         self.sized = (0.0, 0.0);
@@ -1741,8 +1710,10 @@ impl eframe::App for VKbdApp {
                     origin.1 as f32,
                 )));
             }
-            self.shown = true;
-            platform::bring_to_top(WINDOW_TITLE);
+            if reconcile_native_visibility(&self.visible, true) {
+                self.shown = true;
+                platform::bring_to_top(WINDOW_TITLE);
+            }
 
             let mut radial_choice = None;
             egui::CentralPanel::default()
@@ -2189,13 +2160,7 @@ pub fn spawn(
     let flag = Arc::new(AtomicBool::new(start_visible));
     let arabic = prefs.start_arabic;
     let opening_size = natural_window_size(&build_layout(lang_of(arabic), Layer::Abc));
-    if let Ok(mut size) = CURRENT_LAYOUT_SIZE.lock() {
-        *size = opening_size;
-    }
     crate::platform::set_overlay_zoom(prefs.scale);
-    if let Ok(mut g) = CURRENT_PREFS.lock() {
-        *g = Some(prefs.clone());
-    }
     crate::platform::log_debug(&format!(
         "[vkeyboard] spawn() called: start_visible={start_visible} demo={demo} ui_access={}",
         crate::file_security::has_ui_access()
@@ -3149,7 +3114,7 @@ mod audit_regressions {
         assert!(!a.shown);
         assert_eq!(a.sized, (0.0, 0.0));
         assert_eq!(a.last_placed_pos, None);
-        assert_eq!(keyboard_window_size(), want);
+        assert_eq!(natural_window_size(&a.rows), want);
         assert!((want.0 - BASE_W).abs() < 0.1);
     }
     #[test]

@@ -1266,9 +1266,49 @@ pub fn is_fullscreen() -> bool {
     }
 }
 
+/// Immediately queue a visibility transition for a window owned by another
+/// thread, without performing any synchronous HWND operations. This must be
+/// safe while the eframe window thread waits for the state lock: invoking
+/// SetWindowPos without SWP_ASYNCWINDOWPOS from the requester deadlocked the
+/// real keyboard when controller and text-watcher visibility raced.
+pub fn queue_window_visibility(title: &str, visible: bool) -> bool {
+    unsafe {
+        let hwnd = find_target_hwnd(title);
+        if hwnd.is_null() {
+            return false;
+        }
+        if !visible {
+            set_window_dwm_cloak(hwnd, true);
+        }
+        let cmd = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
+        ShowWindowAsync(hwnd, cmd);
+        if visible {
+            set_window_dwm_cloak(hwnd, false);
+        }
+        true
+    }
+}
+
+/// Sets or removes the DWM cloak before queuing a native visibility change.
+/// Hiding the compositor surface *first* prevents a stale buffered frame from
+/// appearing while the asynchronous ShowWindow request is being processed.
+unsafe fn set_window_dwm_cloak(hwnd: HWND, cloaked: bool) {
+    const DWMWA_CLOAK: u32 = 13;
+    let value: BOOL = i32::from(cloaked);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            &value as *const _ as *const c_void,
+            std::mem::size_of::<BOOL>() as DWORD,
+        );
+    }
+}
+
 /// eframe does not honour `ViewportCommand::Visible` on the native Windows
-/// window, so show/hide is driven directly through Win32. Returns true when
-/// the window was found (and therefore the style/visibility was applied).
+/// window. This complete native transition (including SetWindowPos) is only
+/// invoked by the eframe window's owner thread; external requesters use
+/// queue_window_visibility instead.
 pub fn set_window_visible(title: &str, visible: bool) -> bool {
     unsafe {
         let hwnd = find_target_hwnd(title);
@@ -1279,15 +1319,8 @@ pub fn set_window_visible(title: &str, visible: bool) -> bool {
         // system backdrop) while ShowWindowAsync waits on the overlay thread.
         // Cloaking is independent of the Win32 WS_VISIBLE flag, and must be
         // lifted again when the window reopens.
-        const DWMWA_CLOAK: u32 = 13;
-        let cloak: BOOL = if visible { 0 } else { 1 };
         if !visible {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAK,
-                &cloak as *const _ as *const c_void,
-                std::mem::size_of::<BOOL>() as DWORD,
-            );
+            set_window_dwm_cloak(hwnd, true);
         }
         let cmd = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
         if async_flag(hwnd) != 0 {
@@ -1296,12 +1329,7 @@ pub fn set_window_visible(title: &str, visible: bool) -> bool {
             ShowWindow(hwnd, cmd);
         }
         if visible {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAK,
-                &cloak as *const _ as *const c_void,
-                std::mem::size_of::<BOOL>() as DWORD,
-            );
+            set_window_dwm_cloak(hwnd, false);
             let cur_parent = GetWindowLongPtrW(hwnd, -8 /* GWLP_HWNDPARENT */);
             if cur_parent != 0 {
                 SetWindowLongPtrW(hwnd, -8, 0);
@@ -1637,6 +1665,57 @@ mod overlay_composition_regressions {
                 if !shown {
                     failure = Some(format!("cycle {cycle}: show did not uncloak the keyboard"));
                     break;
+                }
+            }
+            if failure.is_none() {
+                // Real races involve multiple sources: the controller thread
+                // may close while the text watcher requests a new opening.
+                // Regardless of their interleaving, the *last* request must
+                // win, and the DWM surface must not stay visible after hide.
+                let mut threads = Vec::new();
+                for caller in 0..4 {
+                    let flag = flag.clone();
+                    threads.push(std::thread::spawn(move || {
+                        for n in 0..40 {
+                            if (caller + n) % 2 == 0 {
+                                crate::vkeyboard::show_keyboard(&flag);
+                            } else {
+                                crate::vkeyboard::hide_keyboard(&flag);
+                            }
+                        }
+                    }));
+                }
+                for thread in threads {
+                    if thread.join().is_err() {
+                        failure = Some("concurrent overlay requester panicked".into());
+                        break;
+                    }
+                }
+                crate::vkeyboard::hide_keyboard(&flag);
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let final_hide_ok = loop {
+                    let mut cloaked = 0u32;
+                    let status = unsafe {
+                        DwmGetWindowAttribute(
+                            hwnd,
+                            14,
+                            &mut cloaked as *mut _ as *mut c_void,
+                            std::mem::size_of::<u32>() as DWORD,
+                        )
+                    };
+                    if status == 0 && cloaked != 0 && unsafe { IsWindowVisible(hwnd) } == 0 {
+                        break true;
+                    }
+                    if Instant::now() >= deadline {
+                        break false;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                };
+                if !final_hide_ok {
+                    failure = Some(
+                        "concurrent show/hide left a visible, uncloaked keyboard after final hide"
+                            .into(),
+                    );
                 }
             }
         }
