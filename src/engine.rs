@@ -3490,7 +3490,7 @@ impl Engine {
     }
 
     /// Is desktop control paused because a fullscreen app has focus?
-    fn fullscreen_paused(&self) -> bool {
+    pub(crate) fn fullscreen_paused(&self) -> bool {
         if !self.config.disable_in_fullscreen || !crate::platform::is_fullscreen_cached() {
             return false;
         }

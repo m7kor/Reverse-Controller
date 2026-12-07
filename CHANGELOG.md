@@ -6,9 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
-## [Unreleased — v2.0.4-rc.2] — local engineering candidate
+## [Unreleased — v2.0.4-rc.3] — local engineering candidate
 
 ### Reliability and privacy repairs
+- Bind the native keyboard HWND to a verified in-process window property, never to an unrelated window with the same title or a recycled HWND; avoid synchronous GetWindowText requests from non-UI threads.
+- Keep DWM's cloak through the first correctly measured keyboard/radial frame before revealing an overlay reopened on another DPI. Add native compositor and close-button event regressions.
+- Block automatic keyboard reappearance during fullscreen desktop-input suspension, discard stale text clicks, and recheck the fullscreen gate at the point of showing.
+- Retire committed and rolled-back installation journals atomically before recursive cleanup. An interrupted directory delete can no longer cause a completed install to replay old backups.
+- Migrate the legacy application-data directory to ReverseController without deleting originals, following junctions, or overwriting newer conflicting files. Preserve legacy single-instance identity while old builds can exist.
+- Rename newly created startup Run values and logon tasks. Register scoped per-user logon triggers with the correct SID; preserve an existing task until the replacement has been registered successfully.
+- Stage installation folders for uninstall by reversible rename; do not delete their contents before uninstall registration succeeds. Add rollback and recovery regression tests.
 - Fix the keyboard overlay's ghost-grey rectangle after hiding: remove the independent DWM Acrylic backdrop from its transparent eframe window, cloak it before asynchronous hide, serialize visibility transitions, and reconcile them on the window thread.
 - Remove conflicting native window ownership: the controller/text watcher now queue nonblocking ShowWindowAsync visibility transitions only; the eframe window thread owns all geometry and synchronous native window updates. This prevents a confirmed cross-thread SetWindowPos/visibility-lock deadlock reproduced by concurrent open/close requests.
 - Remove the unused global mirrors of keyboard size/preferences, so the UI has one authoritative layout and preference owner instead of a stale parallel copy.

@@ -9,9 +9,9 @@ use windows::core::{Interface, BSTR, VARIANT};
 use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::TaskScheduler::{
-    IAction, IExecAction, ITaskDefinition, ITaskFolder, ITaskService, TaskScheduler,
-    TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_HIGHEST,
-    TASK_TRIGGER_LOGON,
+    IAction, IExecAction, ILogonTrigger, IRegisteredTask, ITaskDefinition, ITaskFolder,
+    ITaskService, TaskScheduler, TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE,
+    TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_HIGHEST, TASK_TRIGGER_LOGON,
 };
 
 use crate::com::Apartment;
@@ -20,35 +20,52 @@ use crate::com::Apartment;
 const LEGACY_TASK: &str = "ControllerCompanionRust";
 fn task_name() -> Result<String, String> {
     crate::file_security::current_user_sid()
-        .map(|sid| format!("ControllerCompanionRust-{sid}"))
+        .map(|sid| format!("ReverseController-{sid}"))
         .ok_or_else(|| "could not identify the task owner".into())
 }
+fn legacy_task_names() -> Result<[String; 2], String> {
+    let sid = crate::file_security::current_user_sid()
+        .ok_or_else(|| "could not identify the legacy task owner".to_string())?;
+    Ok([LEGACY_TASK.to_string(), format!("{LEGACY_TASK}-{sid}")])
+}
+
+unsafe fn task_is_current_user(task: &IRegisteredTask) -> Result<bool, String> {
+    let mut user = BSTR::new();
+    task.Definition()
+        .and_then(|d| d.Principal())
+        .and_then(|p| p.UserId(&mut user))
+        .map_err(|e| format!("could not inspect logon task owner: {e}"))?;
+    let owner = user.to_string();
+    let sid = if owner.starts_with("S-1-") {
+        Some(owner)
+    } else {
+        crate::file_security::account_sid(&owner)
+    };
+    let current = crate::file_security::current_user_sid()
+        .ok_or_else(|| "could not determine the current task owner".to_string())?;
+    Ok(sid.as_deref() == Some(current.as_str()))
+}
+
 unsafe fn remove_owned_legacy(folder: &ITaskFolder) -> Result<(), String> {
-    match folder.GetTask(&BSTR::from(LEGACY_TASK)) {
-        Ok(task) => {
-            let mut user = BSTR::new();
-            task.Definition()
-                .and_then(|d| d.Principal())
-                .and_then(|p| p.UserId(&mut user))
-                .map_err(|e| format!("could not inspect old logon task: {e}"))?;
-            let owner = user.to_string();
-            let current = crate::file_security::current_user_sid();
-            let owner_sid = if owner.starts_with("S-1-") {
-                Some(owner)
-            } else {
-                crate::file_security::account_sid(&owner)
-            };
-            if current.is_some() && owner_sid == current {
-                folder
-                    .DeleteTask(&BSTR::from(LEGACY_TASK), 0)
-                    .map_err(|e| format!("could not migrate old logon task: {e}"))?;
+    for name in legacy_task_names()? {
+        match folder.GetTask(&BSTR::from(&name)) {
+            Ok(task) => {
+                if task_is_current_user(&task)? {
+                    folder
+                        .DeleteTask(&BSTR::from(&name), 0)
+                        .map_err(|e| format!("could not migrate old logon task: {e}"))?;
+                } else if name != LEGACY_TASK {
+                    return Err(format!(
+                    "legacy logon task {name} has an unexpected principal; leaving it untouched"
+                ));
+                }
             }
-        }
-        Err(error) if error.code().0 == NOT_FOUND => {}
-        Err(error) => {
-            return Err(format!(
-                "could not inspect existing legacy logon task: {error}"
-            ));
+            Err(error) if error.code().0 == NOT_FOUND => {}
+            Err(error) => {
+                return Err(format!(
+                    "could not inspect existing legacy logon task: {error}"
+                ));
+            }
         }
     }
     Ok(())
@@ -86,8 +103,26 @@ pub fn exists_checked() -> Result<bool, String> {
         let (_service, folder) = service_and_folder()?;
         let name = task_name()?;
         match folder.GetTask(&BSTR::from(name)) {
-            Ok(_) => Ok(true),
-            Err(error) if error.code().0 == NOT_FOUND => Ok(false),
+            Ok(task) => task_is_current_user(&task),
+            Err(error) if error.code().0 == NOT_FOUND => {
+                // Old releases registered a different name for the same
+                // user's scheduled task. Preserve its startup ownership
+                // until migration and avoid registering a competing HKCU Run.
+                for legacy in legacy_task_names()? {
+                    match folder.GetTask(&BSTR::from(&legacy)) {
+                        Ok(task) if task_is_current_user(&task)? => return Ok(true),
+                        Ok(_) if legacy == LEGACY_TASK => {} // another account's old task
+                        Ok(_) => {
+                            return Err(
+                                "existing legacy task for this SID has another principal".into()
+                            )
+                        }
+                        Err(error) if error.code().0 == NOT_FOUND => {}
+                        Err(error) => return Err(format!("legacy task check failed: {error}")),
+                    }
+                }
+                Ok(false)
+            }
             Err(error) => Err(format!("the logon task could not be inspected ({error})")),
         }
     }
@@ -124,7 +159,6 @@ pub fn install(exe_path: &str) -> Result<(), String> {
     let _apartment = Apartment::start()?;
     unsafe {
         let (service, folder) = service_and_folder()?;
-        remove_owned_legacy(&folder)?;
         let definition: ITaskDefinition = service
             .NewTask(0)
             .map_err(|error| format!("the task could not be made ({error})"))?;
@@ -148,20 +182,31 @@ pub fn install(exe_path: &str) -> Result<(), String> {
 
         // Run with the highest rights the user has, so the program starts
         // the same way whether it is signed in as an administrator or not.
-        definition
+        let owner_sid = crate::file_security::current_user_sid()
+            .ok_or_else(|| "could not identify the signed-in task owner".to_string())?;
+        let principal = definition
             .Principal()
-            .map_err(|error| format!("the task's owner could not be read ({error})"))?
+            .map_err(|error| format!("the task's owner could not be read ({error})"))?;
+        principal
+            .SetUserId(&BSTR::from(&owner_sid))
+            .map_err(|error| format!("the task owner could not be assigned ({error})"))?;
+        principal
             .SetRunLevel(TASK_RUNLEVEL_HIGHEST)
             .map_err(|error| {
                 format!("the task could not be made to run with the highest rights ({error})")
             })?;
 
         // At sign-in, for the user who registers the task.
-        definition
+        let trigger = definition
             .Triggers()
             .map_err(|error| format!("the task triggers could not be read ({error})"))?
             .Create(TASK_TRIGGER_LOGON)
             .map_err(|error| format!("the task trigger could not be made ({error})"))?;
+        trigger
+            .cast::<ILogonTrigger>()
+            .map_err(|error| format!("the logon trigger is invalid ({error})"))?
+            .SetUserId(&BSTR::from(&owner_sid))
+            .map_err(|error| format!("the logon trigger owner could not be set ({error})"))?;
 
         // What the task runs.
         let action: IAction = definition
@@ -190,6 +235,9 @@ pub fn install(exe_path: &str) -> Result<(), String> {
                 &VARIANT::default(),
             )
             .map_err(|error| format!("the logon task could not be registered ({error})"))?;
+        // Only retire the old task after Windows has confirmed the new task
+        // exists. A registration failure must never disable a user's startup.
+        remove_owned_legacy(&folder)?;
     }
     Ok(())
 }

@@ -1,5 +1,5 @@
 THIRD-PARTY NOTICES — Reverse Controller
-Cargo.lock SHA256 (LF): a6f62855d4f3378565d16e9b17ed777b810e880875829e1750b7821c433f406e
+Cargo.lock SHA256 (LF): 7e6721507a641ceaa67426d3045a7822ed4f36300f7ef46a3257c74e1d5a8111
 Windows x64 default-feature dependency graph, including build dependencies.
 Dependencies and bundled fonts retain their own licenses. Windows system fonts are not redistributed.
 

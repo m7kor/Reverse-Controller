@@ -503,6 +503,18 @@ fn main() {
         let _ = from_autostart;
         return;
     }
+    // Keep the previous single-instance name for compatibility with older
+    // releases until data migration has completed. Only the process that
+    // actually owns that lock may snapshot legacy user data, so an older
+    // instance cannot keep writing into the source while we migrate it.
+    if let Err(error) = config::migrate_legacy_user_data() {
+        platform::log_debug(&format!(
+            "[main] user settings migration deferred; originals retained: {error}"
+        ));
+    }
+    if !args.iter().any(|arg| arg == "--config") {
+        config_path = default_config_path();
+    }
     // A previous run that crashed or was killed may have left an injected
     // modifier or mouse button down; clear it before taking control.
     platform::release_stuck_input();
@@ -678,11 +690,22 @@ fn main() {
                 platform::com_init_thread();
                 let mut opened_at: Option<Instant> = None;
                 while run2.load(Ordering::Relaxed) {
-                    let enabled = eng2
+                    let (enabled, fullscreen_paused) = eng2
                         .lock()
-                        .map(|e| e.config().vk_auto_show && e.config().enabled)
-                        .unwrap_or(false);
-                    if enabled {
+                        .map(|e| {
+                            (
+                                e.config().vk_auto_show && e.config().enabled,
+                                e.fullscreen_paused(),
+                            )
+                        })
+                        .unwrap_or((false, false));
+                    if !enabled || fullscreen_paused {
+                        platform::discard_pending_text_click();
+                        opened_at = None;
+                        if fullscreen_paused && f2.load(Ordering::SeqCst) {
+                            vkeyboard::hide_keyboard(&f2);
+                        }
+                    } else {
                         // Read this first: the physical-button check below
                         // clears it when a real mouse is down, and a
                         // controller click in the same tick must not be lost
@@ -722,7 +745,9 @@ fn main() {
                             is_ctrl && immediate,
                             is_dragging,
                             lbutton_down,
-                        ) {
+                        ) && eng2.lock().is_ok_and(|e| {
+                            e.config().enabled && e.config().vk_auto_show && !e.fullscreen_paused()
+                        }) {
                             crate::platform::log_debug(
                                 "[main] Text click detected -> surfacing virtual keyboard",
                             );

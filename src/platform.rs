@@ -910,6 +910,17 @@ pub fn take_text_click() -> bool {
     CLICK_IN_TEXT.swap(false, std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Invalidate a text-click edge when desktop control is paused or disabled.
+/// It must not reappear later as an automatic keyboard show after fullscreen
+/// transitions, even if the click was still pending classification.
+pub fn discard_pending_text_click() {
+    CLICK_IN_TEXT.store(false, std::sync::atomic::Ordering::SeqCst);
+    CLICK_WAS_IBEAM.store(false, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut pending) = PENDING_CLICK.lock() {
+        pending.take();
+    }
+}
+
 #[repr(C)]
 struct MSG {
     hwnd: HWND,
@@ -1060,26 +1071,13 @@ pub fn move_window_at_cursor(dx: i32, dy: i32) {
 fn find_target_hwnd(title: &str) -> HWND {
     let is_overlay_query = title == "CCVKbd" || title == "Reverse Controller Keyboard";
     if is_overlay_query {
-        let h = overlay_hwnd() as HWND;
-        if !h.is_null() && unsafe { IsWindow(h) != 0 } {
-            return h;
-        }
+        // Never send cloak, style, position, or close commands to a window
+        // found by title in another process. Recycled HWNDs can also point at
+        // an unrelated application after our overlay is destroyed.
+        return overlay_hwnd() as HWND;
     }
     let wide = to_wide(title);
-    let mut hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
-    if hwnd.is_null() && is_overlay_query {
-        let alt_title = if title == "CCVKbd" {
-            "Reverse Controller Keyboard"
-        } else {
-            "CCVKbd"
-        };
-        let alt = to_wide(alt_title);
-        hwnd = unsafe { FindWindowW(std::ptr::null(), alt.as_ptr()) };
-    }
-    if !hwnd.is_null() && is_overlay_query {
-        note_overlay(hwnd as usize);
-    }
-    hwnd
+    unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) }
 }
 
 /// Move/resize the overlay so it hugs the content and sits at the bottom centre
@@ -1282,9 +1280,9 @@ pub fn queue_window_visibility(title: &str, visible: bool) -> bool {
         }
         let cmd = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
         ShowWindowAsync(hwnd, cmd);
-        if visible {
-            set_window_dwm_cloak(hwnd, false);
-        }
+        // A show request must NOT uncloak a retained WGPU surface yet.
+        // The eframe thread owns the transition to visible after it has
+        // measured/painted the first frame with the new monitor DPI.
         true
     }
 }
@@ -1470,6 +1468,33 @@ mod overlay_composition_regressions {
         fn drop(&mut self) {
             unsafe { DestroyWindow(self.0) };
         }
+    }
+
+    #[test]
+    fn a_same_title_window_without_our_identity_is_never_claimed() {
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("STATIC").as_ptr(),
+                to_wide("CCVKbd").as_ptr(),
+                0x8000_0000, // WS_POPUP
+                0,
+                0,
+                100,
+                40,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let _window = TestWindow(hwnd);
+        assert!(!is_our_overlay_window(hwnd));
+        // This is deliberately the same PID and same title. Only the
+        // *registered HWND property* distinguishes our real WGPU overlay.
+        assert_ne!(overlay_hwnd(), hwnd as usize);
+        assert_ne!(find_target_hwnd("CCVKbd"), hwnd);
     }
 
     #[test]
@@ -2194,23 +2219,78 @@ extern "system" {
 /// it without a `FindWindow` call on every keystroke.
 static OVERLAY_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Handle of the overlay window (looked up lazily by title).
+const OVERLAY_ID_PROPERTY: &str = "ReverseController.NativeOverlayIdentity";
+#[link(name = "user32")]
+extern "system" {
+    fn SetPropW(hwnd: HWND, name: *const u16, data: HANDLE) -> BOOL;
+    fn GetPropW(hwnd: HWND, name: *const u16) -> HANDLE;
+}
+
+fn is_our_overlay_window(hwnd: HWND) -> bool {
+    if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
+        return false;
+    }
+    let mut owner_pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut owner_pid) };
+    if owner_pid != std::process::id() {
+        return false;
+    }
+    // Win32 GetWindowTextW on another thread of *our own* process sends a
+    // synchronous message. During a show/hide that thread may be waiting for
+    // VISIBILITY_LOCK, deadlocking the request. Native window properties can
+    // be read without sending a window-procedure message. They also disappear
+    // automatically when Windows destroys and later reuses an HWND.
+    unsafe { GetPropW(hwnd, to_wide(OVERLAY_ID_PROPERTY).as_ptr()) as usize == 1 }
+}
+
+/// Called only from the native eframe creator's window thread, *after* its
+/// HWND exists. This is the sole place where a title lookup is permitted.
+/// No external thread is allowed to select an arbitrary window by title.
+pub fn register_native_overlay() -> bool {
+    unsafe {
+        let title = to_wide("CCVKbd");
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if hwnd.is_null() || IsWindow(hwnd) == 0 {
+            return false;
+        }
+        let mut owner_pid = 0;
+        let owner_thread = GetWindowThreadProcessId(hwnd, &mut owner_pid);
+        if owner_pid != std::process::id() || owner_thread != GetCurrentThreadId() {
+            return false;
+        }
+        if SetPropW(
+            hwnd,
+            to_wide(OVERLAY_ID_PROPERTY).as_ptr(),
+            1usize as HANDLE,
+        ) == 0
+        {
+            return false;
+        }
+        OVERLAY_HWND.store(hwnd as usize, std::sync::atomic::Ordering::SeqCst);
+        true
+    }
+}
+
+/// Handle of the registered native overlay (never a foreign same-title HWND).
 pub fn overlay_hwnd() -> usize {
     let cached = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst);
-    if cached != 0 && unsafe { IsWindow(cached as HWND) != 0 } {
+    if is_our_overlay_window(cached as HWND) {
         return cached;
     }
-    let wide = to_wide("CCVKbd");
-    let h = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) as usize };
-    if h != 0 {
-        OVERLAY_HWND.store(h, std::sync::atomic::Ordering::SeqCst);
-    }
-    h
+    // Clear the invalid cache only if no other thread has installed a newer
+    // HWND in the meantime.
+    let _ = OVERLAY_HWND.compare_exchange(
+        cached,
+        0,
+        std::sync::atomic::Ordering::SeqCst,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    0
 }
 
 /// Record the overlay's real handle so focus bookkeeping can skip it.
 pub fn note_overlay(hwnd: usize) {
-    if hwnd != 0 {
+    if is_our_overlay_window(hwnd as HWND) {
         OVERLAY_HWND.store(hwnd, std::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -3201,7 +3281,9 @@ fn compute_task_switcher() -> bool {
 }
 
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const VALUE_NAME: &str = "ControllerCompanionRust";
+const VALUE_NAME: &str = "ReverseController";
+// Kept only to remove an owned startup entry from pre-rename installations.
+const LEGACY_RUN_VALUE: &str = "ControllerCompanionRust";
 
 /// Add or remove an HKCU\\...\\Run entry so the app starts with Windows.
 /// `exe_path` should be quoted if it contains spaces.
@@ -3236,16 +3318,31 @@ pub fn set_autostart(enable: bool, exe_path: &str) -> Result<(), String> {
                 wide_path.as_ptr() as *const u8,
                 bytes,
             );
-            RegCloseKey(hkey);
             if st2 != ERROR_SUCCESS {
+                RegCloseKey(hkey);
                 return Err(format!("RegSetValueExW failed: {st2}"));
             }
+            // Migration is create-first: a failed write leaves the old entry
+            // untouched. Only after the new entry exists may we remove the
+            // exact legacy value to avoid duplicate sign-in launches.
+            let legacy = RegDeleteValueW(hkey, to_wide(LEGACY_RUN_VALUE).as_ptr());
+            RegCloseKey(hkey);
+            if legacy != ERROR_SUCCESS && legacy != 2 {
+                return Err(format!(
+                    "could not retire previous startup Run entry: Windows error {legacy}"
+                ));
+            }
         } else {
-            let st2 = RegDeleteValueW(hkey, value_name.as_ptr());
+            let current = RegDeleteValueW(hkey, value_name.as_ptr());
+            let legacy = RegDeleteValueW(hkey, to_wide(LEGACY_RUN_VALUE).as_ptr());
             RegCloseKey(hkey);
             // Deleting a missing value is fine.
-            if st2 != ERROR_SUCCESS && st2 != 2 {
-                return Err(format!("RegDeleteValueW failed: {st2}"));
+            for (name, status) in [(VALUE_NAME, current), (LEGACY_RUN_VALUE, legacy)] {
+                if status != ERROR_SUCCESS && status != 2 {
+                    return Err(format!(
+                        "could not remove startup Run entry {name}: Windows error {status}"
+                    ));
+                }
             }
         }
     }

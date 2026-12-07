@@ -36,6 +36,34 @@ struct InstallJournalEntry {
     existed: bool,
 }
 
+/// An interrupted recursive delete must never turn a completed recovery
+/// transaction into an incomplete one. First atomically rename the journal
+/// out of the recovery namespace; a partially deleted retired directory is
+/// then garbage only, never a recovery instruction on the next startup.
+fn retire_install_recovery(recovery: &Path) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = recovery
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing recovery parent"))?;
+    let retired = loop {
+        let candidate = parent.join(format!(
+            ".install-cleanup-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        if candidate.exists() {
+            continue;
+        }
+        // Same parent and filesystem: rename is atomic on Windows.
+        std::fs::rename(recovery, &candidate)?;
+        break candidate;
+    };
+    // Harmless if another process temporarily holds a file open: the next
+    // transaction can finish cleanup without ever trying to roll it back.
+    let _ = std::fs::remove_dir_all(retired);
+    Ok(())
+}
+
 /// Restore an interrupted multi-file install before attempting another one.
 /// A journal is published only after every backup was durably staged.
 /// A committed marker distinguishes a completed install from one that
@@ -60,23 +88,28 @@ pub fn recover_pending_install_files_with(
     }
     for entry in std::fs::read_dir(parent)? {
         let entry = entry?;
-        if !entry.file_type()?.is_dir()
-            || !entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(".install-recovery-")
-        {
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(".install-cleanup-") {
+            // Garbage left behind by an interrupted deletion cannot contain
+            // any recoverable user state; never interpret its journal.
+            let _ = std::fs::remove_dir_all(entry.path());
+            continue;
+        }
+        if !name.starts_with(".install-recovery-") {
             continue;
         }
         let recovery = entry.path();
         if recovery.join("committed").exists() {
-            std::fs::remove_dir_all(&recovery)?;
+            retire_install_recovery(&recovery)?;
             continue;
         }
         let journal_path = recovery.join("journal.json");
         if !journal_path.exists() {
             // Preparation never publishes payload files before the journal.
-            std::fs::remove_dir_all(&recovery)?;
+            retire_install_recovery(&recovery)?;
             continue;
         }
         let entries: Vec<InstallJournalEntry> =
@@ -121,7 +154,7 @@ pub fn recover_pending_install_files_with(
         if metadata.exists() {
             restore_metadata(&std::fs::read(metadata)?)?;
         }
-        std::fs::remove_dir_all(&recovery)?;
+        retire_install_recovery(&recovery)?;
     }
     Ok(())
 }
@@ -340,11 +373,11 @@ pub fn replace_file_set_with_metadata(
         // registration. Keep their snapshot and this journal until that
         // secondary recovery succeeds; a crash here must not lose it.
         if recovery_metadata.is_none() {
-            let _ = std::fs::remove_dir_all(&recovery);
+            let _ = retire_install_recovery(&recovery);
         }
         return Err(error);
     }
-    let _ = std::fs::remove_dir_all(&recovery);
+    let _ = retire_install_recovery(&recovery);
     Ok(())
 }
 
@@ -557,6 +590,34 @@ mod install_transaction_regressions {
         recover_pending_install_files(&dir).unwrap();
         assert_eq!(std::fs::read(&files[0].0).unwrap(), b"installed version");
         assert!(!recovery.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_journal_deletion_cannot_undo_a_committed_install() {
+        let (dir, files) = setup("retired-journal");
+        write_atomic(&files[0].0, b"successfully upgraded").unwrap();
+        let retired = dir.join(".install-cleanup-interrupted");
+        std::fs::create_dir(&retired).unwrap();
+        let fake_journal = vec![InstallJournalEntry {
+            path: files[0].0.clone(),
+            backup: "0.before".into(),
+            existed: true,
+        }];
+        // Simulate a crash after the atomic rename and after partial cleanup:
+        // the old journal still exists, but its backup was already deleted.
+        write_atomic(
+            &retired.join("journal.json"),
+            &serde_json::to_vec(&fake_journal).unwrap(),
+        )
+        .unwrap();
+        recover_pending_install_files(&dir).unwrap();
+        assert_eq!(
+            std::fs::read(&files[0].0).unwrap(),
+            b"successfully upgraded",
+            "a retired journal must never replay a rollback"
+        );
+        assert!(!retired.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

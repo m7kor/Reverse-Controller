@@ -863,13 +863,150 @@ impl RuntimeChanges {
     }
 }
 
-/// Default config file location: `%APPDATA%\ControllerCompanionRust\config.json`,
-/// falling back to the executable directory.
+const APP_DATA_FOLDER: &str = "ReverseController";
+/// Former storage folder, recognized for lossless upgrades. Never delete the
+/// original directory: installed versions from before the rename may still
+/// need its backups, prediction dictionary, and profiles.
+const LEGACY_APP_DATA_FOLDER: &str = "ControllerCompanionRust";
+
+fn app_data_roots() -> Option<(PathBuf, PathBuf)> {
+    let root = PathBuf::from(std::env::var_os("APPDATA")?);
+    Some((
+        root.join(APP_DATA_FOLDER),
+        root.join(LEGACY_APP_DATA_FOLDER),
+    ))
+}
+
+/// Copy a complete user-owned tree without following junctions or replacing
+/// user data already present in the destination. With no destination,
+/// callers copy into a sibling staging folder and publish it atomically.
+fn copy_legacy_tree_safely(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    let metadata = std::fs::symlink_metadata(source)?;
+    if metadata.file_attributes() & 0x400 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "refusing reparse point in settings migration: {}",
+                source.display()
+            ),
+        ));
+    }
+    if let Ok(existing) = std::fs::symlink_metadata(destination) {
+        if existing.file_attributes() & 0x400 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "refusing destination reparse point in settings migration: {}",
+                    destination.display()
+                ),
+            ));
+        }
+    }
+    if metadata.is_dir() {
+        std::fs::create_dir_all(destination)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            copy_legacy_tree_safely(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+    } else if metadata.is_file() {
+        if destination.exists() {
+            if std::fs::read(source)? != std::fs::read(destination)? {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "settings migration conflict: {} (original retained)",
+                        destination.display()
+                    ),
+                ));
+            }
+        } else {
+            use std::io::Write;
+            let mut input = std::fs::File::open(source)?;
+            let mut output = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(destination)?;
+            let result = (|| {
+                std::io::copy(&mut input, &mut output)?;
+                output.flush()?;
+                output.sync_all()
+            })();
+            if result.is_err() {
+                drop(output);
+                let _ = std::fs::remove_file(destination);
+            }
+            result?;
+        }
+    } else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("unsupported settings entry: {}", source.display()),
+        ));
+    }
+    Ok(())
+}
+
+/// Run only after the existing application's single-instance mutex is held.
+/// Never modify or remove the legacy tree. A first migration is staged and
+/// atomically published; incomplete migrations are retried safely.
+pub fn migrate_legacy_user_data() -> std::io::Result<bool> {
+    let Some((target, source)) = app_data_roots() else {
+        return Ok(false);
+    };
+    migrate_legacy_data_tree(&source, &target)
+}
+
+fn migrate_legacy_data_tree(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> std::io::Result<bool> {
+    if !source.exists() || target.join(".migration-complete").exists() {
+        return Ok(false);
+    }
+    if target.exists() {
+        copy_legacy_tree_safely(source, target)?;
+        crate::storage::write_atomic(&target.join(".migration-complete"), b"1")?;
+        return Ok(true);
+    }
+    let parent = target
+        .parent()
+        .ok_or_else(|| std::io::Error::other("invalid settings root"))?;
+    let stage = parent.join(format!(
+        ".ReverseController-migration-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let result = (|| {
+        copy_legacy_tree_safely(source, &stage)?;
+        crate::storage::write_atomic(&stage.join(".migration-complete"), b"1")?;
+        std::fs::rename(&stage, target)
+    })();
+    if result.is_err() {
+        // Only this unique staging path is disposable; never delete source.
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+    result.map(|_| true)
+}
+
+/// Default settings file under the new app name. Before successful migration,
+/// transparently read the old config instead of resetting it to defaults.
 pub fn default_config_path() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata)
-            .join("ControllerCompanionRust")
-            .join("config.json");
+    if let Some((target, legacy)) = app_data_roots() {
+        let new_config = target.join("config.json");
+        if !new_config.exists()
+            && !target.join(".migration-complete").exists()
+            && legacy.join("config.json").exists()
+        {
+            return legacy.join("config.json");
+        }
+        return new_config;
     }
     std::env::current_exe()
         .ok()
@@ -877,12 +1014,11 @@ pub fn default_config_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("config.json"))
 }
 
-/// Profiles folder location: `%APPDATA%\ControllerCompanionRust\profiles`
+/// The profiles live alongside the chosen settings file (including a
+/// pre-migration compatibility fallback).
 pub fn profiles_dir() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let p = PathBuf::from(appdata)
-            .join("ControllerCompanionRust")
-            .join("profiles");
+    if let Some(parent) = default_config_path().parent() {
+        let p = parent.join("profiles");
         let _ = std::fs::create_dir_all(&p);
         return p;
     }
@@ -896,6 +1032,74 @@ mod tests {
     use super::*;
     use crate::actions::Action;
     use crate::bindings::Input;
+
+    #[test]
+    fn legacy_user_data_migrates_entire_tree_once_without_losing_originals() {
+        let root = temp_dir("legacy-migrate");
+        let old = root.join("old-user-data");
+        let new = root.join("new-user-data");
+        std::fs::create_dir_all(old.join("profiles")).unwrap();
+        std::fs::write(old.join("config.json"), br#"{"enabled":true}"#).unwrap();
+        std::fs::write(
+            old.join("profiles").join("custom.json"),
+            br#"{"user":"profile"}"#,
+        )
+        .unwrap();
+        std::fs::write(old.join("portable.flag"), b"portable").unwrap();
+        std::fs::write(old.join("learned_words.json"), br#"{"remembered":1}"#).unwrap();
+
+        assert!(migrate_legacy_data_tree(&old, &new).unwrap());
+        for relative in [
+            "config.json",
+            "profiles/custom.json",
+            "portable.flag",
+            "learned_words.json",
+        ] {
+            assert_eq!(
+                std::fs::read(old.join(relative)).unwrap(),
+                std::fs::read(new.join(relative)).unwrap(),
+                "migration must copy the entire user state, not only config"
+            );
+        }
+        assert!(
+            old.join("config.json").exists(),
+            "legacy originals are kept"
+        );
+        assert!(!migrate_legacy_data_tree(&old, &new).unwrap());
+
+        // Changes made by the new build must never be replaced by an older
+        // persisted copy if another version starts later.
+        std::fs::write(new.join("config.json"), br#"{"enabled":false}"#).unwrap();
+        assert!(!migrate_legacy_data_tree(&old, &new).unwrap());
+        assert_eq!(
+            std::fs::read(new.join("config.json")).unwrap(),
+            br#"{"enabled":false}"#
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_migration_detects_conflicting_existing_config_and_preserves_both() {
+        let root = temp_dir("legacy-conflict");
+        let old = root.join("old-user-data");
+        let new = root.join("new-user-data");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(old.join("config.json"), b"older user settings").unwrap();
+        std::fs::write(new.join("config.json"), b"newer user settings").unwrap();
+        let error = migrate_legacy_data_tree(&old, &new).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            std::fs::read(old.join("config.json")).unwrap(),
+            b"older user settings"
+        );
+        assert_eq!(
+            std::fs::read(new.join("config.json")).unwrap(),
+            b"newer user settings"
+        );
+        assert!(!new.join(".migration-complete").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn rejects_invalid_numeric_settings_before_saving() {

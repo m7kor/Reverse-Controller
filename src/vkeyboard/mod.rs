@@ -316,6 +316,9 @@ pub struct VKbdApp {
     dirty: bool,
     key: KeyPresser,
     shown: bool,
+    /// One full eframe pass has laid out the current generation behind DWM's
+    /// cloak. Only the next pass can expose it to the desktop compositor.
+    prepared_open_frame: bool,
     sized: (f32, f32),
     screen: (f32, f32),
     ctrl: bool,
@@ -409,6 +412,7 @@ impl VKbdApp {
             dirty: false,
             key: KeyPresser::new(),
             shown: false,
+            prepared_open_frame: false,
             sized: (0.0, 0.0),
             screen: (screen_w as f32, screen_h as f32),
             ctrl: false,
@@ -1094,6 +1098,7 @@ impl VKbdApp {
     fn invalidate_open_geometry(&mut self) {
         self.parked = false;
         self.shown = false;
+        self.prepared_open_frame = false;
         self.sized = (0.0, 0.0);
         self.last_placed_pos = None;
     }
@@ -1124,6 +1129,7 @@ impl VKbdApp {
             ox as f32, oy as f32,
         )));
         self.shown = true;
+        self.prepared_open_frame = false;
         self.parked = false;
         if let Ok(mut g) = self.nav.lock() {
             g.radial_active = false;
@@ -1609,6 +1615,7 @@ impl eframe::App for VKbdApp {
                 reconcile_native_visibility(&self.visible, false);
                 self.parked = true;
                 self.shown = false;
+                self.prepared_open_frame = false;
                 self.sized = (0.0, 0.0);
                 self.reset_transient();
                 crate::platform::trim_working_set();
@@ -1710,7 +1717,10 @@ impl eframe::App for VKbdApp {
                     origin.1 as f32,
                 )));
             }
-            if reconcile_native_visibility(&self.visible, true) {
+            if !self.prepared_open_frame {
+                self.prepared_open_frame = true;
+                ctx.request_repaint();
+            } else if reconcile_native_visibility(&self.visible, true) {
                 self.shown = true;
                 platform::bring_to_top(WINDOW_TITLE);
             }
@@ -1859,10 +1869,17 @@ impl eframe::App for VKbdApp {
             }
         }
 
-        if !self.shown && want.0 > 0.0 && reconcile_native_visibility(&self.visible, true) {
-            self.shown = true;
-            // Each time the keyboard appears, optionally start on the cheat sheet.
-            self.hints = self.prefs.show_hints_on_open;
+        if !self.shown && want.0 > 0.0 {
+            if !self.prepared_open_frame {
+                // Retain DWM's cloak through this first geometry/paint pass.
+                // Showing a saved WGPU image before DPI reflow was complete
+                // could expose a grey or wrongly sized keyboard rectangle.
+                self.prepared_open_frame = true;
+                ctx.request_repaint();
+            } else if reconcile_native_visibility(&self.visible, true) {
+                self.shown = true;
+                self.hints = self.prefs.show_hints_on_open;
+            }
         }
 
         if self.shown && self.mode == OverlayMode::Keyboard {
@@ -2010,6 +2027,7 @@ impl eframe::App for VKbdApp {
             OVERLAY_MODE.store(1, Ordering::SeqCst);
             self.mode = OverlayMode::RadialMenu;
             self.sized = (430.0, 430.0);
+            self.prepared_open_frame = false;
             let want = (430.0f32, 430.0f32);
             let ((wx, wy, ww, wh), scale) = platform::logical_area_active();
             let origin = (
@@ -2195,6 +2213,11 @@ pub fn spawn(
                 options,
                 Box::new(move |cc| {
                     crate::platform::log_debug("[vkeyboard] eframe creator closure invoked!");
+                    if !crate::platform::register_native_overlay() {
+                        crate::platform::log_debug(
+                            "[vkeyboard] could not register owned native overlay HWND",
+                        );
+                    }
                     if let Ok(mut g) = EGUI_CTX.lock() {
                         *g = Some(cc.egui_ctx.clone());
                     }

@@ -1043,6 +1043,49 @@ fn fail_uninstall(quiet: bool, failures: &[String]) -> ! {
     std::process::exit(1);
 }
 
+/// Uninstall must not delete even the first executable byte before the
+/// Windows Installed Apps registration has been removed successfully. A
+/// directory rename is reversible; a recursive delete is not. Keep all
+/// retired trees intact until the registry phase has succeeded.
+fn stage_uninstall_directories(directories: &[PathBuf]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let mut staged = Vec::new();
+    for directory in directories {
+        if !directory.exists() {
+            continue;
+        }
+        match retire_path(directory) {
+            Ok(tombstone) => staged.push((directory.clone(), tombstone)),
+            Err(error) => {
+                let rollback = restore_staged_uninstall(&staged);
+                return Err(format!(
+                    "could not retire {}: {error}; {}",
+                    directory.display(),
+                    if rollback.is_empty() {
+                        "previous directories restored".into()
+                    } else {
+                        format!("rollback failures: {}", rollback.join("; "))
+                    }
+                ));
+            }
+        }
+    }
+    Ok(staged)
+}
+
+fn restore_staged_uninstall(staged: &[(PathBuf, PathBuf)]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (original, tombstone) in staged.iter().rev() {
+        if let Err(error) = std::fs::rename(tombstone, original) {
+            failures.push(format!(
+                "could not restore {} from {}: {error}",
+                original.display(),
+                tombstone.display()
+            ));
+        }
+    }
+    failures
+}
+
 pub fn uninstall_command(quiet: bool) {
     if !quiet {
         let answer = message(
@@ -1135,28 +1178,50 @@ pub fn uninstall_command(quiet: bool) {
     if !failures.is_empty() {
         fail_uninstall(quiet, &failures);
     }
-    // The running program cannot delete itself: it and its folder are removed
-    // at the next restart. Other folders go straight away.
-    for dir in [install_dir(), legacy_install_dir()].into_iter().flatten() {
-        if !dir.exists() {
-            continue;
-        }
-        if let Err(error) = remove_dir_tree(&dir) {
-            failures.push(format!("{}: {error}", dir.display()));
-        }
-    }
-    if !failures.is_empty() {
-        // On failure, preserve the uninstall registration for a retry.
-        fail_uninstall(quiet, &failures);
-    }
-    // Only forget how to uninstall after all installation files have either
-    // been deleted or have a confirmed delayed-delete request.
+    let original_registration = match snapshot_registration() {
+        Ok(snapshot) => snapshot,
+        Err(error) => fail_uninstall(
+            quiet,
+            &[format!("could not back up uninstall registration: {error}")],
+        ),
+    };
+    let directories: Vec<PathBuf> = [install_dir(), legacy_install_dir()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let staged = match stage_uninstall_directories(&directories) {
+        Ok(staged) => staged,
+        Err(error) => fail_uninstall(quiet, &[error]),
+    };
+    // Nothing has been recursively deleted yet. If registry cleanup fails,
+    // restore the exact original install paths and registration rather than
+    // leaving a dead Installed Apps entry pointing at a missing executable.
     unsafe {
         for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
             let status = RegDeleteTreeW(root, wide(UNINSTALL_KEY).as_ptr());
             if status != 0 && status != 2 && status != 3 {
                 failures.push(format!("uninstall registration: Windows error {status}"));
             }
+        }
+    }
+    if !failures.is_empty() {
+        let rollback = restore_staged_uninstall(&staged);
+        let registration = restore_registration(original_registration);
+        failures.extend(rollback);
+        if let Err(error) = registration {
+            failures.push(format!("uninstall registration rollback: {error}"));
+        }
+        fail_uninstall(quiet, &failures);
+    }
+    // Registration is now gone. Tombstones are deleted only after success,
+    // and any locked descendants refer to these retired names on reboot —
+    // never to a future reinstallation in the original install directory.
+    for (_, retired) in staged {
+        if let Err(error) = remove_dir_tree(&retired) {
+            failures.push(format!(
+                "could not finish retired cleanup {}: {error}",
+                retired.display()
+            ));
         }
     }
     if !failures.is_empty() {
@@ -1175,6 +1240,54 @@ pub fn uninstall_command(quiet: bool) {
 mod tests {
     use super::*;
     use windows::Win32::System::Com::STGM_READ;
+
+    #[test]
+    fn uninstall_staging_preserves_the_entire_executable_until_commit() {
+        let base = std::env::temp_dir().join(format!(
+            "rc-uninstall-staging-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let first = base.join("installed");
+        let second = base.join("legacy");
+        std::fs::create_dir_all(first.join("assets")).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(first.join(EXE_NAME), b"old installed executable").unwrap();
+        std::fs::write(first.join("assets").join("license"), b"retain").unwrap();
+        std::fs::write(second.join(EXE_NAME), b"older executable").unwrap();
+        let staged = stage_uninstall_directories(&[first.clone(), second.clone()]).unwrap();
+        assert_eq!(staged.len(), 2);
+        assert!(!first.exists());
+        assert!(!second.exists());
+        assert_eq!(
+            std::fs::read(staged[0].1.join(EXE_NAME)).unwrap(),
+            b"old installed executable"
+        );
+        assert_eq!(
+            std::fs::read(staged[1].1.join(EXE_NAME)).unwrap(),
+            b"older executable"
+        );
+        assert!(
+            restore_staged_uninstall(&staged).is_empty(),
+            "rollback must not discard any installed file"
+        );
+        assert_eq!(
+            std::fs::read(first.join(EXE_NAME)).unwrap(),
+            b"old installed executable"
+        );
+        assert_eq!(
+            std::fs::read(first.join("assets").join("license")).unwrap(),
+            b"retain"
+        );
+        assert_eq!(
+            std::fs::read(second.join(EXE_NAME)).unwrap(),
+            b"older executable"
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     /// Read the target back out of a shortcut, to check it was written.
     fn shortcut_target(lnk: &Path) -> Option<String> {

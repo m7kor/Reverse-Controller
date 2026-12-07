@@ -768,4 +768,44 @@ mod tests {
         }
         assert_eq!(reported, 1, "one press and release must be one click");
     }
+
+    #[test]
+    fn close_button_is_clickable_once_without_triggering_adjacent_buttons() {
+        let ctx = egui::Context::default();
+        let area = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(680.0, 42.0));
+        let pos = egui::pos2(area.right() - 14.0, chrome_center_y(area));
+        let mut close_events = 0;
+        let mut other_events = 0;
+        // Exercise exactly what the host delivers to egui when the physical
+        // pointer enters the X, presses and releases. A previous UI test only
+        // covered the help button and did not guard the actual close hitbox.
+        for pressed in [None, Some(true), Some(false)] {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1200.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |root_ui| {
+                egui::CentralPanel::default().show_inside(root_ui, |ui| {
+                    let chrome = paint_chrome(ui, area, &status());
+                    close_events += usize::from(chrome.close);
+                    other_events += usize::from(chrome.help) + usize::from(chrome.radial);
+                });
+            });
+        }
+        assert_eq!(close_events, 1, "X must deliver exactly one close event");
+        assert_eq!(other_events, 0, "X must not also open Help or Radial Menu");
+    }
 }
