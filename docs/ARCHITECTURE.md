@@ -12,6 +12,9 @@ src/
   main.rs                    Startup, lifecycle, watchdog and CLI
   engine.rs                  Engine state, input pipeline and synchronization
   engine/
+    input_core.rs            Pure digital press/release/repeat reducer
+    dispatch.rs              Native bound-action delivery and acknowledgements
+    recovery.rs              Quiesce, release, nav reset and shutdown
     window.rs                Controller-driven window gestures and snapping
     pointer.rs               Mouse acceleration, movement and scrolling
     keyboard.rs              Keyboard navigation and task-switcher assistance
@@ -56,6 +59,8 @@ their current responsibilities and public entry points.
    profile, action bindings, movement state and transition flags. Its
    submodules define additional `impl Engine` methods and do not own copies
    of these values.
+   The first vNext input boundary is described in
+   [Input Core vNext](INPUT_CORE_VNEXT.md).
 2. **Settings state:** `SettingsApp` owns the mutable draft and its
    commit/reconciliation logic. Page modules define `impl SettingsApp`
    methods; they do not create a second settings model or save user data
@@ -78,7 +83,10 @@ their current responsibilities and public entry points.
   `catalog.rs`.
 - Add a pointer behavior to `src/engine/pointer.rs`; add window or
   keyboard navigation to the corresponding `engine` module. Keep routing,
-  profile selection and lifecycle coordination in `engine.rs`.
+  profile selection and lifecycle coordination in `engine.rs`. Digital
+  edge decisions belong in `engine/input_core.rs`; native bound-action
+  delivery belongs in `engine/dispatch.rs`, and release/recovery belongs
+  in `engine/recovery.rs`.
 - Add HWND/DWM logic to `platform/overlay.rs` only if it does not violate
   the native-window owner and nonblocking-request rules. Reuse the real
   overlay regression test for changes to visibility.

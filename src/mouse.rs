@@ -72,22 +72,30 @@ impl MouseButtonOwners {
         }
     }
 
-    fn down(&mut self, button: MouseButton, mut inject: impl FnMut(MouseButton, bool) -> bool) {
+    fn down(
+        &mut self,
+        button: MouseButton,
+        mut inject: impl FnMut(MouseButton, bool) -> bool,
+    ) -> bool {
         let index = button_index(button);
         let owners = &mut self.count[index];
         if *owners > 0 {
             *owners = owners.saturating_add(1);
+            true
         } else {
             if self.pending_up[index] {
                 // Never reuse a stale OS DOWN as a fresh click. Releasing it
                 // successfully first guarantees a distinct next DOWN edge.
                 if !inject(button, true) {
-                    return;
+                    return false;
                 }
                 self.pending_up[index] = false;
             }
             if inject(button, false) {
                 *owners = 1;
+                true
+            } else {
+                false
             }
         }
     }
@@ -242,8 +250,14 @@ fn button_flags(btn: MouseButton, up: bool) -> (u32, u32) {
 }
 
 pub fn button_down(btn: MouseButton) {
+    let _ = try_button_down(btn);
+}
+
+/// True only when this press is owned by the app after a successful native
+/// transition (or another app-owned press already holds the same button).
+pub fn try_button_down(btn: MouseButton) -> bool {
     if CLEANING_BUTTONS.load(Ordering::SeqCst) {
-        return;
+        return false;
     }
     let epoch = BUTTON_EPOCH.load(Ordering::SeqCst);
     let mut owners = HELD_BUTTONS
@@ -255,9 +269,9 @@ pub fn button_down(btn: MouseButton) {
         std::array::from_fn(|i| HELD_SHADOW[i].load(Ordering::SeqCst)),
     );
     if CLEANING_BUTTONS.load(Ordering::SeqCst) || epoch != active_epoch {
-        return;
+        return false;
     }
-    owners.down(btn, inject_button);
+    let sent = owners.down(btn, inject_button);
     let new_epoch = BUTTON_EPOCH.load(Ordering::SeqCst);
     if active_epoch != new_epoch {
         owners.release_all(inject_button);
@@ -265,7 +279,9 @@ pub fn button_down(btn: MouseButton) {
             new_epoch,
             std::array::from_fn(|i| HELD_SHADOW[i].load(Ordering::SeqCst)),
         );
+        return false;
     }
+    sent
 }
 
 pub fn button_up(btn: MouseButton) {
@@ -320,7 +336,7 @@ mod ownership_regressions {
     #[test]
     fn blocked_down_does_not_claim_a_button() {
         let mut state = MouseButtonOwners::new();
-        state.down(MouseButton::Right, |_, _| false);
+        assert!(!state.down(MouseButton::Right, |_, _| false));
         assert_eq!(state.count[button_index(MouseButton::Right)], 0);
         let mut releases = 0;
         state.release_all(|_, _| {
@@ -328,6 +344,20 @@ mod ownership_regressions {
             true
         });
         assert_eq!(releases, 0);
+        assert!(
+            state.down(MouseButton::Right, |btn, up| {
+                assert_eq!(btn, MouseButton::Right);
+                assert!(!up);
+                true
+            }),
+            "the input core must be able to retry after an injection failure"
+        );
+        assert_eq!(state.count[button_index(MouseButton::Right)], 1);
+        state.up(MouseButton::Right, |_, up| {
+            assert!(up);
+            true
+        });
+        assert_eq!(state.count[button_index(MouseButton::Right)], 0);
     }
 
     #[test]

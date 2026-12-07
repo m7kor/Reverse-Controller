@@ -520,10 +520,37 @@ impl KeyPresser {
     }
 
     pub fn down(&mut self, key: Key) {
+        let _ = self.try_down(key);
+    }
+
+    /// Return whether the key-down is logically owned by this presser.
+    ///
+    /// A rejected SendInput must not become a successful binding press in
+    /// the engine: it should be retried on the next controller sample instead
+    /// of silently swallowing the action until the button is released.
+    pub fn try_down(&mut self, key: Key) -> bool {
         self.synchronize_epoch();
+        if CLEANING_KEYS.load(Ordering::SeqCst) {
+            return false;
+        }
+        let starting_epoch = self.epoch;
         if count_press(&mut self.down, key.vk()) && !self.send_key(key, false) {
             count_release(&mut self.down, key.vk());
+            return false;
         }
+        if KEY_EPOCH.load(Ordering::SeqCst) != starting_epoch {
+            // A watchdog or panic cleanup invalidated the ownership while
+            // this press was in flight. The next poll will retry it.
+            self.synchronize_epoch();
+            return false;
+        }
+        if CLEANING_KEYS.load(Ordering::SeqCst) {
+            // Cleanup has started but may not have advanced its epoch yet.
+            // Roll back this local claim rather than leaving a phantom owner.
+            count_release(&mut self.down, key.vk());
+            return false;
+        }
+        true
     }
 
     pub fn up(&mut self, key: Key) {

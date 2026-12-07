@@ -7,13 +7,19 @@ use crate::config::Config;
 use crate::keys::{Key, KeyPresser};
 use crate::mouse;
 use crate::vknav::VkNav;
-use crate::win32::{self as w32, RepeatTiming};
+use crate::win32::{self as w32};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 // Functional subsystems share the same Engine state machine.
+mod dispatch;
+mod input_core;
 mod keyboard;
+use dispatch::{on_pressed, on_released, step_digital};
+#[cfg(test)]
+use input_core::next_repeat_time;
 mod pointer;
+mod recovery;
 mod window;
 
 // XInput button bit flags (mirror `XInput.Buttons`).
@@ -1727,24 +1733,20 @@ impl Engine {
             // global state; capture it before the (borrowing) step below.
             // Engine-level commands are edge triggered: only on the press edge,
             // otherwise a toggle would fire again on release and cancel itself.
-            let raised = if !e.is_down && should {
-                command_for(&action)
-            } else {
-                None
-            };
-            step_digital(
+            let transition = step_digital(
                 e,
                 &action,
                 should,
                 now,
-                dt,
                 &mut self.key,
                 &self.xinput,
                 idx,
                 self.vk_visible.as_ref(),
             );
-            if let Some(c) = raised {
-                self.pending_command = Some(c);
+            if transition == input_core::DigitalTransition::Press {
+                if let Some(command) = command_for(&action) {
+                    self.pending_command = Some(command);
+                }
             }
         }
 
@@ -1786,15 +1788,6 @@ impl Engine {
         }
     }
 
-    /// Release held input once when control stops (disabled, paused for a
-    /// fullscreen app, or disconnected) instead of on every frame.
-    fn quiesce(&mut self) {
-        if !self.quiesced {
-            self.release_all_if_needed();
-            self.quiesced = true;
-        }
-    }
-
     /// Is desktop control paused because a fullscreen app has focus?
     pub(crate) fn fullscreen_paused(&self) -> bool {
         if !self.config.disable_in_fullscreen || !crate::platform::is_fullscreen_cached() {
@@ -1831,402 +1824,6 @@ impl Engine {
             crate::osd::show_battery(battery_desc(b.BatteryLevel), false);
             self.rumble_pulse(9000, 9000, 0.25);
         }
-    }
-
-    /// Put the keyboard-navigation state back the way it is before the
-    /// keyboard opens.
-    ///
-    /// Both leaving the keyboard normally and tearing the engine down go
-    /// through here. The auto-repeat deadlines in particular must not
-    /// survive one of them: a deadline left behind fires straight away in
-    /// the next session, so a key that was being repeated would repeat
-    /// again the moment the keyboard came back.
-    ///
-    /// `suppress` is the set of buttons that are still physically held and
-    /// must not act again until they are released.
-    fn reset_nav_state(&mut self, suppress: u16) {
-        self.nav_active = false;
-        self.nav_grid_active = false;
-        self.nav_prev_buttons = 0;
-        self.nav_suppress_buttons = suppress;
-        self.nav_was_moving = false;
-        self.nav_was_moving_right = false;
-        self.nav_cooldown = 0.0;
-        self.nav_right_cooldown = 0.0;
-        self.nav_backspace_down = 0.0;
-        self.nav_backspace_next = 0.0;
-        self.nav_space_down = 0.0;
-        self.nav_space_next = 0.0;
-        self.nav_caret_left_down = 0.0;
-        self.nav_caret_left_next = 0.0;
-        self.nav_caret_right_down = 0.0;
-        self.nav_caret_right_next = 0.0;
-        self.nav_stick_chord = KeyboardStickChord::default();
-        self.nav_prev_left_trigger = 0;
-        self.nav_prev_right_trigger = 0;
-    }
-
-    fn release_all_if_needed(&mut self) {
-        // Motors are deliberately left alone: rumble ends through its own timer,
-        // and stopping it here would also cancel a game's rumble every frame
-        // while it runs fullscreen.
-        // This also runs after a disconnect has already cleared was_connected.
-        // Held input must be released regardless of the hardware flag.
-        for e in &mut self.digital {
-            if e.is_down {
-                let action = e.def.action.clone();
-                on_released(
-                    &action,
-                    &mut self.key,
-                    &self.xinput,
-                    self.config.controller.controller_index,
-                );
-                e.is_down = false;
-            }
-            e.was_pressed = false;
-        }
-        self.key.release_all();
-        self.move_state = MoveState::default();
-        self.current_mods = 0;
-        self.next_mods = 0;
-        self.reset_nav_state(0);
-        self.window_layer = false;
-        self.window_prev_buttons = 0;
-        self.window_suppress_buttons = 0;
-        self.window_drag_armed = false;
-        self.window_resize_armed = false;
-        if self.drag_locked {
-            mouse::button_up(crate::mouse::MouseButton::Left);
-            self.drag_locked = false;
-        }
-        // A held in keyboard pointer mode presses the real left button.
-        if self.nav_mouse_down {
-            mouse::button_up(crate::mouse::MouseButton::Left);
-            self.nav_mouse_down = false;
-        }
-        // Abandon any in-progress stick-driven window move/resize. Dropping the
-        // state intentionally skips the release-path snap/maximise logic, so a
-        // disable, disconnect or fullscreen pause cannot move the window after
-        // the user let go.
-        self.stick_drag_state = None;
-        self.stick_resize_state = None;
-        self.recent_window = None;
-        crate::snap_overlay::hide();
-        crate::platform::note_controller_left_release();
-    }
-
-    /// Graceful shutdown: release keys and stop all rumble.
-    pub fn shutdown(&mut self) {
-        self.xinput.stop_all_vibration();
-        self.rumble_until = 0.0;
-        self.release_all_if_needed();
-        self.key.release_all();
-        // Also covers keys held by other pressers (the on-screen keyboard).
-        crate::keys::release_held_keys();
-    }
-}
-
-/// The next auto-repeat deadline. Normally one `speed` after the last repeat,
-/// but if the loop was stalled (paused, disconnected, a long frame) we resync to
-/// `now` instead of catching up, which would otherwise fire a burst of repeats.
-fn next_repeat_time(last: f64, now: f64, speed: f64) -> f64 {
-    if now - last > speed * 2.0 {
-        now
-    } else {
-        last + speed
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn step_digital(
-    e: &mut DigitalEntry,
-    action: &Action,
-    should: bool,
-    now: f64,
-    _dt: f64,
-    key: &mut KeyPresser,
-    xinput: &w32::XInputApi,
-    idx: u32,
-    vk: Option<&Arc<AtomicBool>>,
-) {
-    if e.was_pressed && should {
-        // Held.
-        if let Action::Key {
-            key: k,
-            repeat: true,
-        } = action
-        {
-            let t = RepeatTiming::default();
-            if now - e.repeat_down_tick >= t.delay && now - e.repeat_last >= t.speed {
-                e.repeat_last = next_repeat_time(e.repeat_last, now, t.speed);
-                key.repeat_tick(*k);
-            }
-        }
-    } else if e.is_down && !should {
-        if e.was_pressed {
-            on_released(action, key, xinput, idx);
-        }
-        e.is_down = false;
-        e.was_pressed = false;
-    } else if !e.is_down && should {
-        on_pressed(action, key, xinput, idx, now, vk, None);
-        e.is_down = true;
-        e.was_pressed = true;
-        e.repeat_down_tick = now;
-        e.repeat_last = now;
-    }
-}
-
-fn on_pressed(
-    action: &Action,
-    key: &mut KeyPresser,
-    xinput: &w32::XInputApi,
-    idx: u32,
-    now: f64,
-    vk: Option<&Arc<AtomicBool>>,
-    target: Option<usize>,
-) {
-    match action {
-        Action::Key { key: k, repeat } => {
-            if *k == crate::keys::Key::VolumeUp
-                || *k == crate::keys::Key::VolumeDown
-                || *k == crate::keys::Key::VolumeMute
-            {
-                crate::osd::trigger_volume_feedback();
-            }
-            key.down(*k);
-            let _ = repeat;
-            let _ = now;
-        }
-        Action::MouseClick(btn) => {
-            if *btn == mouse::MouseButton::Left {
-                crate::platform::note_controller_left_click();
-            }
-            mouse::button_down(*btn);
-        }
-        Action::Combo(keys) => {
-            for k in keys {
-                key.down(*k);
-            }
-            for k in keys.iter().rev() {
-                key.up(*k);
-            }
-        }
-        Action::DisplaySwitch(mode) => {
-            // Changing the display setup can take tens of milliseconds; keep
-            // it off the engine lock that also serves window dragging and
-            // key release.
-            //
-            // Windows is asked for the layout by name and works out which
-            // screens that means, so nothing from the user reaches a
-            // command line.
-            let mode = *mode;
-            let _ = std::thread::Builder::new()
-                .name("cc-display-switch".into())
-                .spawn(move || {
-                    if let Err(error) = crate::displayconfig::apply(mode) {
-                        crate::platform::log_debug(&format!("[display] {error}"));
-                    }
-                });
-        }
-        Action::TurnOffController => xinput.power_off_controller(idx),
-        Action::ShowDesktop => {
-            // `Win+D`, the same combo the reference profile uses.
-            key.down(crate::keys::Key::LWin);
-            key.down(crate::keys::Key::D);
-            key.up(crate::keys::Key::D);
-            key.up(crate::keys::Key::LWin);
-        }
-        Action::CursorNextMonitor => crate::platform::cursor_to_next_monitor(),
-        Action::CenterCursor => crate::platform::center_cursor_on_foreground(),
-        Action::DoubleClick => {
-            crate::platform::note_controller_left_click();
-            for _ in 0..2 {
-                mouse::button_down(mouse::MouseButton::Left);
-                mouse::button_up(mouse::MouseButton::Left);
-            }
-            crate::platform::note_controller_left_release();
-        }
-        // `Win+H`: Windows voice typing.
-        Action::VoiceDictation => tap_combo(key, &[crate::keys::Key::LWin, crate::keys::Key::H]),
-        Action::NextVirtualDesktop => tap_combo(
-            key,
-            &[
-                crate::keys::Key::LWin,
-                crate::keys::Key::LControl,
-                crate::keys::Key::Right,
-            ],
-        ),
-        Action::PrevVirtualDesktop => tap_combo(
-            key,
-            &[
-                crate::keys::Key::LWin,
-                crate::keys::Key::LControl,
-                crate::keys::Key::Left,
-            ],
-        ),
-        Action::TaskView => {
-            // `Win+Tab`: open Windows Task View
-            key.down(crate::keys::Key::LWin);
-            key.down(crate::keys::Key::Tab);
-            key.up(crate::keys::Key::Tab);
-            key.up(crate::keys::Key::LWin);
-        }
-        Action::SnapWindowLeft => {
-            if let Some(hwnd) = Engine::explicit_window(target) {
-                crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::LeftHalf);
-                crate::osd::show_snap("Left Half");
-                return;
-            }
-            // `Win+Left`: snap window to left half
-            key.down(crate::keys::Key::LWin);
-            key.down(crate::keys::Key::Left);
-            key.up(crate::keys::Key::Left);
-            key.up(crate::keys::Key::LWin);
-            crate::osd::show_snap("Left Half");
-        }
-        Action::SnapWindowRight => {
-            if let Some(hwnd) = Engine::explicit_window(target) {
-                crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::RightHalf);
-                crate::osd::show_snap("Right Half");
-                return;
-            }
-            // `Win+Right`: snap window to right half
-            key.down(crate::keys::Key::LWin);
-            key.down(crate::keys::Key::Right);
-            key.up(crate::keys::Key::Right);
-            key.up(crate::keys::Key::LWin);
-            crate::osd::show_snap("Right Half");
-        }
-        Action::MaximizeWindow => {
-            if let Some(hwnd) = Engine::explicit_window(target) {
-                crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::Maximize);
-                crate::osd::show_snap("Maximized");
-                return;
-            }
-            // `Win+Up`: maximize window
-            key.down(crate::keys::Key::LWin);
-            key.down(crate::keys::Key::Up);
-            key.up(crate::keys::Key::Up);
-            key.up(crate::keys::Key::LWin);
-            crate::osd::show_snap("Maximized");
-        }
-        Action::MinimizeWindow => {
-            if let Some(hwnd) = Engine::explicit_window(target) {
-                crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::Minimize);
-                crate::osd::show_snap("Minimized");
-                return;
-            }
-            // `Win+Down`: minimize window
-            key.down(crate::keys::Key::LWin);
-            key.down(crate::keys::Key::Down);
-            key.up(crate::keys::Key::Down);
-            key.up(crate::keys::Key::LWin);
-            crate::osd::show_snap("Minimized");
-        }
-        Action::CloseActiveWindow => {
-            // `Alt+F4`: close current active window
-            key.down(crate::keys::Key::LMenu);
-            key.down(crate::keys::Key::F4);
-            key.up(crate::keys::Key::F4);
-            key.up(crate::keys::Key::LMenu);
-        }
-        // `ToggleEnabled` / `ActivateProfile` / `ToggleDragLock` are engine-level commands: they
-        // mutate state the engine owns, so they are dispatched from `update`
-        // via `pending_command` rather than being executed here.
-        Action::ToggleVirtualKeyboard => {
-            #[cfg(feature = "gui")]
-            crate::vkeyboard::toggle_keyboard(vk.cloned());
-            #[cfg(not(feature = "gui"))]
-            let _ = vk;
-        }
-        Action::WindowToggleTopmost => {
-            if let Some(hwnd) = Engine::action_window(target) {
-                crate::altsnap::toggle_topmost(hwnd);
-            }
-        }
-        Action::WindowToggleRoll => {
-            if let Some(hwnd) = Engine::action_window(target) {
-                crate::altsnap::toggle_roll_up(hwnd);
-            }
-        }
-        Action::WindowCycleTransparency => {
-            if let Some(hwnd) = Engine::action_window(target) {
-                let step = crate::altsnap::ALTSNAP_TRANSPARENCY_STEP.load(Ordering::Relaxed);
-                crate::altsnap::cycle_transparency(hwnd, step);
-            }
-        }
-        Action::WindowLower => {
-            if let Some(hwnd) = Engine::action_window(target) {
-                crate::altsnap::lower_window(hwnd);
-            }
-        }
-        Action::WindowCloseUnderCursor => {
-            if let Some(hwnd) = Engine::action_window(target) {
-                crate::altsnap::close_window(hwnd);
-            }
-        }
-        Action::WindowToggleMaximizeUnderCursor => {
-            if let Some(hwnd) = Engine::action_window(target) {
-                crate::altsnap::toggle_maximize(hwnd);
-            }
-        }
-        Action::WindowMinimizeUnderCursor => {
-            if let Some(hwnd) = Engine::action_window(target) {
-                crate::altsnap::minimize_window(hwnd);
-            }
-        }
-        Action::WindowSnapTopLeft => {
-            if let Some(hwnd) = Engine::action_window(target) {
-                crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::TopLeft);
-            }
-        }
-        Action::WindowSnapTopRight => {
-            if let Some(hwnd) = Engine::action_window(target) {
-                crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::TopRight);
-            }
-        }
-        Action::WindowSnapBottomLeft => {
-            if let Some(hwnd) = Engine::action_window(target) {
-                crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::BottomLeft);
-            }
-        }
-        Action::WindowSnapBottomRight => {
-            if let Some(hwnd) = Engine::action_window(target) {
-                crate::altsnap::snap_window(hwnd, crate::altsnap::SnapQuadrant::BottomRight);
-            }
-        }
-        Action::RadialMenu => {
-            #[cfg(feature = "gui")]
-            crate::vkeyboard::toggle_radial_menu(vk.cloned());
-            #[cfg(not(feature = "gui"))]
-            let _ = vk;
-        }
-        // Modifier / DoNothing / MouseMove / MouseScroll / Excluded / ToggleDragLock: no edge action.
-        _ => {}
-    }
-}
-
-/// Press `keys` in order and release them in reverse, as one shortcut.
-fn tap_combo(key: &mut KeyPresser, keys: &[crate::keys::Key]) {
-    for k in keys {
-        key.down(*k);
-    }
-    for k in keys.iter().rev() {
-        key.up(*k);
-    }
-}
-
-fn on_released(action: &Action, key: &mut KeyPresser, _xinput: &w32::XInputApi, _idx: u32) {
-    match action {
-        Action::Key { key: k, .. } => key.up(*k),
-        Action::MouseClick(btn) => {
-            if *btn == mouse::MouseButton::Left {
-                crate::platform::note_controller_left_release();
-            }
-            mouse::button_up(*btn);
-        }
-        _ => {}
     }
 }
 
