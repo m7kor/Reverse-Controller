@@ -12,6 +12,7 @@ src/
   main.rs                    Startup, lifecycle, watchdog and CLI
   engine.rs                  Engine state, input pipeline and synchronization
   engine/
+    device.rs                XInput/WinMM snapshot normalization and safe handoff
     input_core.rs            Pure digital press/release/repeat reducer
     dispatch.rs              Native bound-action delivery and acknowledgements
     recovery.rs              Quiesce, release, nav reset and shutdown
@@ -61,6 +62,9 @@ their current responsibilities and public entry points.
    of these values.
    The first vNext input boundary is described in
    [Input Core vNext](INPUT_CORE_VNEXT.md).
+   `engine/device.rs` normalizes the source into one gamepad-shaped sample
+   before routing; it also prevents buttons held during a controller handoff
+   from generating new OS input until they return to neutral.
 2. **Settings state:** `SettingsApp` owns the mutable draft and its
    commit/reconciliation logic. Page modules define `impl SettingsApp`
    methods; they do not create a second settings model or save user data

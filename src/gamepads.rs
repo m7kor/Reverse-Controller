@@ -590,6 +590,17 @@ impl GenericPads {
         self.active.as_ref().map(Device::display_name)
     }
 
+    /// Identity of the WinMM joystick currently feeding `poll`.
+    ///
+    /// The WinMM slot alone may be recycled when an unrelated controller
+    /// connects. Keep the vendor/product pair as part of the *session* ID;
+    /// this is not a persistent hardware serial number.
+    pub fn active_identity(&self) -> Option<(u32, u16, u16)> {
+        self.active
+            .as_ref()
+            .map(|dev| (dev.id, dev.vendor, dev.product))
+    }
+
     /// Forget the active controller (an XInput pad took over).
     pub fn release(&mut self) {
         self.active = None;

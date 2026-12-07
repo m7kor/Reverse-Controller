@@ -216,6 +216,61 @@ mod tests {
     }
 
     #[test]
+    fn switching_controller_sources_releases_previous_owners_and_blocks_inherited_buttons() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut engine = Engine::new(xinput, test_config());
+        let a = engine
+            .digital
+            .iter_mut()
+            .find(|entry| entry.def.input == Input::A && entry.def.modifier.is_none())
+            .expect("default profile has an A button");
+        a.def.action = Action::DoNothing;
+        a.is_down = true;
+        a.was_pressed = true;
+
+        // Simulate an old Xbox button owner still held when the synthetic
+        // adapter takes over with its own buttons, right stick and trigger
+        // already actuated. No OS input is injected in this test.
+        engine.active_device = Some(DeviceSource::XInput(0));
+        engine.was_connected = true;
+        let mut pad = w32::XINPUT_GAMEPAD {
+            wButtons: B_A | B_BACK | B_START,
+            bLeftTrigger: 220,
+            sThumbRX: 30000,
+            ..Default::default()
+        };
+        engine.set_injected_gamepad(Some(pad));
+        engine.update(1.0, 0.008);
+        assert_eq!(engine.active_device, Some(DeviceSource::Injected));
+        assert!(
+            engine.is_enabled(),
+            "an inherited Back+Start must not toggle desktop control"
+        );
+        assert!(
+            engine.digital.iter().all(|entry| !entry.is_down),
+            "no old or new bound button may remain logically pressed during handoff"
+        );
+
+        // Physical neutral is required before a new press can reach the
+        // action router. A fresh A press then works normally.
+        pad = w32::XINPUT_GAMEPAD::default();
+        engine.set_injected_gamepad(Some(pad));
+        engine.update(1.008, 0.008);
+        pad.wButtons = B_A;
+        engine.set_injected_gamepad(Some(pad));
+        engine.update(1.016, 0.008);
+        assert!(
+            engine
+                .digital
+                .iter()
+                .any(|entry| entry.def.input == Input::A
+                    && entry.def.modifier.is_none()
+                    && entry.is_down),
+            "new input must work after the previous held state returns to neutral"
+        );
+    }
+
+    #[test]
     fn back_start_recovers_control_when_disabled_without_repeating() {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
         let mut config = Config {

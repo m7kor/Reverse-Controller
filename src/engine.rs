@@ -12,9 +12,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 // Functional subsystems share the same Engine state machine.
+mod device;
 mod dispatch;
 mod input_core;
 mod keyboard;
+use device::{device_event, DeviceEvent, DevicePoll, DeviceSource, DeviceSuppression};
 use dispatch::{on_pressed, on_released, step_digital};
 #[cfg(test)]
 use input_core::next_repeat_time;
@@ -506,6 +508,13 @@ pub struct Engine {
     generic: crate::gamepads::GenericPads,
     /// Name of the controller in use, for status displays.
     pad_name: String,
+    /// Identity of the source that produced the previous accepted sample.
+    /// A temporary polling miss retains this; a confirmed disconnect clears
+    /// it so later samples cannot inherit another controller's held inputs.
+    active_device: Option<DeviceSource>,
+    /// Controls held when an entirely different pad takes over are ignored
+    /// until they return to neutral. No inherited B+Start toggle or drag.
+    device_suppression: DeviceSuppression,
     /// Last battery reading `(type, level)`, refreshed by the input loop so
     /// status readers never query the controller while holding the lock.
     battery_cache: Option<(u8, u8)>,
@@ -799,6 +808,8 @@ impl Engine {
             next_slot_scan: 0.0,
             generic: crate::gamepads::GenericPads::default(),
             pad_name: String::new(),
+            active_device: None,
+            device_suppression: DeviceSuppression::default(),
             digital: Vec::new(),
             left_stick: Vec::new(),
             right_stick: Vec::new(),
@@ -1122,14 +1133,6 @@ impl Engine {
         Some((gp, self.generic.active_name().unwrap_or_default()))
     }
 
-    /// An XInput pad is in use: hand back any non-XInput controller.
-    fn use_xinput_pad(&mut self) {
-        if self.pad_name != "Xbox controller (XInput)" {
-            self.generic.release();
-            self.pad_name = "Xbox controller (XInput)".to_string();
-        }
-    }
-
     /// Connection state as last seen by the input loop (no controller query).
     pub fn connected_cached(&self) -> bool {
         self.was_connected
@@ -1324,98 +1327,69 @@ impl Engine {
             self.rumble_until = 0.0;
         }
 
-        let mut idx = self.config.controller.controller_index;
-        let gp = match self.injected {
-            Some(g) => {
-                self.missed_polls = 0;
-                g
+        // Device polling is the only source-specific part of the frame.
+        // The action router always receives a normalized XInput-shaped
+        // sample, even for the WinMM joystick and injection test adapters.
+        let snapshot = match self.poll_device(now) {
+            DevicePoll::Snapshot(snapshot) => snapshot,
+            DevicePoll::Waiting => return,
+            DevicePoll::Disconnected => {
+                if self.was_connected {
+                    crate::platform::log_debug("[engine] All controllers disconnected");
+                    self.was_connected = false;
+                    self.pad_name.clear();
+                    self.battery_cache = None;
+                    self.rumble_until = 0.0;
+                    self.xinput.stop_all_vibration();
+                }
+                self.active_device = None;
+                self.device_suppression = DeviceSuppression::default();
+                self.quiesce();
+                self.toggle_chord_down = false;
+                return;
             }
-            None => match self.xinput.get_state(idx) {
-                Some(s) => {
-                    self.missed_polls = 0;
-                    self.quiesced = false;
-                    self.use_xinput_pad();
-                    s.Gamepad
-                }
-                None => {
-                    // Debounce transient wireless / Bluetooth packet dropouts:
-                    // If we were connected, tolerate up to 125 consecutive missed polls (~1000ms)
-                    // before declaring the pad disconnected or scanning other slots.
-                    // To prevent runaway mouse or stuck keys during a brief dropout, release held
-                    // inputs after 10 polls (~80ms), but keep was_connected = true.
-                    if debounce_xinput(
-                        self.was_connected,
-                        self.generic.is_active(),
-                        self.missed_polls,
-                    ) {
-                        self.missed_polls += 1;
-                        if self.missed_polls > 10 {
-                            self.quiesce();
-                        }
-                        return;
-                    }
-                    self.missed_polls = 0;
-
-                    // Auto-scan the other slots for a replacement pad. Polling an
-                    // empty XInput slot is slow, so scan at most twice a second.
-                    let mut found = None;
-                    let scan_due = now >= self.next_slot_scan
-                        || (self.was_connected && !self.generic.is_active());
-                    if scan_due {
-                        self.next_slot_scan = now + 0.5;
-                    }
-                    for slot in (0..4).filter(|_| scan_due) {
-                        if slot != idx {
-                            if let Some(s) = self.xinput.get_state(slot) {
-                                found = Some((slot, s.Gamepad));
-                                break;
-                            }
-                        }
-                    }
-                    if let Some((new_slot, g)) = found {
-                        // A replacement pad must not inherit held inputs or a
-                        // recovery chord from the controller that disappeared.
-                        self.release_all_if_needed();
-                        self.quiesced = false;
-                        self.toggle_chord_down = false;
-                        self.config.controller.controller_index = new_slot;
-                        idx = new_slot;
-                        self.use_xinput_pad();
-                        g
-                    } else if let Some(g) = (scan_due || self.generic.is_active())
-                        .then(|| self.generic.poll(now))
-                        .flatten()
-                    {
-                        self.quiesced = false;
-                        // No XInput pad on any slot: a PlayStation, Switch Pro
-                        // or generic controller drives the same pipeline. A
-                        // third-party Xbox-mode pad is also visible to the
-                        // joystick API, so this waits for a full XInput scan
-                        // that found nothing rather than grabbing that pad
-                        // with the wrong layout between scans.
-                        if let Some(name) = self.generic.active_name() {
-                            if self.pad_name != name {
-                                crate::platform::log_debug(&format!("[engine] using {name}"));
-                                self.pad_name = name;
-                            }
-                        }
-                        g
-                    } else {
-                        if self.was_connected {
-                            crate::platform::log_debug("[engine] All controllers disconnected");
-                            self.was_connected = false;
-                            self.pad_name.clear();
-                            self.battery_cache = None;
-                            self.rumble_until = 0.0;
-                            self.xinput.stop_all_vibration();
-                        }
-                        self.quiesce();
-                        self.toggle_chord_down = false;
-                        return;
-                    }
-                }
-            },
         };
+        let event = device_event(self.active_device, Some(snapshot.source));
+        if event == DeviceEvent::Switched {
+            // Source changed even if Windows still reports "connected":
+            // a controller in a different XInput slot or WinMM VID/PID
+            // must not inherit held keys, drag lock or repeat deadlines.
+            self.release_all_if_needed();
+            self.quiesced = false;
+            self.toggle_chord_down = false;
+            self.guide_press_start = None;
+            self.guide_hold_powered_off = false;
+            self.battery_cache = None;
+            self.battery_warned = false;
+            self.next_battery_check = now + BATTERY_POLL_SECS;
+            self.device_suppression = DeviceSuppression::on_switch(
+                &snapshot.gamepad,
+                self.config.controller.trigger_threshold,
+                self.config.controller.left_stick_dead_zone,
+                self.config.controller.right_stick_dead_zone,
+            );
+            crate::platform::log_debug(
+                "[engine] controller source changed; previous inputs released",
+            );
+        }
+        self.active_device = Some(snapshot.source);
+        if !matches!(snapshot.source, DeviceSource::WinMM { .. }) {
+            // An XInput or injected controller took over: discard the
+            // winmm session so it cannot remain as a second logical owner.
+            self.generic.release();
+        }
+        if self.pad_name != snapshot.name.as_ref() {
+            self.pad_name = snapshot.name.into_owned();
+            crate::platform::log_debug(&format!("[engine] using {}", self.pad_name));
+        }
+        let idx = snapshot.slot;
+        self.config.controller.controller_index = idx;
+        let gp = self.device_suppression.filter(
+            snapshot.gamepad,
+            self.config.controller.trigger_threshold,
+            self.config.controller.left_stick_dead_zone,
+            self.config.controller.right_stick_dead_zone,
+        );
         if !self.was_connected {
             self.was_connected = true;
             crate::platform::log_debug(&format!("[engine] Controller connected on slot {idx}"));
@@ -1423,7 +1397,7 @@ impl Engine {
             self.battery_warned = false;
             self.next_battery_check = now + BATTERY_POLL_SECS;
             self.battery_cache = None;
-            if self.injected.is_none() {
+            if matches!(snapshot.source, DeviceSource::XInput(_)) {
                 if let Some(b) = self.xinput.battery(idx) {
                     self.battery_cache = Some((b.BatteryType, b.BatteryLevel));
                     if b.BatteryType == BATTERY_TYPE_WIRED || battery_has_level(b.BatteryType) {
@@ -1435,14 +1409,18 @@ impl Engine {
                 }
             }
         }
-        if self.injected.is_none() && now >= self.next_battery_check {
+        if matches!(snapshot.source, DeviceSource::XInput(_)) && now >= self.next_battery_check {
             self.next_battery_check = now + BATTERY_POLL_SECS;
             self.check_low_battery(idx);
         }
         let mut buttons = gp.wButtons;
 
         // Dedicated Xbox Guide button hold-to-power-off (hold for 2.5s -> power off wireless pad)
-        if buttons & B_GUIDE != 0 {
+        if matches!(
+            snapshot.source,
+            DeviceSource::XInput(_) | DeviceSource::Injected
+        ) && buttons & B_GUIDE != 0
+        {
             if self.guide_press_start.is_none() {
                 self.guide_press_start = Some(now);
             } else if let Some(start) = self.guide_press_start {
