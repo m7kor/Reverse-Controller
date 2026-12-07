@@ -16,10 +16,12 @@ mod device;
 mod dispatch;
 mod input_core;
 mod keyboard;
+mod mode;
 use device::{device_event, DeviceEvent, DevicePoll, DeviceSource, DeviceSuppression};
 use dispatch::{on_pressed, on_released, step_digital};
 #[cfg(test)]
 use input_core::next_repeat_time;
+use mode::{select_mode, InputMode, ModeRouter, ModeSignals};
 mod pointer;
 mod recovery;
 mod window;
@@ -515,6 +517,8 @@ pub struct Engine {
     /// Controls held when an entirely different pad takes over are ignored
     /// until they return to neutral. No inherited B+Start toggle or drag.
     device_suppression: DeviceSuppression,
+    /// Single owner of mode arbitration and neutral-before-reuse edges.
+    mode_router: ModeRouter,
     /// Last battery reading `(type, level)`, refreshed by the input loop so
     /// status readers never query the controller while holding the lock.
     battery_cache: Option<(u8, u8)>,
@@ -810,6 +814,7 @@ impl Engine {
             pad_name: String::new(),
             active_device: None,
             device_suppression: DeviceSuppression::default(),
+            mode_router: ModeRouter::default(),
             digital: Vec::new(),
             left_stick: Vec::new(),
             right_stick: Vec::new(),
@@ -863,6 +868,9 @@ impl Engine {
             stick_resize_state: None,
             missed_polls: 0,
         };
+        if !eng.config.enabled {
+            eng.mode_router.disable();
+        }
         eng.generic.set_overrides(pad_overrides(&eng.config));
         eng.rebuild_bindings();
         eng
@@ -941,6 +949,9 @@ impl Engine {
     pub fn apply_config(&mut self, config: Config) {
         // Release anything currently held so state matches the new config.
         self.release_all_if_needed();
+        if !self.config.enabled || !config.enabled {
+            self.mode_router.disable();
+        }
         self.generic.set_overrides(pad_overrides(&config));
         self.base_profile = config.active_profile.clone();
         self.base_bindings = config.bindings.clone();
@@ -1080,6 +1091,7 @@ impl Engine {
         if self.config.enabled != on {
             self.config.enabled = on;
             if !on {
+                self.mode_router.disable();
                 self.xinput.stop_all_vibration();
                 self.rumble_until = 0.0;
                 self.release_all_if_needed();
@@ -1344,6 +1356,7 @@ impl Engine {
                 }
                 self.active_device = None;
                 self.device_suppression = DeviceSuppression::default();
+                self.mode_router.reset();
                 self.quiesce();
                 self.toggle_chord_down = false;
                 return;
@@ -1355,6 +1368,7 @@ impl Engine {
             // a controller in a different XInput slot or WinMM VID/PID
             // must not inherit held keys, drag lock or repeat deadlines.
             self.release_all_if_needed();
+            self.mode_router.reset();
             self.quiesced = false;
             self.toggle_chord_down = false;
             self.guide_press_start = None;
@@ -1461,7 +1475,39 @@ impl Engine {
             self.toggle_chord_down = false;
         }
 
-        if !self.config.enabled {
+        // Exactly one mode owns this frame. Resolve it before performing any
+        // native delivery, and use a neutral-before-reuse barrier for buttons
+        // previously held by a different mode.
+        #[cfg(feature = "gui")]
+        let vk_up = self
+            .vk_visible
+            .as_ref()
+            .map(|f| f.load(Ordering::SeqCst))
+            .unwrap_or(false);
+        #[cfg(not(feature = "gui"))]
+        let vk_up = false;
+        let mut pre_route = gp;
+        pre_route.wButtons = buttons;
+        let previously_filtered = self.mode_router.filter(pre_route, &self.config.controller);
+        let desired_mode = select_mode(ModeSignals {
+            enabled: self.config.enabled,
+            game_fullscreen: self.fullscreen_paused(),
+            keyboard_visible: vk_up,
+            keyboard_was_active: self.nav_active,
+            task_switcher_visible: crate::platform::is_task_switcher_cached(),
+            window_enabled: self.config.altsnap.enabled,
+            window_was_active: self.window_layer,
+            buttons: previously_filtered.wButtons
+                & !self.nav_suppress_buttons
+                & !self.window_suppress_buttons,
+        });
+        let mode = self
+            .mode_router
+            .enter(desired_mode, &pre_route, &self.config.controller);
+        let gp = self.mode_router.filter(pre_route, &self.config.controller);
+        let buttons = gp.wButtons;
+
+        if mode == InputMode::Disabled {
             self.quiesce();
             return;
         }
@@ -1469,7 +1515,7 @@ impl Engine {
         // Automatically pauses desktop bindings and returns the gamepad to its native
         // controller behavior when a fullscreen game/app is in focus. Browsers and
         // video players on the exception list keep desktop control.
-        if self.fullscreen_paused() {
+        if mode == InputMode::GamePassThrough {
             if !self.was_fullscreen_paused {
                 self.was_fullscreen_paused = true;
                 crate::platform::log_debug("[engine] Fullscreen game detected -> desktop control paused (native gamepad mode)");
@@ -1520,17 +1566,20 @@ impl Engine {
             crate::platform::note_controller_activity();
         }
 
-        // --- Keyboard navigation mode: active ONLY when OSK is actually rendered on screen ---
-        #[cfg(feature = "gui")]
-        let vk_up = self
-            .vk_visible
-            .as_ref()
-            .map(|f| f.load(Ordering::SeqCst))
-            .unwrap_or(false);
-        #[cfg(not(feature = "gui"))]
-        let vk_up = false;
+        // An overlay can open while a window gesture or task switcher is
+        // active. End their previous ownership before feeding a new mode.
+        if self.window_layer && mode != InputMode::Window {
+            self.exit_window_layer(buttons);
+        }
+        if self.switcher_active && mode != InputMode::TaskSwitcher {
+            self.switcher_active = false;
+            self.switcher_prev_buttons = 0;
+            self.switcher_was_moving = false;
+            self.switcher_cooldown = 0.0;
+        }
 
-        if vk_up {
+        // --- Keyboard navigation mode: active ONLY when OSK is actually rendered on screen ---
+        if mode == InputMode::Keyboard {
             if !self.nav_active {
                 // Entering nav mode: release anything the normal bindings hold.
                 for e in &mut self.digital {
@@ -1633,10 +1682,15 @@ impl Engine {
         // Keep suppressing buttons held during keyboard exit until released.
         self.nav_suppress_buttons &= buttons;
         let buttons = buttons & !self.nav_suppress_buttons;
+        if mode == InputMode::KeyboardExit {
+            // Never fall straight from a close click into an unrelated
+            // desktop/window action during the same controller sample.
+            return;
+        }
         // --- /keyboard navigation mode ---
 
         // --- Windows Task Switcher Assist mode ---
-        if crate::platform::is_task_switcher_cached() {
+        if mode == InputMode::TaskSwitcher {
             if !self.switcher_active {
                 self.switcher_active = true;
                 // The switcher takes the input over. Anything the engine is
@@ -1645,9 +1699,8 @@ impl Engine {
                 // whatever window comes up. Let go of it now.
                 self.release_all_if_needed();
             }
-            if self.feed_task_switcher(&gp, now, dt) {
-                return;
-            }
+            self.feed_task_switcher(&gp, now, dt);
+            return;
         } else {
             self.switcher_active = false;
             self.switcher_prev_buttons = 0;
@@ -1660,7 +1713,7 @@ impl Engine {
         let buttons = buttons & !self.window_suppress_buttons;
         let bumpers = B_LEFT_SHOULDER | B_RIGHT_SHOULDER;
         let window_control = self.config.altsnap.enabled;
-        if self.window_layer {
+        if mode == InputMode::Window && self.window_layer {
             if window_control && buttons & bumpers == bumpers {
                 self.feed_window_layer(buttons, lx, ly, rx, ry, now, dt);
             } else {
@@ -1668,7 +1721,7 @@ impl Engine {
             }
             return;
         }
-        if window_control && buttons & bumpers == bumpers {
+        if mode == InputMode::Window && window_control && buttons & bumpers == bumpers {
             self.enter_window_layer(buttons);
             self.feed_window_layer(buttons, lx, ly, rx, ry, now, dt);
             return;

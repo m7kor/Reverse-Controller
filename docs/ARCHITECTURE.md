@@ -13,6 +13,7 @@ src/
   engine.rs                  Engine state, input pipeline and synchronization
   engine/
     device.rs                XInput/WinMM snapshot normalization and safe handoff
+    mode.rs                  Pure priority, mode ownership and neutral barriers
     input_core.rs            Pure digital press/release/repeat reducer
     dispatch.rs              Native bound-action delivery and acknowledgements
     recovery.rs              Quiesce, release, nav reset and shutdown
@@ -65,6 +66,8 @@ their current responsibilities and public entry points.
    `engine/device.rs` normalizes the source into one gamepad-shaped sample
    before routing; it also prevents buttons held during a controller handoff
    from generating new OS input until they return to neutral.
+   `engine/mode.rs` chooses a single active mode before the input reaches
+   the other subsystems and blocks stale held controls across mode changes.
 2. **Settings state:** `SettingsApp` owns the mutable draft and its
    commit/reconciliation logic. Page modules define `impl SettingsApp`
    methods; they do not create a second settings model or save user data
@@ -87,7 +90,8 @@ their current responsibilities and public entry points.
   `catalog.rs`.
 - Add a pointer behavior to `src/engine/pointer.rs`; add window or
   keyboard navigation to the corresponding `engine` module. Keep routing,
-  profile selection and lifecycle coordination in `engine.rs`. Digital
+  profile selection and lifecycle coordination in `engine.rs`. Mode
+  priority and held-control suppression belong in `engine/mode.rs`. Digital
   edge decisions belong in `engine/input_core.rs`; native bound-action
   delivery belongs in `engine/dispatch.rs`, and release/recovery belongs
   in `engine/recovery.rs`.

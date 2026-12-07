@@ -1,4 +1,4 @@
-# Input Core vNext — Phases 1–2
+# Input Core vNext — Phases 1–3
 
 **Status:** Local development branch. This work starts the Input Core roadmap;
 it does not claim the controller-only desktop milestone is complete.
@@ -31,6 +31,7 @@ keys.rs / mouse.rs           Existing reference-counted injected-input owners
 
 engine/recovery.rs           Quiesce, release, nav reset, shutdown
 engine/device.rs             Normalized source readings and handoff safety
+engine/mode.rs               Pure mode priority and safe transition barrier
 ```
 
 ### Invariants
@@ -106,14 +107,61 @@ Phase 2 tests cover matching/switching source IDs, WinMM slot recycling,
 control normalization, held-button/trigger/stick suppression and an
 end-to-end engine handoff followed by a genuinely new press.
 
+## Phase 3 — unified Mode Router
+
+`src/engine/mode.rs` now owns mode priority and the *logical* transition
+guard. For one controller polling frame, `select_mode` chooses exactly one:
+
+1. `Disabled` when the user has turned desktop control off
+2. `GamePassThrough` when a fullscreen application needs native controller input
+3. `Keyboard` while the on-screen keyboard is visible
+4. `KeyboardExit` for a single cleanup frame after the keyboard closes
+5. `TaskSwitcher` for Windows task-switcher navigation
+6. `Window` while a window gesture is held or both bumpers request it
+7. `Desktop` for ordinary mouse, key and shortcut bindings
+
+`Disconnected` is the initial/reset state when there is no live controller.
+The existing `Back+Start` recovery toggle is deliberately processed before
+the mode router so it remains available while desktop control is disabled.
+
+On potentially unsafe transitions, the router uses the established neutral
+barrier from Phase 2. A held button, analog trigger or stick cannot become a
+fresh action after a fullscreen game closes, a keyboard hides, or the task
+switcher releases control, until that control first returns to neutral.
+Entering the task switcher also seeds a barrier to prevent an already-held
+A/B/X from immediately selecting, dismissing or deleting an item. The global
+`Back+Start` recovery shortcut remains active while disabled; when it turns
+desktop control back on, other buttons held during that shortcut are still
+quarantined until physically released.
+
+**The router never owns an HWND or sends SendInput.** Actual keyboard
+navigation remains in `engine/keyboard.rs`, window gesture entry/exit in
+`engine/window.rs`, and quiescence and release in `engine/recovery.rs`.
+The router selects the allowed owner first and existing engine modules then
+carry out the operation. Active window mode remains active until the window
+layer's own exit logic has run; an earlier regression erroneously forced
+an active Window frame back to Desktop and was caught by existing tests.
+
+Tests now cover the priority matrix, sustained active-window frames,
+fullscreen return with held bumpers/triggers/sticks, task-switcher entry
+with held face buttons, keyboard close with held inputs, and an end-to-end
+keyboard-to-desktop test showing that only a **fresh** button press becomes
+an input edge. Another engine-level regression checks that enabling the
+desktop with `Back+Start` cannot simultaneously trigger a held A binding.
+
+**Still future work:** Some keyboard and window modes retain their internal
+navigation repeat timers; centralizing those without changing interaction
+semantics needs its own testing phase. This is not a replacement for
+composite shortcut acknowledgement or signed Windows UIAccess.
+
 ## Remaining phases
 
 1. **Extended controller identity:** support GameInput/HID hotplug event
    identities when available; do not claim a permanent identity from XInput
    or WinMM alone.
-2. **Mode routing:** a testable state machine for desktop, keyboard, window,
-   task-switcher and fullscreen-pass-through modes; eliminate scattered
-   implicit suppression and duplicate edge trackers.
+2. **Consolidate per-mode navigation state:** refactor existing internal
+   keyboard/switcher/window repeat deadlines and suppression flags after
+   parity tests are available; avoid replacing known-good behavior en masse.
 3. **Output transactions:** testable acknowledgement/rollback for composite
    shortcuts, direct pointer operations and keyboard-generated actions;
    controlled recovery from partial native deliveries.

@@ -302,6 +302,52 @@ mod tests {
     }
 
     #[test]
+    fn enabling_desktop_with_chord_does_not_fire_another_held_button() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut config = test_config();
+        config.enabled = false;
+        config.controller.haptic_feedback = false;
+        let mut engine = Engine::new(xinput, config);
+        for entry in &mut engine.digital {
+            if entry.def.input == Input::A && entry.def.modifier.is_none() {
+                entry.def.action = Action::DoNothing;
+            }
+        }
+        assert_eq!(engine.mode_router.current(), InputMode::Disabled);
+        let held = w32::XINPUT_GAMEPAD {
+            wButtons: B_BACK | B_START | B_A,
+            ..Default::default()
+        };
+        engine.set_injected_gamepad(Some(held));
+        engine.update(0.0, 0.008);
+        assert!(engine.is_enabled(), "recovery chord must still work");
+        assert_eq!(engine.mode_router.current(), InputMode::Desktop);
+        assert!(engine
+            .digital
+            .iter()
+            .all(|entry| !(entry.def.input == Input::A && entry.is_down)));
+        engine.update(0.008, 0.008);
+        assert!(engine
+            .digital
+            .iter()
+            .all(|entry| !(entry.def.input == Input::A && entry.is_down)));
+
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
+        engine.update(0.016, 0.008);
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_A,
+            ..Default::default()
+        }));
+        engine.update(0.024, 0.008);
+        assert!(engine
+            .digital
+            .iter()
+            .any(|entry| entry.def.input == Input::A
+                && entry.def.modifier.is_none()
+                && entry.is_down));
+    }
+
+    #[test]
     fn smart_pointer_slows_fine_aim_but_not_a_full_sweep() {
         assert_eq!(target_slowdown(0.3, false), 0.0, "no target, no slowdown");
         assert_eq!(
@@ -675,6 +721,60 @@ mod tests {
         assert!(
             !engine.nav_mouse_down,
             "the pointer click must not stay in progress after the button is up"
+        );
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn closing_keyboard_while_a_button_is_held_never_clicks_desktop() {
+        let (mut engine, _nav) = keyboard_engine(false);
+        let binding = engine
+            .digital
+            .iter_mut()
+            .find(|entry| entry.def.input == Input::B && entry.def.modifier.is_none())
+            .expect("default profile contains B");
+        // Use an inert binding so this integration test cannot send an OS
+        // click, key or shortcut even if an edge leaks through.
+        binding.def.action = Action::DoNothing;
+        let held = w32::XINPUT_GAMEPAD {
+            wButtons: B_B,
+            ..Default::default()
+        };
+        engine.set_injected_gamepad(Some(held));
+        engine.update(0.0, 0.008);
+        assert!(engine.nav_active);
+        assert_eq!(engine.mode_router.current(), InputMode::Keyboard);
+
+        engine
+            .vk_visible
+            .as_ref()
+            .unwrap()
+            .store(false, Ordering::SeqCst);
+        engine.update(0.008, 0.008);
+        assert!(!engine.nav_active);
+        assert_eq!(engine.mode_router.current(), InputMode::KeyboardExit);
+        engine.update(0.016, 0.008);
+        assert_eq!(engine.mode_router.current(), InputMode::Desktop);
+        assert!(
+            engine
+                .digital
+                .iter()
+                .all(|entry| !entry.is_down && !entry.was_pressed),
+            "closing a keyboard while B is held must never trigger a desktop binding"
+        );
+
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
+        engine.update(0.024, 0.008);
+        engine.set_injected_gamepad(Some(held));
+        engine.update(0.032, 0.008);
+        assert!(
+            engine
+                .digital
+                .iter()
+                .any(|entry| entry.def.input == Input::B
+                    && entry.def.modifier.is_none()
+                    && entry.is_down),
+            "a deliberate new B press must work after the close gesture is released"
         );
     }
 
