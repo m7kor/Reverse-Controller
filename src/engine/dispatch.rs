@@ -2,6 +2,7 @@
 //! Only this module talks to native keyboard/mouse APIs for bound actions.
 
 use super::input_core::{abort_failed_press, advance_digital, DigitalTransition, RepeatPolicy};
+use super::output::{deliver_chord, deliver_clicks, Delivery, NativeLeftClick};
 use super::*;
 
 /// Dispatch the pure digital transition to the native backend.  Only this
@@ -79,12 +80,7 @@ pub(super) fn on_pressed(
             }
         }
         Action::Combo(keys) => {
-            for k in keys {
-                key.down(*k);
-            }
-            for k in keys.iter().rev() {
-                key.up(*k);
-            }
+            accepted = tap_combo(key, keys);
         }
         Action::DisplaySwitch(mode) => {
             // Changing the display setup can take tens of milliseconds; keep
@@ -106,45 +102,40 @@ pub(super) fn on_pressed(
         Action::TurnOffController => xinput.power_off_controller(idx),
         Action::ShowDesktop => {
             // `Win+D`, the same combo the reference profile uses.
-            key.down(crate::keys::Key::LWin);
-            key.down(crate::keys::Key::D);
-            key.up(crate::keys::Key::D);
-            key.up(crate::keys::Key::LWin);
+            accepted = tap_combo(key, &[crate::keys::Key::LWin, crate::keys::Key::D]);
         }
         Action::CursorNextMonitor => crate::platform::cursor_to_next_monitor(),
         Action::CenterCursor => crate::platform::center_cursor_on_foreground(),
         Action::DoubleClick => {
-            crate::platform::note_controller_left_click();
-            for _ in 0..2 {
-                mouse::button_down(mouse::MouseButton::Left);
-                mouse::button_up(mouse::MouseButton::Left);
-            }
-            crate::platform::note_controller_left_release();
+            accepted = accepted_delivery(deliver_clicks(&mut NativeLeftClick, 2));
         }
         // `Win+H`: Windows voice typing.
-        Action::VoiceDictation => tap_combo(key, &[crate::keys::Key::LWin, crate::keys::Key::H]),
-        Action::NextVirtualDesktop => tap_combo(
-            key,
-            &[
-                crate::keys::Key::LWin,
-                crate::keys::Key::LControl,
-                crate::keys::Key::Right,
-            ],
-        ),
-        Action::PrevVirtualDesktop => tap_combo(
-            key,
-            &[
-                crate::keys::Key::LWin,
-                crate::keys::Key::LControl,
-                crate::keys::Key::Left,
-            ],
-        ),
+        Action::VoiceDictation => {
+            accepted = tap_combo(key, &[crate::keys::Key::LWin, crate::keys::Key::H]);
+        }
+        Action::NextVirtualDesktop => {
+            accepted = tap_combo(
+                key,
+                &[
+                    crate::keys::Key::LWin,
+                    crate::keys::Key::LControl,
+                    crate::keys::Key::Right,
+                ],
+            );
+        }
+        Action::PrevVirtualDesktop => {
+            accepted = tap_combo(
+                key,
+                &[
+                    crate::keys::Key::LWin,
+                    crate::keys::Key::LControl,
+                    crate::keys::Key::Left,
+                ],
+            );
+        }
         Action::TaskView => {
             // `Win+Tab`: open Windows Task View
-            key.down(crate::keys::Key::LWin);
-            key.down(crate::keys::Key::Tab);
-            key.up(crate::keys::Key::Tab);
-            key.up(crate::keys::Key::LWin);
+            accepted = tap_combo(key, &[crate::keys::Key::LWin, crate::keys::Key::Tab]);
         }
         Action::SnapWindowLeft => {
             if let Some(hwnd) = Engine::explicit_window(target) {
@@ -153,11 +144,10 @@ pub(super) fn on_pressed(
                 return true;
             }
             // `Win+Left`: snap window to left half
-            key.down(crate::keys::Key::LWin);
-            key.down(crate::keys::Key::Left);
-            key.up(crate::keys::Key::Left);
-            key.up(crate::keys::Key::LWin);
-            crate::osd::show_snap("Left Half");
+            accepted = tap_combo(key, &[crate::keys::Key::LWin, crate::keys::Key::Left]);
+            if accepted {
+                crate::osd::show_snap("Left Half");
+            }
         }
         Action::SnapWindowRight => {
             if let Some(hwnd) = Engine::explicit_window(target) {
@@ -166,11 +156,10 @@ pub(super) fn on_pressed(
                 return true;
             }
             // `Win+Right`: snap window to right half
-            key.down(crate::keys::Key::LWin);
-            key.down(crate::keys::Key::Right);
-            key.up(crate::keys::Key::Right);
-            key.up(crate::keys::Key::LWin);
-            crate::osd::show_snap("Right Half");
+            accepted = tap_combo(key, &[crate::keys::Key::LWin, crate::keys::Key::Right]);
+            if accepted {
+                crate::osd::show_snap("Right Half");
+            }
         }
         Action::MaximizeWindow => {
             if let Some(hwnd) = Engine::explicit_window(target) {
@@ -179,11 +168,10 @@ pub(super) fn on_pressed(
                 return true;
             }
             // `Win+Up`: maximize window
-            key.down(crate::keys::Key::LWin);
-            key.down(crate::keys::Key::Up);
-            key.up(crate::keys::Key::Up);
-            key.up(crate::keys::Key::LWin);
-            crate::osd::show_snap("Maximized");
+            accepted = tap_combo(key, &[crate::keys::Key::LWin, crate::keys::Key::Up]);
+            if accepted {
+                crate::osd::show_snap("Maximized");
+            }
         }
         Action::MinimizeWindow => {
             if let Some(hwnd) = Engine::explicit_window(target) {
@@ -192,18 +180,14 @@ pub(super) fn on_pressed(
                 return true;
             }
             // `Win+Down`: minimize window
-            key.down(crate::keys::Key::LWin);
-            key.down(crate::keys::Key::Down);
-            key.up(crate::keys::Key::Down);
-            key.up(crate::keys::Key::LWin);
-            crate::osd::show_snap("Minimized");
+            accepted = tap_combo(key, &[crate::keys::Key::LWin, crate::keys::Key::Down]);
+            if accepted {
+                crate::osd::show_snap("Minimized");
+            }
         }
         Action::CloseActiveWindow => {
             // `Alt+F4`: close current active window
-            key.down(crate::keys::Key::LMenu);
-            key.down(crate::keys::Key::F4);
-            key.up(crate::keys::Key::F4);
-            key.up(crate::keys::Key::LMenu);
+            accepted = tap_combo(key, &[crate::keys::Key::LMenu, crate::keys::Key::F4]);
         }
         // `ToggleEnabled` / `ActivateProfile` / `ToggleDragLock` are engine-level commands: they
         // mutate state the engine owns, so they are dispatched from `update`
@@ -283,13 +267,18 @@ pub(super) fn on_pressed(
 }
 
 /// Press `keys` in order and release them in reverse, as one shortcut.
-fn tap_combo(key: &mut KeyPresser, keys: &[crate::keys::Key]) {
-    for k in keys {
-        key.down(*k);
+fn accepted_delivery(delivery: Delivery) -> bool {
+    if delivery == Delivery::Partial {
+        // Never log the actual keys: shortcut configuration can be private.
+        crate::platform::log_debug(
+            "[input] composite output partially delivered; owned presses compensated",
+        );
     }
-    for k in keys.iter().rev() {
-        key.up(*k);
-    }
+    delivery.should_consume_press()
+}
+
+fn tap_combo(key: &mut KeyPresser, keys: &[crate::keys::Key]) -> bool {
+    accepted_delivery(deliver_chord(key, keys))
 }
 
 pub(super) fn on_released(

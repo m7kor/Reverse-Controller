@@ -1,4 +1,4 @@
-# Input Core vNext — Phases 1–3
+# Input Core vNext — Phases 1–4a
 
 **Status:** Local development branch. This work starts the Input Core roadmap;
 it does not claim the controller-only desktop milestone is complete.
@@ -32,6 +32,7 @@ keys.rs / mouse.rs           Existing reference-counted injected-input owners
 engine/recovery.rs           Quiesce, release, nav reset, shutdown
 engine/device.rs             Normalized source readings and handoff safety
 engine/mode.rs               Pure mode priority and safe transition barrier
+engine/output.rs             Acknowledged composite shortcuts and click delivery
 ```
 
 ### Invariants
@@ -151,8 +152,50 @@ desktop with `Back+Start` cannot simultaneously trigger a held A binding.
 
 **Still future work:** Some keyboard and window modes retain their internal
 navigation repeat timers; centralizing those without changing interaction
-semantics needs its own testing phase. This is not a replacement for
-composite shortcut acknowledgement or signed Windows UIAccess.
+semantics needs its own testing phase. This is not a replacement for signed
+Windows UIAccess.
+
+## Phase 4a — acknowledged composite keyboard actions
+
+The native `engine/dispatch.rs` now routes all its multi-key shortcuts
+(custom `Action::Combo`, Win+D, Alt+F4, Task View, Win+H,
+virtual desktop navigation, and keyboard-based window snapping) through
+`engine/output.rs`. The dispatcher also uses the same delivery-result
+contract for double-click actions.
+
+`output.rs` has three possible outcomes:
+
+- **Rejected:** the first DOWN was not accepted by Windows. No ownership
+  was claimed; the engine can retry if the physical binding remains held.
+- **Partial:** an earlier DOWN succeeded but a later one failed. Already
+  owned keys are released in reverse order, and the engine consumes the
+  action instead of automatically retrying a partially executed shortcut.
+- **Complete:** all requested DOWN events succeeded and the corresponding
+  UP events were attempted. Failed UP events enter the existing pending-UP
+  retry mechanism in `keys.rs` or `mouse.rs`.
+
+A scoped rollback guard releases every successfully claimed key in reverse
+order even if Rust unwinds before the chord completes. Ownership remains
+reference-counted: a shortcut may not release another binding's held Win
+or Ctrl key. Double-click uses balanced press/release ownership and treats
+partial delivery as an action that must not be repeated automatically.
+
+The unit-test Win32 adapter can now simulate a specific result for each
+SendInput call without sending any input to the user's desktop. Regression
+tests cover rejection at every position in a chord, native Win32 rejection
+on the first and second key, release rejection followed by pending-UP
+recovery, shared ownership of modifiers, duplicate keys, unwinding,
+partial double-click, and dispatch through the actual `Action::Combo` path.
+
+**Limitations:** SendInput is not a reversible OS transaction. If Windows
+accepted a prefix of an action, the receiving application could already
+have reacted; compensation releases claimed input but cannot undo the
+application's side effect. The native key release can itself be rejected,
+and is then retried by the existing pending-release logic. Commands emitted
+by the on-screen keyboard, UI Automation actions, direct pointer movement,
+and standalone Win32 `send_tap` call sites have not yet been migrated
+through this transaction boundary. No global keyboard-injection lock,
+additional process or new Windows permission was introduced.
 
 ## Remaining phases
 
@@ -162,9 +205,10 @@ composite shortcut acknowledgement or signed Windows UIAccess.
 2. **Consolidate per-mode navigation state:** refactor existing internal
    keyboard/switcher/window repeat deadlines and suppression flags after
    parity tests are available; avoid replacing known-good behavior en masse.
-3. **Output transactions:** testable acknowledgement/rollback for composite
-   shortcuts, direct pointer operations and keyboard-generated actions;
-   controlled recovery from partial native deliveries.
+3. **Output transactions expansion:** migrate remaining on-screen keyboard
+   shortcuts, standalone `send_tap` sites, direct pointer operations and
+   text-input actions to acknowledgement and safe recovery, with focused
+   parity tests rather than one risky wholesale replacement.
 4. **Windows accessibility layer:** an optional, signed UIAccess companion
    for supported elevated UI interactions; never bypass UAC secure desktop.
 5. **Controller-only acceptance:** physical controller tests, mixed-DPI

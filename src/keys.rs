@@ -519,6 +519,9 @@ impl KeyPresser {
         delivered
     }
 
+    /// Legacy convenience wrapper used by the virtual keyboard's existing
+    /// direct key paths. Engine composite actions use acknowledged delivery.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn down(&mut self, key: Key) {
         let _ = self.try_down(key);
     }

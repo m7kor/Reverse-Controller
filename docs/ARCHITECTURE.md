@@ -16,6 +16,7 @@ src/
     mode.rs                  Pure priority, mode ownership and neutral barriers
     input_core.rs            Pure digital press/release/repeat reducer
     dispatch.rs              Native bound-action delivery and acknowledgements
+    output.rs                Composite key/click transactions and rollback tests
     recovery.rs              Quiesce, release, nav reset and shutdown
     window.rs                Controller-driven window gestures and snapping
     pointer.rs               Mouse acceleration, movement and scrolling
@@ -68,6 +69,9 @@ their current responsibilities and public entry points.
    from generating new OS input until they return to neutral.
    `engine/mode.rs` chooses a single active mode before the input reaches
    the other subsystems and blocks stale held controls across mode changes.
+   `engine/output.rs` is the acknowledged delivery boundary for composite
+   shortcuts and double-clicks; it owns only a scoped list of successfully
+   pressed keys and never claims or releases the physical user's input.
 2. **Settings state:** `SettingsApp` owns the mutable draft and its
    commit/reconciliation logic. Page modules define `impl SettingsApp`
    methods; they do not create a second settings model or save user data
@@ -94,7 +98,8 @@ their current responsibilities and public entry points.
   priority and held-control suppression belong in `engine/mode.rs`. Digital
   edge decisions belong in `engine/input_core.rs`; native bound-action
   delivery belongs in `engine/dispatch.rs`, and release/recovery belongs
-  in `engine/recovery.rs`.
+  in `engine/recovery.rs`. Composite shortcuts use `engine/output.rs`
+  rather than hand-written sequences that ignore SendInput failures.
 - Add HWND/DWM logic to `platform/overlay.rs` only if it does not violate
   the native-window owner and nonblocking-request rules. Reuse the real
   overlay regression test for changes to visibility.

@@ -17,6 +17,7 @@ mod dispatch;
 mod input_core;
 mod keyboard;
 mod mode;
+mod output;
 use device::{device_event, DeviceEvent, DevicePoll, DeviceSource, DeviceSuppression};
 use dispatch::{on_pressed, on_released, step_digital};
 #[cfg(test)]

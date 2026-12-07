@@ -300,6 +300,36 @@ impl Default for RepeatTiming {
 #[cfg(test)]
 thread_local! { static TEST_KEY_EVENTS:std::cell::RefCell<Vec<(u16,u32)>>=const{std::cell::RefCell::new(Vec::new())}; }
 #[cfg(test)]
+thread_local! {
+    static TEST_SEND_RESULTS: std::cell::RefCell<std::collections::VecDeque<u32>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// Replace individual SendInput results in the calling unit-test thread.
+/// The hook only exists in test builds; no injected input reaches Windows.
+#[cfg(test)]
+pub struct TestSendResultsGuard;
+
+#[cfg(test)]
+pub fn test_send_input_results(results: &[u32]) -> TestSendResultsGuard {
+    TEST_SEND_RESULTS.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        assert!(
+            queue.is_empty(),
+            "previous test injection plan was not consumed"
+        );
+        queue.extend(results);
+    });
+    TestSendResultsGuard
+}
+
+#[cfg(test)]
+impl Drop for TestSendResultsGuard {
+    fn drop(&mut self) {
+        TEST_SEND_RESULTS.with(|queue| queue.borrow_mut().clear());
+    }
+}
+#[cfg(test)]
 pub fn take_test_key_events() -> Vec<(u16, u32)> {
     TEST_KEY_EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
 }
@@ -310,19 +340,24 @@ pub fn send_inputs(inputs: &[INPUT]) -> u32 {
     }
     // Unit tests exercise the whole input pipeline; they must never type or
     // click into whatever window happens to be focused while they run.
-    if cfg!(test) {
-        #[cfg(test)]
+    #[cfg(test)]
+    {
+        let accepted = TEST_SEND_RESULTS
+            .with(|queue| queue.borrow_mut().pop_front())
+            .unwrap_or(inputs.len() as u32)
+            .min(inputs.len() as u32);
         TEST_KEY_EVENTS.with(|events| {
             let mut events = events.borrow_mut();
-            for input in inputs {
+            for input in inputs.iter().take(accepted as usize) {
                 if input.kind == 1 {
                     let key = unsafe { input.u.ki };
                     events.push((key.wVk, key.dwFlags));
                 }
             }
         });
-        return inputs.len() as u32;
+        accepted
     }
+    #[cfg(not(test))]
     unsafe {
         // One attempt only: GetLastError does not reliably identify UIPI,
         // and sleeping/retrying on the input thread turns a denial into lag.
