@@ -515,6 +515,9 @@ pub struct Engine {
     /// A temporary polling miss retains this; a confirmed disconnect clears
     /// it so later samples cannot inherit another controller's held inputs.
     active_device: Option<DeviceSource>,
+    /// A confirmed disconnect or a long polling gap invalidated the previous
+    /// input session, even if XInput later reuses the same numeric slot.
+    rearm_device_on_resume: bool,
     /// Controls held when an entirely different pad takes over are ignored
     /// until they return to neutral. No inherited B+Start toggle or drag.
     device_suppression: DeviceSuppression,
@@ -591,10 +594,18 @@ pub struct Engine {
     window_drag_armed: bool,
     window_resize_armed: bool,
     toggle_chord_down: bool,
+    /// Chord members already consumed by Back+Start stay unavailable until
+    /// each physical member has actually been released.
+    toggle_chord_consumed: u16,
     nav_grid_active: bool,
     nav_mouse_down: bool,
     last_cursor_pos: Option<(i32, i32)>,
     was_fullscreen_paused: bool,
+    /// A game may leave Back, Start or Guide held when it exits fullscreen.
+    /// Never reinterpret that held gameplay input as a desktop shortcut.
+    fullscreen_shortcuts_await_neutral: bool,
+    #[cfg(test)]
+    fullscreen_test_override: Option<bool>,
     stick_drag_state: Option<StickDragState>,
     stick_resize_state: Option<StickResizeState>,
     /// After a window disappears mid-gesture, the stick is usually still
@@ -783,6 +794,23 @@ struct StickResizeState {
 
 static PENDING_RUMBLE: Mutex<Option<(u16, u16, f64)>> = Mutex::new(None);
 
+/// Desktop-only controller shortcuts must not execute during native gameplay.
+/// On returning from fullscreen, wait for their physical buttons to be fully
+/// released so a game combination cannot toggle or power off the controller.
+fn desktop_shortcuts_allowed(fullscreen: bool, buttons: u16, awaiting_neutral: &mut bool) -> bool {
+    if fullscreen {
+        *awaiting_neutral = true;
+        return false;
+    }
+    if *awaiting_neutral {
+        if buttons & (B_BACK | B_START | B_GUIDE) != 0 {
+            return false;
+        }
+        *awaiting_neutral = false;
+    }
+    true
+}
+
 /// Trigger a brief tactile rumble pulse from any thread (keyboard, voice, radial menu).
 #[allow(dead_code)]
 pub fn trigger_haptic(left: u16, right: u16, duration_secs: f64) {
@@ -814,6 +842,7 @@ impl Engine {
             generic: crate::gamepads::GenericPads::default(),
             pad_name: String::new(),
             active_device: None,
+            rearm_device_on_resume: false,
             device_suppression: DeviceSuppression::default(),
             mode_router: ModeRouter::default(),
             digital: Vec::new(),
@@ -861,10 +890,14 @@ impl Engine {
             window_grab_blocked_until: std::time::Instant::now(),
             recent_window: None,
             toggle_chord_down: false,
+            toggle_chord_consumed: 0,
             nav_grid_active: false,
             nav_mouse_down: false,
             last_cursor_pos: None,
             was_fullscreen_paused: false,
+            fullscreen_shortcuts_await_neutral: false,
+            #[cfg(test)]
+            fullscreen_test_override: None,
             stick_drag_state: None,
             stick_resize_state: None,
             missed_polls: 0,
@@ -1250,13 +1283,17 @@ impl Engine {
                 self.rumble_pulse(15000, 15000, 0.06);
             }
             PendingCommand::ToggleDragLock => {
-                self.drag_locked = !self.drag_locked;
                 if self.drag_locked {
-                    mouse::button_down(crate::mouse::MouseButton::Left);
+                    mouse::button_up(crate::mouse::MouseButton::Left);
+                    self.drag_locked = false;
+                    self.rumble_pulse(10000, 12000, 0.04);
+                } else if mouse::try_button_down(crate::mouse::MouseButton::Left) {
+                    self.drag_locked = true;
                     self.rumble_pulse(18000, 22000, 0.08);
                 } else {
-                    mouse::button_up(crate::mouse::MouseButton::Left);
-                    self.rumble_pulse(10000, 12000, 0.04);
+                    crate::platform::log_debug(
+                        "[engine] drag lock not enabled: left-button injection was rejected",
+                    );
                 }
                 crate::osd::show_drag_lock(self.drag_locked);
             }
@@ -1320,10 +1357,21 @@ impl Engine {
 
     /// Run one frame. Returns quickly if no pad is connected/enabled.
     pub fn update(&mut self, now: f64, dt: f64) {
-        self.apply_pending_command();
+        let fullscreen_paused = self.fullscreen_paused();
+        if fullscreen_paused {
+            // Commands raised by the previous desktop frame cannot spill
+            // into the first native-gameplay frame.
+            self.pending_command = None;
+        } else {
+            self.apply_pending_command();
+        }
+        // The controller's game-pass-through/disabled gate also applies to
+        // the optional physical AltSnap hook. It must not manipulate windows
+        // while native fullscreen gameplay owns the desktop input.
+        crate::altsnap::set_desktop_active(self.config.enabled && !fullscreen_paused);
         self.trace_gate();
 
-        if self.fullscreen_paused() {
+        if fullscreen_paused {
             w32::abandon_vibration();
             self.rumble_until = 0.0;
         }
@@ -1347,6 +1395,9 @@ impl Engine {
             DevicePoll::Snapshot(snapshot) => snapshot,
             DevicePoll::Waiting => return,
             DevicePoll::Disconnected => {
+                if self.active_device.is_some() || self.was_connected {
+                    self.rearm_device_on_resume = true;
+                }
                 if self.was_connected {
                     crate::platform::log_debug("[engine] All controllers disconnected");
                     self.was_connected = false;
@@ -1360,18 +1411,20 @@ impl Engine {
                 self.mode_router.reset();
                 self.quiesce();
                 self.toggle_chord_down = false;
+                self.toggle_chord_consumed = 0;
                 return;
             }
         };
         let event = device_event(self.active_device, Some(snapshot.source));
-        if event == DeviceEvent::Switched {
-            // Source changed even if Windows still reports "connected":
-            // a controller in a different XInput slot or WinMM VID/PID
-            // must not inherit held keys, drag lock or repeat deadlines.
+        if event == DeviceEvent::Switched || self.rearm_device_on_resume {
+            // A source change, a confirmed reconnect, or recovery after a
+            // polling gap is a new input session. XInput slots alone cannot
+            // establish that a previously held physical input is still ours.
             self.release_all_if_needed();
             self.mode_router.reset();
             self.quiesced = false;
             self.toggle_chord_down = false;
+            self.toggle_chord_consumed = 0;
             self.guide_press_start = None;
             self.guide_hold_powered_off = false;
             self.battery_cache = None;
@@ -1384,9 +1437,10 @@ impl Engine {
                 self.config.controller.right_stick_dead_zone,
             );
             crate::platform::log_debug(
-                "[engine] controller source changed; previous inputs released",
+                "[engine] controller session resumed or changed; previous inputs released",
             );
         }
+        self.rearm_device_on_resume = false;
         self.active_device = Some(snapshot.source);
         if !matches!(snapshot.source, DeviceSource::WinMM { .. }) {
             // An XInput or injected controller took over: discard the
@@ -1430,50 +1484,72 @@ impl Engine {
         }
         let mut buttons = gp.wButtons;
 
-        // Dedicated Xbox Guide button hold-to-power-off (hold for 2.5s -> power off wireless pad)
-        if matches!(
-            snapshot.source,
-            DeviceSource::XInput(_) | DeviceSource::Injected
-        ) && buttons & B_GUIDE != 0
-        {
-            if self.guide_press_start.is_none() {
-                self.guide_press_start = Some(now);
-            } else if let Some(start) = self.guide_press_start {
-                if now - start >= 2.5 && !self.guide_hold_powered_off {
-                    self.guide_hold_powered_off = true;
-                    self.rumble_pulse(35000, 35000, 0.4);
-                    // Guide is bound to the Windows key by default. Releasing a
-                    // lone Win key opens Start, so tap an unassigned key first:
-                    // Windows then treats Win as part of a shortcut and stays put.
-                    w32::send_tap(0xE8, 0);
-                    self.release_all_if_needed();
-                    self.xinput.power_off_controller(idx);
+        let shortcuts_allowed = desktop_shortcuts_allowed(
+            fullscreen_paused,
+            buttons,
+            &mut self.fullscreen_shortcuts_await_neutral,
+        );
+
+        if shortcuts_allowed {
+            // Dedicated Xbox Guide button hold-to-power-off (hold for 2.5s -> power off wireless pad)
+            if matches!(
+                snapshot.source,
+                DeviceSource::XInput(_) | DeviceSource::Injected
+            ) && buttons & B_GUIDE != 0
+            {
+                if self.guide_press_start.is_none() {
+                    self.guide_press_start = Some(now);
+                } else if let Some(start) = self.guide_press_start {
+                    if now - start >= 2.5 && !self.guide_hold_powered_off {
+                        self.guide_hold_powered_off = true;
+                        self.rumble_pulse(35000, 35000, 0.4);
+                        // Guide is bound to the Windows key by default. Releasing a
+                        // lone Win key opens Start, so tap an unassigned key first:
+                        // Windows then treats Win as part of a shortcut and stays put.
+                        w32::send_tap(0xE8, 0);
+                        self.release_all_if_needed();
+                        self.xinput.power_off_controller(idx);
+                    }
                 }
+            } else {
+                self.guide_press_start = None;
+                self.guide_hold_powered_off = false;
             }
+            if self.guide_hold_powered_off {
+                buttons &= !B_GUIDE;
+            }
+
+            // --- Hardware Universal Toggle Chord: Back + Start ---
+            // Pressing Back + Start toggles Reverse Controller ON and OFF.
+            // This is always active, even when disabled, so the user can freely toggle at any time!
+            let chord_members = B_BACK | B_START;
+            let held_members = buttons & chord_members;
+            if held_members == chord_members {
+                if !self.toggle_chord_down {
+                    self.toggle_chord_down = true;
+                    self.toggle_chord_consumed = chord_members;
+                    let next = self.toggle_enabled();
+                    crate::platform::log_debug(&format!(
+                        "[engine] Back+Start toggle chord -> enabled={next}"
+                    ));
+                }
+            } else if held_members == 0 {
+                // Both members must be released before the chord can arm again.
+                self.toggle_chord_down = false;
+                self.toggle_chord_consumed = 0;
+            }
+            // Keep both members consumed for the entire chord session. A member
+            // repressed before the other returns to neutral is still part of the
+            // original chord, never an independent desktop binding.
+            buttons &= !self.toggle_chord_consumed;
         } else {
+            // Native games own every button, including their Back+Start and
+            // Guide combinations. Clear timers and chord ownership so no
+            // delayed desktop action survives the fullscreen transition.
             self.guide_press_start = None;
             self.guide_hold_powered_off = false;
-        }
-        if self.guide_hold_powered_off {
-            buttons &= !B_GUIDE;
-        }
-
-        // --- Hardware Universal Toggle Chord: Back + Start ---
-        // Pressing Back + Start toggles Reverse Controller ON and OFF.
-        // This is always active, even when disabled, so the user can freely toggle at any time!
-        let chord_active = (buttons & (B_BACK | B_START)) == (B_BACK | B_START);
-        if chord_active {
-            if !self.toggle_chord_down {
-                self.toggle_chord_down = true;
-                let next = self.toggle_enabled();
-                crate::platform::log_debug(&format!(
-                    "[engine] Back+Start toggle chord -> enabled={next}"
-                ));
-            }
-            // Suppress Back and Start buttons while held so they don't fire secondary actions
-            buttons &= !(B_BACK | B_START);
-        } else {
             self.toggle_chord_down = false;
+            self.toggle_chord_consumed = 0;
         }
 
         // Exactly one mode owns this frame. Resolve it before performing any
@@ -1492,7 +1568,7 @@ impl Engine {
         let previously_filtered = self.mode_router.filter(pre_route, &self.config.controller);
         let desired_mode = select_mode(ModeSignals {
             enabled: self.config.enabled,
-            game_fullscreen: self.fullscreen_paused(),
+            game_fullscreen: fullscreen_paused,
             keyboard_visible: vk_up,
             keyboard_was_active: self.nav_active,
             task_switcher_visible: crate::platform::is_task_switcher_cached(),
@@ -1693,12 +1769,12 @@ impl Engine {
         // --- Windows Task Switcher Assist mode ---
         if mode == InputMode::TaskSwitcher {
             if !self.switcher_active {
-                self.switcher_active = true;
                 // The switcher takes the input over. Anything the engine is
                 // still holding would stay held for as long as it is open —
                 // a modifier the user let go of would keep acting on
                 // whatever window comes up. Let go of it now.
                 self.release_all_if_needed();
+                self.switcher_active = true;
             }
             self.feed_task_switcher(&gp, now, dt);
             return;
@@ -1822,7 +1898,14 @@ impl Engine {
 
     /// Is desktop control paused because a fullscreen app has focus?
     pub(crate) fn fullscreen_paused(&self) -> bool {
-        if !self.config.disable_in_fullscreen || !crate::platform::is_fullscreen_cached() {
+        if !self.config.disable_in_fullscreen {
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(value) = self.fullscreen_test_override {
+            return value;
+        }
+        if !crate::platform::is_fullscreen_cached() {
             return false;
         }
         match crate::platform::foreground_process_name_cached() {

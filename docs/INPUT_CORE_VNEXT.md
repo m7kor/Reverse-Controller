@@ -1,4 +1,4 @@
-# Input Core vNext — Phases 1–4a
+# Input Core vNext — Phases 1–4b
 
 **Status:** Local development branch. This work starts the Input Core roadmap;
 it does not claim the controller-only desktop milestone is complete.
@@ -123,7 +123,11 @@ guard. For one controller polling frame, `select_mode` chooses exactly one:
 
 `Disconnected` is the initial/reset state when there is no live controller.
 The existing `Back+Start` recovery toggle is deliberately processed before
-the mode router so it remains available while desktop control is disabled.
+the mode router so it remains available while desktop control is manually
+disabled **outside fullscreen**. Native games have priority: Back+Start,
+Guide-hold and pending desktop commands cannot fire while a fullscreen game
+is foreground. After exiting fullscreen, those shortcut buttons must first
+return to neutral before they can trigger a new desktop action.
 
 On potentially unsafe transitions, the router uses the established neutral
 barrier from Phase 2. A held button, analog trigger or stick cannot become a
@@ -192,12 +196,94 @@ accepted a prefix of an action, the receiving application could already
 have reacted; compensation releases claimed input but cannot undo the
 application's side effect. The native key release can itself be rejected,
 and is then retried by the existing pending-release logic. Commands emitted
-by the on-screen keyboard, UI Automation actions, direct pointer movement,
-and standalone Win32 `send_tap` call sites have not yet been migrated
-through this transaction boundary. No global keyboard-injection lock,
-additional process or new Windows permission was introduced.
+by the on-screen keyboard, UI Automation actions and direct pointer movement
+were not covered by the Phase 4a transaction boundary. Phase 4c below adds
+serialized on-screen keyboard shortcuts and Unicode recovery without
+introducing another process or new Windows permission.
+
+## Phase 4b — task-switcher output and rejected-release recovery
+
+Task-switcher arrows and A/B/X actions now use single-key deliveries through
+`output::deliver_chord` and the engine's existing `KeyPresser` owner. Feedback
+is only played after an accepted action. Rejected DOWN events leave no phantom
+UP, and a rejected UP is retained for the watchdog to retry. Directional
+arrows now get the correct extended-key flags from `Key`.
+
+The on-screen keyboard's pointer mode and the engine's drag lock claim a
+mouse-button hold only if the first native DOWN was accepted. A double-click
+requires an unshared left-button owner; when a drag owner already holds the
+button, a borrowed reference would not produce real click edges, so the
+one-shot action is rejected for a later retry.
+
+Legacy batched key taps now preserve a pending UP when compensating a partially
+accepted batch fails. Before another tap for that key, the stale UP must be
+successfully flushed. A repeat injected just as an emergency cleanup changes
+the ownership epoch is also compensated, with failed release retained for
+retry. The raw unassigned `0xE8` Guide-key suppression tap has a dedicated
+compensating UP and watchdog retry because it has no `KeyPresser` mapping.
+
+Tests simulate rejected native DOWN and UP events for switcher actions,
+partially delivered Backspace/Delete batches, the synthetic raw Guide tap,
+and double-clicks while a drag owner exists. The physical task switcher,
+controller disconnect/reconnect timing, and mixed desktop processes still
+need real-device acceptance testing.
+
+Phase 4b also re-arms the neutral barrier when an input session resumes after
+11 consecutive missing XInput polls or after a confirmed disconnect. This
+protects against a controller reconnecting into the very same numeric slot
+with A, Guide, triggers or sticks held. The Back+Start toggle consumes both
+buttons until *both* have returned to neutral, including alternating partial
+releases and re-presses. Engine recovery resets task-switcher navigation and
+repeat deadlines; an already visible task switcher takes ownership directly
+when leaving keyboard/window modes, after quarantining held controls.
+
+## Phase 4c — serialized shortcut and Unicode delivery
+
+`keys::with_key_dispatch` now owns a transaction boundary around each entire
+controller chord and the on-screen keyboard's multi-key shortcuts. Its normal
+mutex serializes across threads; a thread-local scoped marker permits the
+existing per-key ownership calls to share that lock without recursive-lock
+deadlocks. The marker resets on unwind. This prevents text from another thread
+landing after Ctrl/Win DOWN but before the chord's terminal DOWN or UP.
+
+Each successfully acquired chord key is now marked as either a *real* native
+DOWN edge or a shared logical reference to an existing key. If the next key
+is rejected after only shared references, the action is **Rejected** rather
+than falsely **Partial**. A preheld terminal key is rejected before sending
+modifiers, because sharing that terminal produces no new action. Shared
+modifiers remain valid and are never released while another holder owns them.
+
+Unicode text now retains the exact UTF-16 scan unit of an accepted DOWN if
+Windows rejects the remaining portion of the SendInput batch. A compensating
+UP is attempted immediately. If refused, a bounded in-memory pending release
+is retried by the existing watchdog and must clear before another Unicode
+batch or fresh native key press can start. We never blindly resend a partially accepted string, and
+never record any typed character in diagnostic logs. The virtual keyboard's
+text/prediction buffer is cleared when a Unicode injection is incomplete or
+rejected; otherwise it could learn or erase text the target never received.
+The virtual keyboard's Ctrl/Win/Shift editing shortcuts also check every
+modifier DOWN before sending their terminal key; denied modifiers cannot
+produce a naked C, V, Enter or editing command in the focused application.
+
+Regression tests cover shared modifiers, held terminal keys, a concurrent
+chord-versus-Unicode barrier, partial Arabic Unicode batches, refused UP
+compensation, and a non-BMP surrogate pair. On-screen keyboard tests verify
+that rejected or partial typing does not contaminate prediction context.
+Additional tests cover denied Ctrl+C and Shift+Enter and prevent stale Unicode
+releases from leaking into the next virtual-keyboard shortcut.
+
+**Boundaries:** Windows may accept a prefix but a target window may still
+ignore its characters; no Win32 API acknowledgement proves the character was
+actually displayed. We preserve accepted prefixes rather than auto-duplicating
+text. A release may stay pending until Windows permits injection. Real-device
+tests across elevated windows, UIAccess, fullscreen and display changes are
+still needed. The native pointer/mouse and some UI shortcut paths are not
+claimed to be fully transactional.
 
 ## Remaining phases
+
+The native AltSnap/window-control integration and hook-lifecycle audit is
+documented separately in [`ALTSNAP_AUDIT.md`](ALTSNAP_AUDIT.md).
 
 1. **Extended controller identity:** support GameInput/HID hotplug event
    identities when available; do not claim a permanent identity from XInput
@@ -205,10 +291,9 @@ additional process or new Windows permission was introduced.
 2. **Consolidate per-mode navigation state:** refactor existing internal
    keyboard/switcher/window repeat deadlines and suppression flags after
    parity tests are available; avoid replacing known-good behavior en masse.
-3. **Output transactions expansion:** migrate remaining on-screen keyboard
-   shortcuts, standalone `send_tap` sites, direct pointer operations and
-   text-input actions to acknowledgement and safe recovery, with focused
-   parity tests rather than one risky wholesale replacement.
+3. **Output transactions expansion:** extend acknowledgement to remaining
+   one-shot virtual-keyboard navigation, text deletion, direct pointer
+   operations and integration tests for actual foreground-window outcomes.
 4. **Windows accessibility layer:** an optional, signed UIAccess companion
    for supported elevated UI interactions; never bypass UAC secure desktop.
 5. **Controller-only acceptance:** physical controller tests, mixed-DPI

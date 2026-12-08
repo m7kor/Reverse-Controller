@@ -889,11 +889,7 @@ fn point_is_text_field(pt: POINT, was_ibeam: bool) -> bool {
     // 7. Cursor shape fallback:
     // If user clicked inside an application window (not shell, not taskbar, not file list,
     // and not rejected by UIA as button/label) and cursor at click was I-beam, it is a text input.
-    if was_ibeam || is_cursor_ibeam() {
-        return true;
-    }
-
-    false
+    was_ibeam || is_cursor_ibeam()
 }
 
 fn window_class_at(pt: POINT) -> Option<String> {
@@ -2079,28 +2075,34 @@ pub fn foreground_process_name_cached() -> Option<String> {
     name
 }
 
-/// True when the foreground window covers its whole monitor (borderless
-/// fullscreen heuristic). Cached for ~250ms to keep the 125Hz loop cheap.
+/// True when the foreground app is fullscreen. Refresh as soon as focus
+/// changes, and at most every 100ms while the same window stays foreground:
+/// neither entering a game nor Alt+Tabbing out should reuse the previous
+/// window's cached answer.
 pub fn is_fullscreen_cached() -> bool {
     use std::sync::Mutex;
     use std::sync::OnceLock;
     struct Cache {
         at: Instant,
+        hwnd: usize,
         value: bool,
     }
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let cell = CACHE.get_or_init(|| {
         Mutex::new(Cache {
             at: Instant::now() - Duration::from_secs(10),
+            hwnd: 0,
             value: false,
         })
     });
     let Ok(mut g) = cell.lock() else {
         return compute_fullscreen();
     };
-    if g.at.elapsed() > Duration::from_millis(250) {
+    let hwnd = foreground_hwnd();
+    if g.hwnd != hwnd || g.at.elapsed() > Duration::from_millis(100) {
         g.value = compute_fullscreen();
         g.at = Instant::now();
+        g.hwnd = hwnd;
     }
     g.value
 }

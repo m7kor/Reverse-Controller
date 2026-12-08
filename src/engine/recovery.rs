@@ -71,6 +71,10 @@ impl Engine {
         self.current_mods = 0;
         self.next_mods = 0;
         self.reset_nav_state(0);
+        self.switcher_active = false;
+        self.switcher_prev_buttons = 0;
+        self.switcher_was_moving = false;
+        self.switcher_cooldown = 0.0;
         self.window_layer = false;
         self.window_prev_buttons = 0;
         self.window_suppress_buttons = 0;

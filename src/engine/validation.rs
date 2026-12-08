@@ -302,6 +302,290 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_gives_all_gamepad_shortcuts_to_the_game_until_neutral() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut config = test_config();
+        config.disable_in_fullscreen = true;
+        config.controller.haptic_feedback = false;
+        let mut engine = Engine::new(xinput, config);
+        let combo = w32::XINPUT_GAMEPAD {
+            wButtons: B_BACK | B_START | B_GUIDE,
+            ..Default::default()
+        };
+
+        // Simulated fullscreen has the same input route as a real game, with
+        // no need to steal focus from the user's actual desktop during tests.
+        engine.fullscreen_test_override = Some(true);
+        engine.pending_command = Some(PendingCommand::ToggleEnabled);
+        engine.set_injected_gamepad(Some(combo));
+        engine.update(0.0, 0.008);
+        assert!(engine.is_enabled(), "game shortcuts cannot disable the app");
+        assert!(
+            engine.pending_command.is_none(),
+            "stale desktop command dropped"
+        );
+        assert_eq!(engine.mode_router.current(), InputMode::GamePassThrough);
+        assert!(engine.quiesced);
+        assert!(engine.guide_press_start.is_none());
+        assert!(!engine.toggle_chord_down);
+
+        engine.update(3.0, 0.008);
+        assert!(engine.is_enabled(), "long Guide hold belongs to the game");
+        assert!(engine.guide_press_start.is_none());
+
+        // The same held buttons are not a fresh desktop shortcut when a game
+        // minimises or loses fullscreen focus.
+        engine.fullscreen_test_override = Some(false);
+        engine.update(3.008, 0.008);
+        assert!(engine.is_enabled());
+        assert_eq!(engine.mode_router.current(), InputMode::Desktop);
+        assert!(engine.guide_press_start.is_none());
+        assert!(!engine.toggle_chord_down);
+
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
+        engine.update(3.016, 0.008);
+        assert!(!engine.fullscreen_shortcuts_await_neutral);
+
+        // After real physical neutral, Back+Start is intentionally available
+        // again for manually disabling/re-enabling desktop control.
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_BACK | B_START,
+            ..Default::default()
+        }));
+        engine.update(3.024, 0.008);
+        assert!(!engine.is_enabled());
+    }
+
+    #[test]
+    fn fullscreen_pauses_and_releases_prior_desktop_owners() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut config = test_config();
+        config.disable_in_fullscreen = true;
+        config.controller.haptic_feedback = false;
+        let mut engine = Engine::new(xinput, config);
+        engine.fullscreen_test_override = Some(false);
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
+        engine.update(0.0, 0.008);
+
+        let entry = engine.digital.first_mut().expect("default button binding");
+        entry.def.action = Action::DoNothing;
+        entry.is_down = true;
+        entry.was_pressed = true;
+        engine.fullscreen_test_override = Some(true);
+        engine.update(0.008, 0.008);
+        assert!(engine.quiesced);
+        assert!(engine.digital.iter().all(|e| !e.is_down && !e.was_pressed));
+
+        // The user's manual `enabled` setting is not overwritten: the app
+        // automatically resumes the desktop route when fullscreen ends.
+        assert!(engine.config.enabled);
+        engine.fullscreen_test_override = Some(false);
+        engine.update(0.016, 0.008);
+        assert_eq!(engine.mode_router.current(), InputMode::Desktop);
+        assert!(!engine.quiesced);
+        assert!(engine.config.enabled);
+    }
+
+    #[test]
+    fn repeated_window_fullscreen_return_cycles_do_not_reactivate_held_bumpers() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut config = test_config();
+        config.altsnap.enabled = true;
+        config.disable_in_fullscreen = true;
+        config.controller.haptic_feedback = false;
+        let mut engine = Engine::new(xinput, config);
+        let held = w32::XINPUT_GAMEPAD {
+            wButtons: B_LEFT_SHOULDER | B_RIGHT_SHOULDER,
+            ..Default::default()
+        };
+        let neutral = w32::XINPUT_GAMEPAD::default();
+        engine.fullscreen_test_override = Some(false);
+        let mut now = 0.0;
+
+        // Stress the actual Engine + ModeRouter over repeated native-game
+        // focus transitions, without touching the real desktop or windows.
+        for cycle in 0..48 {
+            engine.set_injected_gamepad(Some(neutral));
+            engine.update(now, 0.008);
+            now += 0.008;
+            assert!(!engine.window_layer, "cycle {cycle}: neutral desktop");
+
+            engine.set_injected_gamepad(Some(held));
+            engine.update(now, 0.008);
+            now += 0.008;
+            assert!(
+                engine.window_layer,
+                "cycle {cycle}: bumpers enter window mode"
+            );
+            assert_eq!(engine.mode_router.current(), InputMode::Window);
+
+            engine.fullscreen_test_override = Some(true);
+            engine.update(now, 0.008);
+            now += 0.008;
+            assert_eq!(engine.mode_router.current(), InputMode::GamePassThrough);
+            assert!(engine.quiesced);
+            assert!(!engine.window_layer);
+            assert!(engine.stick_drag_state.is_none());
+            assert!(engine.stick_resize_state.is_none());
+            assert!(!crate::altsnap::desktop_active_for_test());
+
+            // A game closes while both bumpers are physically held. They
+            // must not instantly become a fresh desktop/window shortcut.
+            engine.fullscreen_test_override = Some(false);
+            engine.update(now, 0.008);
+            now += 0.008;
+            assert!(engine.is_enabled());
+            assert!(!engine.window_layer, "cycle {cycle}: hold quarantined");
+            assert!(crate::altsnap::desktop_active_for_test());
+
+            engine.set_injected_gamepad(Some(neutral));
+            engine.update(now, 0.008);
+            now += 0.008;
+            assert!(!engine.window_layer);
+            assert!(engine.digital.iter().all(|entry| !entry.is_down));
+        }
+        assert!(engine.is_enabled());
+    }
+
+    #[test]
+    fn native_altsnap_hook_respects_fullscreen_and_manual_engine_disable() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut config = test_config();
+        config.disable_in_fullscreen = true;
+        config.altsnap.enabled = true;
+        config.altsnap.allow_physical_input = true;
+        config.controller.haptic_feedback = false;
+        let mut engine = Engine::new(xinput, config);
+        engine.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
+
+        engine.fullscreen_test_override = Some(false);
+        engine.update(0.0, 0.008);
+        assert!(crate::altsnap::desktop_active_for_test());
+
+        // The same frame that changes to game-pass-through also disables
+        // the opt-in physical mouse hook's permission to modify windows.
+        engine.fullscreen_test_override = Some(true);
+        engine.update(0.008, 0.008);
+        assert!(!crate::altsnap::desktop_active_for_test());
+
+        engine.fullscreen_test_override = Some(false);
+        engine.update(0.016, 0.008);
+        assert!(crate::altsnap::desktop_active_for_test());
+
+        engine.set_enabled(false);
+        engine.update(0.024, 0.008);
+        assert!(!crate::altsnap::desktop_active_for_test());
+
+        // Restore the shared test-only gate before this test exits.
+        engine.set_enabled(true);
+        engine.update(0.032, 0.008);
+        assert!(crate::altsnap::desktop_active_for_test());
+    }
+
+    #[test]
+    fn toggled_chord_keeps_both_members_suppressed_until_fully_released() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut config = test_config();
+        config.enabled = false;
+        config.controller.haptic_feedback = false;
+        let mut engine = Engine::new(xinput, config);
+        for entry in &mut engine.digital {
+            if matches!(entry.def.input, Input::Start | Input::Back) {
+                entry.def.action = Action::DoNothing;
+            }
+        }
+        let mut pad = w32::XINPUT_GAMEPAD {
+            wButtons: B_BACK | B_START,
+            ..Default::default()
+        };
+        engine.set_injected_gamepad(Some(pad));
+        engine.update(0.0, 0.008);
+        assert!(engine.is_enabled());
+
+        // Let go of Back first. Start must remain consumed, even if Back is
+        // pressed again while Start has never been released.
+        pad.wButtons = B_START;
+        engine.set_injected_gamepad(Some(pad));
+        engine.update(0.008, 0.008);
+        assert!(engine.digital.iter().all(|e| !e.is_down));
+        pad.wButtons = B_BACK | B_START;
+        engine.set_injected_gamepad(Some(pad));
+        engine.update(0.016, 0.008);
+        assert!(
+            engine.is_enabled(),
+            "repressing only Back must not retoggle"
+        );
+
+        // The second release order must also retain suppression.
+        pad.wButtons = B_BACK;
+        engine.set_injected_gamepad(Some(pad));
+        engine.update(0.024, 0.008);
+        assert!(engine.digital.iter().all(|e| !e.is_down));
+        pad.wButtons = 0;
+        engine.set_injected_gamepad(Some(pad));
+        engine.update(0.032, 0.008);
+        pad.wButtons = B_BACK | B_START;
+        engine.set_injected_gamepad(Some(pad));
+        engine.update(0.040, 0.008);
+        assert!(
+            !engine.is_enabled(),
+            "the full released chord can toggle again"
+        );
+    }
+
+    #[test]
+    fn resumed_same_slot_waits_for_neutral_before_accepting_held_controls() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut engine = Engine::new(xinput, test_config());
+        for entry in &mut engine.digital {
+            if entry.def.input == Input::A && entry.def.modifier.is_none() {
+                entry.def.action = Action::DoNothing;
+            }
+        }
+        let neutral = w32::XINPUT_GAMEPAD::default();
+        let held = w32::XINPUT_GAMEPAD {
+            wButtons: B_A | B_GUIDE,
+            bLeftTrigger: 220,
+            sThumbLX: 26000,
+            ..Default::default()
+        };
+        engine.set_injected_gamepad(Some(neutral));
+        engine.update(0.0, 0.008);
+        engine.set_injected_gamepad(Some(held));
+        engine.update(0.008, 0.008);
+        assert!(engine
+            .digital
+            .iter()
+            .any(|e| e.def.input == Input::A && e.is_down));
+
+        // A long XInput polling gap and a confirmed reconnect both invalidate
+        // session ownership, even when the next snapshot names the same slot.
+        engine.quiesce();
+        engine.rearm_device_on_resume = true;
+        engine.update(1.0, 0.008);
+        assert!(!engine.rearm_device_on_resume);
+        assert!(engine.digital.iter().all(|e| !e.is_down));
+        assert_eq!(engine.guide_press_start, None);
+        assert!(!engine.guide_hold_powered_off);
+        engine.update(1.008, 0.008);
+        assert!(engine.digital.iter().all(|e| !e.is_down));
+
+        engine.set_injected_gamepad(Some(neutral));
+        engine.update(1.016, 0.008);
+        engine.set_injected_gamepad(Some(held));
+        engine.update(1.024, 0.008);
+        assert!(engine
+            .digital
+            .iter()
+            .any(|e| e.def.input == Input::A && e.is_down));
+
+        engine.rearm_device_on_resume = true;
+        engine.active_device = None;
+        engine.update(2.0, 0.008);
+        assert!(engine.digital.iter().all(|e| !e.is_down));
+    }
+
+    #[test]
     fn enabling_desktop_with_chord_does_not_fire_another_held_button() {
         let xinput = w32::XInputApi::load().expect("Windows XInput is available");
         let mut config = test_config();

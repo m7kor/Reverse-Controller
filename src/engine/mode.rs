@@ -117,10 +117,7 @@ impl ModeRouter {
                 | InputMode::TaskSwitcher
                 | InputMode::Window
         );
-        let next = if desired != old
-            && return_from
-            && matches!(desired, InputMode::Window | InputMode::TaskSwitcher)
-        {
+        let next = if desired != old && return_from && desired == InputMode::Window {
             InputMode::Desktop
         } else {
             desired
@@ -263,6 +260,24 @@ mod tests {
         assert_eq!(router.filter(held, &config).sThumbLY, 0);
         router.filter(idle, &config);
         assert_eq!(router.filter(held, &config).wButtons, B_A | B_X);
+    }
+
+    #[test]
+    fn switcher_has_priority_immediately_after_window_or_keyboard_exit() {
+        let config = crate::config::ControllerSettings::default();
+        let held = w32::XINPUT_GAMEPAD {
+            wButtons: B_A | B_X,
+            ..Default::default()
+        };
+        for old_mode in [InputMode::Window, InputMode::KeyboardExit] {
+            let mut router = ModeRouter::default();
+            router.enter(old_mode, &w32::XINPUT_GAMEPAD::default(), &config);
+            assert_eq!(
+                router.enter(InputMode::TaskSwitcher, &held, &config),
+                InputMode::TaskSwitcher
+            );
+            assert_eq!(router.filter(held, &config).wButtons, 0);
+        }
     }
 
     #[test]

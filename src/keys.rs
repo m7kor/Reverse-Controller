@@ -6,6 +6,7 @@
 
 use crate::win32 as w32;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -312,10 +313,54 @@ impl Key {
 static KEY_EPOCH: AtomicU64 = AtomicU64::new(0);
 static CLEANING_KEYS: AtomicBool = AtomicBool::new(false);
 static KEY_DISPATCH: Mutex<()> = Mutex::new(());
+thread_local! { static DISPATCH_ON_THIS_THREAD: Cell<bool> = const { Cell::new(false) }; }
 static HELD_VKS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
 // A failed OS key-up is not a logical holder: otherwise a later down/up pair
 // only increments and decrements a ghost reference forever.
 static PENDING_KEY_UP: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+// Failed Unicode KEYUPs are not ordinary VKs (wVk == 0), and must be tracked
+// by UTF-16 scan unit. Store only the minimum outstanding units in memory;
+// never log their contents because the virtual keyboard may type secrets.
+static PENDING_UNICODE_UPS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+
+/// Serialize a *complete* desktop shortcut or Unicode batch against every
+/// other KeyPresser. Nested per-key calls on the same thread may reuse the
+/// transaction; concurrent threads must wait until its final release.
+/// The thread-local marker is reset even if the closure unwinds.
+pub(crate) fn with_key_dispatch<R>(operation: impl FnOnce() -> R) -> R {
+    if DISPATCH_ON_THIS_THREAD.with(Cell::get) {
+        return operation();
+    }
+    let _guard = KEY_DISPATCH.lock().unwrap_or_else(|e| e.into_inner());
+    struct DispatchMarker;
+    impl Drop for DispatchMarker {
+        fn drop(&mut self) {
+            DISPATCH_ON_THIS_THREAD.with(|active| active.set(false));
+        }
+    }
+    DISPATCH_ON_THIS_THREAD.with(|active| active.set(true));
+    let _marker = DispatchMarker;
+    operation()
+}
+
+fn unicode_up_input(unit: u16) -> w32::INPUT {
+    w32::key_input(0, unit, w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP)
+}
+
+/// Requires KEY_DISPATCH. Do not permit any new Unicode DOWN while a prior
+/// accepted Unicode DOWN still has a rejected compensating UP.
+fn retry_pending_unicode_locked() -> bool {
+    let mut pending = PENDING_UNICODE_UPS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    while let Some(&unit) = pending.last() {
+        if w32::send_inputs(&[unicode_up_input(unit)]) != 1 {
+            return false;
+        }
+        pending.pop();
+    }
+    true
+}
 
 #[cfg(test)]
 fn mark_held(vk: u16) {
@@ -326,7 +371,7 @@ fn mark_held(vk: u16) {
 
 fn mark_released(vk: u16) {
     if let Some(slot) = HELD_VKS.get(vk as usize) {
-        let _ = slot.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        let _ = slot.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
     }
 }
 
@@ -358,6 +403,11 @@ pub fn release_held_keys() {
             }
         }
     }
+    // If this cleanup raced with a live Unicode transaction, that owner
+    // handles its own partial batch on return. Never emit a premature UP.
+    if _dispatch.is_some() {
+        let _ = retry_pending_unicode_locked();
+    }
     CLEANING_KEYS.store(false, Ordering::SeqCst);
 }
 
@@ -380,6 +430,7 @@ pub fn retry_pending_key_releases() {
             pending.store(false, Ordering::SeqCst);
         }
     }
+    let _ = retry_pending_unicode_locked();
 }
 
 fn key_down_input(key: Key) -> w32::INPUT {
@@ -420,7 +471,7 @@ fn apply_key_transition(
             _ => {
                 // Emergency cleanup may clear the slot while a caller holds
                 // the dispatch lock; never underflow to u32::MAX.
-                let _ = slot.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                let _ = slot.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                     n.checked_sub(1).filter(|&remaining| remaining > 0)
                 });
                 true
@@ -440,7 +491,7 @@ fn apply_key_transition(
             false
         }
     } else {
-        let _ = slot.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+        let _ = slot.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
             (n != 0).then_some(n.saturating_add(1))
         });
         true
@@ -499,24 +550,59 @@ impl KeyPresser {
     fn send_key(&self, key: Key, up: bool) -> bool {
         // Serialize the ownership transition and its OS event across pressers.
         // Emergency cleanup still drains the atomics without taking this lock.
-        let _dispatch = KEY_DISPATCH.lock().unwrap_or_else(|e| e.into_inner());
-        if CLEANING_KEYS.load(Ordering::SeqCst) || self.epoch != KEY_EPOCH.load(Ordering::SeqCst) {
-            return false;
-        }
-        let slot = &HELD_VKS[key.vk() as usize];
-        let pending = &PENDING_KEY_UP[key.vk() as usize];
-        let delivered = apply_key_transition(slot, pending, up, |up| {
-            if up {
-                send_key_up(key)
-            } else {
-                w32::send_inputs(&[key_down_input(key)]) == 1
+        with_key_dispatch(|| {
+            if CLEANING_KEYS.load(Ordering::SeqCst)
+                || self.epoch != KEY_EPOCH.load(Ordering::SeqCst)
+            {
+                return false;
             }
-        });
-        if self.epoch != KEY_EPOCH.load(Ordering::SeqCst) && send_key_up(key) {
-            slot.store(0, Ordering::SeqCst);
-            pending.store(false, Ordering::SeqCst);
-        }
-        delivered
+            // An accepted Unicode DOWN whose UP was rejected must be
+            // released before any fresh VK DOWN may change the target state.
+            // Existing VK owners can always release their keys.
+            if !up && !retry_pending_unicode_locked() {
+                return false;
+            }
+            let slot = &HELD_VKS[key.vk() as usize];
+            let pending = &PENDING_KEY_UP[key.vk() as usize];
+            let delivered = apply_key_transition(slot, pending, up, |up| {
+                if up {
+                    send_key_up(key)
+                } else {
+                    w32::send_inputs(&[key_down_input(key)]) == 1
+                }
+            });
+            if self.epoch != KEY_EPOCH.load(Ordering::SeqCst) {
+                // Emergency cleanup may have run before this in-flight DOWN was
+                // accepted. The old presser no longer owns the key even when its
+                // compensating UP is refused: retire the ghost reference and let
+                // the normal pending-UP retry finish the native release.
+                let released = send_key_up(key);
+                slot.store(0, Ordering::SeqCst);
+                pending.store(!released, Ordering::SeqCst);
+            }
+            delivered
+        })
+    }
+
+    /// A one-shot chord terminal requires an actual native DOWN edge. If
+    /// another presser still holds it, sharing ownership would silently turn
+    /// the shortcut into a no-op, so refuse before emitting any modifiers.
+    pub(crate) fn can_press_chord_terminal(&mut self, key: Key) -> bool {
+        self.synchronize_epoch();
+        !self.down.contains_key(&key.vk())
+            && HELD_VKS[key.vk() as usize].load(Ordering::SeqCst) == 0
+    }
+
+    /// On successful logical acquisition, distinguish a native DOWN edge
+    /// from a shared reference. This gives chord rollback an exact answer as
+    /// to whether Windows might have observed a partial shortcut.
+    pub(crate) fn try_down_with_edge(&mut self, key: Key) -> Option<bool> {
+        with_key_dispatch(|| {
+            self.synchronize_epoch();
+            let native_edge = !self.down.contains_key(&key.vk())
+                && HELD_VKS[key.vk() as usize].load(Ordering::SeqCst) == 0;
+            self.try_down(key).then_some(native_edge)
+        })
     }
 
     /// Legacy convenience wrapper used by the virtual keyboard's existing
@@ -582,12 +668,24 @@ impl KeyPresser {
         if count == 0 {
             return;
         }
-        let _dispatch = KEY_DISPATCH.lock().unwrap_or_else(|e| e.into_inner());
-        if CLEANING_KEYS.load(Ordering::SeqCst) {
+        with_key_dispatch(|| self.tap_repeated_locked(key, count));
+    }
+
+    fn tap_repeated_locked(&mut self, key: Key, count: usize) {
+        if CLEANING_KEYS.load(Ordering::SeqCst) || count == 0 || !retry_pending_unicode_locked() {
             return;
         }
         let epoch = KEY_EPOCH.load(Ordering::SeqCst);
         let held = HELD_VKS[key.vk() as usize].load(Ordering::SeqCst) != 0;
+        // This batch path bypasses try_down; it must still honor an earlier
+        // rejected compensating UP before it can emit a fresh DOWN.
+        let pending = &PENDING_KEY_UP[key.vk() as usize];
+        if !held && pending.load(Ordering::SeqCst) {
+            if !send_key_up(key) {
+                return;
+            }
+            pending.store(false, Ordering::SeqCst);
+        }
         // Repeated KEYDOWN is the native auto-repeat signal. An UP would let
         // go of a key another binding or another presser still owns.
         let down = key_down_input(key);
@@ -603,29 +701,45 @@ impl KeyPresser {
             }
         }
         let sent = w32::send_inputs(&inputs);
-        if epoch != KEY_EPOCH.load(Ordering::SeqCst) {
-            send_key_up(key);
-        }
         // A partially accepted batch must not leave its final down held.
-        if !held && sent > 0 && (sent as usize) < inputs.len() && sent % 2 == 1 {
-            send_key_up(key);
+        // A watchdog may also have invalidated a held key while its repeat
+        // was being injected. In either case a rejected compensating UP must
+        // be retried; it is no longer represented by a logical key owner.
+        let interrupted = epoch != KEY_EPOCH.load(Ordering::SeqCst);
+        let unmatched_down = if held {
+            sent > 0 && interrupted
+        } else {
+            sent > 0 && sent % 2 == 1
+        };
+        if unmatched_down {
+            let released = send_key_up(key);
+            if !released {
+                PENDING_KEY_UP[key.vk() as usize].store(true, Ordering::SeqCst);
+            }
         }
     }
 
     /// Windows represents auto-repeat as another key-down without a release.
     pub fn repeat_tick(&mut self, key: Key) {
         self.synchronize_epoch();
-        let _dispatch = KEY_DISPATCH.lock().unwrap_or_else(|e| e.into_inner());
-        if CLEANING_KEYS.load(Ordering::SeqCst) {
+        with_key_dispatch(|| self.repeat_tick_locked(key));
+    }
+
+    fn repeat_tick_locked(&mut self, key: Key) {
+        if CLEANING_KEYS.load(Ordering::SeqCst) || !retry_pending_unicode_locked() {
             return;
         }
         let epoch = KEY_EPOCH.load(Ordering::SeqCst);
         if self.down.contains_key(&key.vk())
             && HELD_VKS[key.vk() as usize].load(Ordering::SeqCst) != 0
         {
-            w32::send_inputs(&[key_down_input(key)]);
-            if epoch != KEY_EPOCH.load(Ordering::SeqCst) {
-                send_key_up(key);
+            let sent = w32::send_inputs(&[key_down_input(key)]);
+            if sent == 1 && epoch != KEY_EPOCH.load(Ordering::SeqCst) {
+                // The old ownership epoch vanished while this repeat was in
+                // flight. Its accepted DOWN needs an independent release.
+                if !send_key_up(key) {
+                    PENDING_KEY_UP[key.vk() as usize].store(true, Ordering::SeqCst);
+                }
             }
         }
     }
@@ -634,42 +748,54 @@ impl KeyPresser {
     /// Used by the on-screen virtual keyboard for letters, digits, punctuation
     /// and non-Latin scripts such as Arabic.
     #[allow(dead_code)]
-    pub fn send_char(&self, c: char) {
+    pub fn send_char(&self, c: char) -> bool {
         let mut buf = [0u16; 2];
         let units = c.encode_utf16(&mut buf).len();
-        let mut inputs: Vec<w32::INPUT> = Vec::with_capacity(units * 2);
-        for &u in buf.iter().take(units) {
-            inputs.push(w32::key_input(0, u, w32::KEYEVENTF_UNICODE));
-            inputs.push(w32::key_input(
-                0,
-                u,
-                w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP,
-            ));
-        }
-        let sent = w32::send_inputs(&inputs);
-        if sent == 0 {
-            // Never log the character itself: this path types passwords.
-            crate::platform::log_debug("[keys] send_char failed");
-        }
+        self.send_unicode_units(&buf[..units])
     }
 
-    /// Inject a string atomically in a single SendInput batch (layout-independent Unicode).
+    /// Inject a string as one serialized SendInput batch (layout-independent
+    /// Unicode). Partial acceptance cannot be undone, so never auto-retype
+    /// the suffix: callers must decide if they want to retry explicitly.
     #[allow(dead_code)]
-    pub fn send_str(&self, s: &str) {
+    pub fn send_str(&self, s: &str) -> bool {
         let wide: Vec<u16> = s.encode_utf16().collect();
+        self.send_unicode_units(&wide)
+    }
+
+    /// Keep the Unicode scan unit private, even in error messages and logs.
+    /// A partial SendInput batch ending in DOWN needs one matching UP;
+    /// if Windows rejects that UP, the watchdog keeps retrying it.
+    fn send_unicode_units(&self, wide: &[u16]) -> bool {
         if wide.is_empty() {
-            return;
+            return true;
         }
-        let mut inputs: Vec<w32::INPUT> = Vec::with_capacity(wide.len() * 2);
-        for &u in &wide {
-            inputs.push(w32::key_input(0, u, w32::KEYEVENTF_UNICODE));
-            inputs.push(w32::key_input(
-                0,
-                u,
-                w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP,
-            ));
-        }
-        w32::send_inputs(&inputs);
+        with_key_dispatch(|| {
+            if CLEANING_KEYS.load(Ordering::SeqCst) || !retry_pending_unicode_locked() {
+                return false;
+            }
+            let mut inputs = Vec::with_capacity(wide.len() * 2);
+            for &u in wide {
+                inputs.push(w32::key_input(0, u, w32::KEYEVENTF_UNICODE));
+                inputs.push(unicode_up_input(u));
+            }
+            let sent = w32::send_inputs(&inputs) as usize;
+            if sent % 2 == 1 {
+                let unfinished_unit = wide[sent / 2];
+                if w32::send_inputs(&[unicode_up_input(unfinished_unit)]) != 1 {
+                    PENDING_UNICODE_UPS
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(unfinished_unit);
+                }
+            }
+            if sent != inputs.len() {
+                // Deliberately do not print the actual character(s). Text
+                // entered here may include passwords or other secrets.
+                crate::platform::log_debug("[keys] Unicode batch partially accepted or rejected");
+            }
+            sent == inputs.len()
+        })
     }
 
     /// Release everything we are holding (used on disconnect / disable).
@@ -976,5 +1102,188 @@ mod cleanup_epoch_regressions {
         let events = w32::take_test_key_events();
         assert_eq!(events.len(), 1);
         assert_ne!(events[0].1 & w32::KEYEVENTF_KEYUP, 0);
+    }
+}
+
+#[cfg(test)]
+mod repeated_tap_recovery_regressions {
+    use super::*;
+
+    #[test]
+    fn rejected_compensation_after_partial_tap_is_retried() {
+        let mut presser = KeyPresser::new();
+        w32::take_test_key_events();
+        {
+            // The batch accepts only its initial DOWN; the immediate
+            // compensation is also rejected by Windows.
+            let _reject = w32::test_send_input_results(&[1, 0]);
+            presser.tap_repeated(Key::Backspace, 3);
+            assert_eq!(w32::take_test_key_events(), [(Key::Backspace.vk(), 0)]);
+        }
+        retry_pending_key_releases();
+        assert_eq!(
+            w32::take_test_key_events(),
+            [(Key::Backspace.vk(), w32::KEYEVENTF_KEYUP)]
+        );
+    }
+
+    #[test]
+    fn tap_batch_must_clear_stale_up_before_new_down() {
+        let mut presser = KeyPresser::new();
+        w32::take_test_key_events();
+        {
+            let _reject = w32::test_send_input_results(&[1, 0]);
+            presser.tap_repeated(Key::Delete, 2);
+        }
+        w32::take_test_key_events();
+        {
+            // The pending UP is refused again. A new tap batch must stop
+            // before emitting any of its fresh DOWN events.
+            let _reject = w32::test_send_input_results(&[0]);
+            presser.tap_repeated(Key::Delete, 2);
+            assert!(w32::take_test_key_events().is_empty());
+        }
+        presser.tap_repeated(Key::Delete, 1);
+        let events = w32::take_test_key_events();
+        assert_eq!(events.len(), 3);
+        assert!(events.iter().all(|&(vk, _)| vk == Key::Delete.vk()));
+        assert_ne!(events[0].1 & w32::KEYEVENTF_KEYUP, 0);
+        assert_eq!(events[1].1 & w32::KEYEVENTF_KEYUP, 0);
+        assert_ne!(events[2].1 & w32::KEYEVENTF_KEYUP, 0);
+    }
+}
+
+#[cfg(test)]
+mod unicode_delivery_regressions {
+    use super::*;
+
+    #[test]
+    fn partially_accepted_arabic_text_compensates_the_unmatched_down() {
+        let presser = KeyPresser::new();
+        w32::take_test_key_events();
+        w32::take_test_unicode_events();
+        let word = "سلام";
+        let units: Vec<u16> = word.encode_utf16().collect();
+        {
+            // One complete Arabic code unit and the next unit's DOWN; its
+            // UP never made it into the batch and must be emitted explicitly.
+            let _partial = w32::test_send_input_results(&[3, 1]);
+            presser.send_str(word);
+        }
+        let events = w32::take_test_unicode_events();
+        assert_eq!(
+            events,
+            [
+                (units[0], w32::KEYEVENTF_UNICODE),
+                (units[0], w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP),
+                (units[1], w32::KEYEVENTF_UNICODE),
+                (units[1], w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP),
+            ],
+            "the accepted prefix must end with the exact UTF-16 unit's matching UP"
+        );
+        assert!(PENDING_UNICODE_UPS.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn refused_unicode_compensation_is_retried_before_more_text() {
+        let presser = KeyPresser::new();
+        w32::take_test_key_events();
+        w32::take_test_unicode_events();
+        {
+            // First Arabic character DOWN accepted, immediate UP rejected.
+            let _partial = w32::test_send_input_results(&[1, 0]);
+            presser.send_char('م');
+        }
+        assert_eq!(
+            PENDING_UNICODE_UPS.lock().unwrap().as_slice(),
+            &['م' as u16]
+        );
+        assert_eq!(
+            w32::take_test_unicode_events(),
+            [('م' as u16, w32::KEYEVENTF_UNICODE)]
+        );
+
+        {
+            // Refusing the stale UP must prevent any new Unicode DOWN.
+            let _reject = w32::test_send_input_results(&[0]);
+            presser.send_char('ن');
+        }
+        assert!(w32::take_test_unicode_events().is_empty());
+        assert_eq!(
+            PENDING_UNICODE_UPS.lock().unwrap().as_slice(),
+            &['م' as u16]
+        );
+
+        retry_pending_key_releases();
+        assert_eq!(
+            w32::take_test_unicode_events(),
+            [('م' as u16, w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP)]
+        );
+        assert!(PENDING_UNICODE_UPS.lock().unwrap().is_empty());
+
+        presser.send_char('ن');
+        assert_eq!(
+            w32::take_test_unicode_events(),
+            [
+                ('ن' as u16, w32::KEYEVENTF_UNICODE),
+                ('ن' as u16, w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP),
+            ]
+        );
+    }
+
+    #[test]
+    fn supplementary_unicode_codepoint_uses_exact_surrogate_for_compensation() {
+        let presser = KeyPresser::new();
+        w32::take_test_unicode_events();
+        let high_surrogate = '😀'.encode_utf16(&mut [0; 2])[0];
+        {
+            let _partial = w32::test_send_input_results(&[1, 1]);
+            presser.send_char('😀');
+        }
+        assert_eq!(
+            w32::take_test_unicode_events(),
+            [
+                (high_surrogate, w32::KEYEVENTF_UNICODE),
+                (
+                    high_surrogate,
+                    w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP
+                ),
+            ]
+        );
+        assert!(PENDING_UNICODE_UPS.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn stale_unicode_down_blocks_new_shortcuts_until_matching_up_succeeds() {
+        let presser = KeyPresser::new();
+        let mut shortcut = KeyPresser::new();
+        w32::take_test_key_events();
+        w32::take_test_unicode_events();
+        {
+            let _partial = w32::test_send_input_results(&[1, 0]);
+            assert!(!presser.send_char('ع'));
+        }
+        w32::take_test_key_events();
+        w32::take_test_unicode_events();
+        {
+            let _blocked = w32::test_send_input_results(&[0]);
+            assert!(
+                !shortcut.try_down(Key::C),
+                "a pending Unicode UP blocks fresh native key strokes"
+            );
+        }
+        assert!(w32::take_test_key_events().is_empty());
+        retry_pending_key_releases();
+        assert_eq!(
+            w32::take_test_unicode_events(),
+            [('ع' as u16, w32::KEYEVENTF_UNICODE | w32::KEYEVENTF_KEYUP)]
+        );
+        w32::take_test_key_events();
+        assert!(shortcut.try_down(Key::C));
+        shortcut.up(Key::C);
+        assert_eq!(
+            w32::take_test_key_events(),
+            [(Key::C.vk(), 0), (Key::C.vk(), w32::KEYEVENTF_KEYUP),]
+        );
     }
 }

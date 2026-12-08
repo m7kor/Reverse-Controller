@@ -95,8 +95,8 @@ impl SettingsApp {
                         lang,
                     ),
                     &t(
-                        "Games get the controller; Back + Start still works",
-                        "تحصل الألعاب على اليد؛ Back + Start يعمل دائماً",
+                        "Games get all buttons; desktop control resumes on exit",
+                        "تتحكم اللعبة بكل الأزرار؛ ويعود التحكم المكتبي بعد الخروج",
                         lang,
                     ),
                     |ui| {

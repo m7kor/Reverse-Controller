@@ -199,6 +199,10 @@ impl Engine {
         ) {
             self.missed_polls += 1;
             if self.missed_polls > 10 {
+                // The old held owners have now been released. If the same
+                // XInput slot comes back later, its first held sample must
+                // pass the same neutral barrier as a source switch.
+                self.rearm_device_on_resume = true;
                 self.quiesce();
             }
             return DevicePoll::Waiting;

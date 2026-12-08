@@ -300,6 +300,8 @@ impl Default for RepeatTiming {
 #[cfg(test)]
 thread_local! { static TEST_KEY_EVENTS:std::cell::RefCell<Vec<(u16,u32)>>=const{std::cell::RefCell::new(Vec::new())}; }
 #[cfg(test)]
+thread_local! { static TEST_UNICODE_EVENTS:std::cell::RefCell<Vec<(u16,u32)>>=const{std::cell::RefCell::new(Vec::new())}; }
+#[cfg(test)]
 thread_local! {
     static TEST_SEND_RESULTS: std::cell::RefCell<std::collections::VecDeque<u32>> =
         const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
@@ -334,6 +336,11 @@ pub fn take_test_key_events() -> Vec<(u16, u32)> {
     TEST_KEY_EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
 }
 
+#[cfg(test)]
+pub fn take_test_unicode_events() -> Vec<(u16, u32)> {
+    TEST_UNICODE_EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
+}
+
 pub fn send_inputs(inputs: &[INPUT]) -> u32 {
     if inputs.is_empty() {
         return 0;
@@ -352,6 +359,11 @@ pub fn send_inputs(inputs: &[INPUT]) -> u32 {
                 if input.kind == 1 {
                     let key = unsafe { input.u.ki };
                     events.push((key.wVk, key.dwFlags));
+                    if key.dwFlags & KEYEVENTF_UNICODE != 0 {
+                        TEST_UNICODE_EVENTS.with(|unicode| {
+                            unicode.borrow_mut().push((key.wScan, key.dwFlags));
+                        });
+                    }
                 }
             }
         });
@@ -739,16 +751,67 @@ pub fn key_input(vk: u16, scan: u16, flags: u32) -> INPUT {
     }
 }
 
-/// Send a quick virtual key tap (Key Down followed immediately by Key Up).
-pub fn send_tap(vk: u16, scan: u16) {
-    let down = key_input(vk, scan, 0);
+// Raw taps are reserved for VKs that have no KeyPresser representation (the
+// synthetic 0xE8 key used to prevent a lone Win release opening Start). They
+// still need their own pending-UP recovery when Windows accepts only DOWN.
+static PENDING_RAW_TAP_UPS: std::sync::Mutex<Vec<(u16, u16)>> = std::sync::Mutex::new(Vec::new());
+
+/// Send a quick raw virtual-key tap with acknowledgement and a compensating
+/// UP on a partially accepted SendInput batch.
+pub fn send_tap(vk: u16, scan: u16) -> bool {
+    let mut pending = PENDING_RAW_TAP_UPS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let up = key_input(vk, scan, KEYEVENTF_KEYUP);
-    send_inputs(&[down, up]);
+    if let Some(index) = pending
+        .iter()
+        .position(|&(key, code)| key == vk && code == scan)
+    {
+        if send_inputs(&[up]) != 1 {
+            return false;
+        }
+        pending.swap_remove(index);
+    }
+    let down = key_input(vk, scan, 0);
+    match send_inputs(&[down, up]) {
+        2 => true,
+        1 => {
+            if send_inputs(&[up]) != 1 {
+                pending.push((vk, scan));
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Called by the input watchdog after Windows permits injection again.
+pub fn retry_pending_tap_releases() {
+    let mut pending = match PENDING_RAW_TAP_UPS.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poison)) => poison.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+    pending.retain(|&(vk, scan)| send_inputs(&[key_input(vk, scan, KEYEVENTF_KEYUP)]) != 1);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_tap_retries_an_up_that_windows_rejected_after_down() {
+        take_test_key_events();
+        {
+            let _reject = test_send_input_results(&[1, 0]);
+            assert!(!send_tap(0xE8, 0));
+            assert_eq!(take_test_key_events(), [(0xE8, 0)]);
+        }
+        retry_pending_tap_releases();
+        assert_eq!(take_test_key_events(), [(0xE8, KEYEVENTF_KEYUP)]);
+        assert!(send_tap(0xE8, 0));
+        assert_eq!(take_test_key_events(), [(0xE8, 0), (0xE8, KEYEVENTF_KEYUP)]);
+    }
 
     #[test]
     #[ignore = "interactive desktop test: moves the real pointer; run explicitly with --ignored"]

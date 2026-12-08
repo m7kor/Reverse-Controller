@@ -28,13 +28,24 @@ impl Delivery {
 /// Tests can use a backend that rejects any chosen press without injecting
 /// OS input. The live backend retains the existing reference-counted owner.
 pub(super) trait ChordSink {
-    fn press(&mut self, key: Key) -> bool;
+    /// A terminal key must generate its own native press, not borrow another
+    /// presser's held key and accidentally swallow the shortcut.
+    fn can_press_terminal(&mut self, _key: Key) -> bool {
+        true
+    }
+    /// `Some(true)` = an OS DOWN edge was accepted, `Some(false)` = a logical
+    /// reference was shared with another holder, `None` = rejected.
+    fn press(&mut self, key: Key) -> Option<bool>;
     fn release(&mut self, key: Key);
 }
 
 impl ChordSink for KeyPresser {
-    fn press(&mut self, key: Key) -> bool {
-        self.try_down(key)
+    fn can_press_terminal(&mut self, key: Key) -> bool {
+        self.can_press_chord_terminal(key)
+    }
+
+    fn press(&mut self, key: Key) -> Option<bool> {
+        self.try_down_with_edge(key)
     }
 
     fn release(&mut self, key: Key) {
@@ -58,17 +69,34 @@ impl<S: ChordSink> Drop for ChordRollback<'_, S> {
 }
 
 pub(super) fn deliver_chord<S: ChordSink>(sink: &mut S, keys: &[Key]) -> Delivery {
+    // The entire chord, including its compensating UPs, is one serialized
+    // dispatch transaction. Otherwise Unicode typing on the overlay thread
+    // could land between Win DOWN and D DOWN on the controller thread.
+    crate::keys::with_key_dispatch(|| deliver_chord_locked(sink, keys))
+}
+
+fn deliver_chord_locked<S: ChordSink>(sink: &mut S, keys: &[Key]) -> Delivery {
+    let Some(&terminal) = keys.last() else {
+        return Delivery::Rejected;
+    };
+    if !sink.can_press_terminal(terminal) {
+        return Delivery::Rejected;
+    }
     let mut rollback = ChordRollback {
         sink,
         owned: Vec::with_capacity(keys.len()),
     };
+    let mut emitted_native_edge = false;
     for &key in keys {
-        if !rollback.sink.press(key) {
-            return if rollback.owned.is_empty() {
-                Delivery::Rejected
-            } else {
-                Delivery::Partial
-            };
+        match rollback.sink.press(key) {
+            Some(emitted) => emitted_native_edge |= emitted,
+            None => {
+                return if emitted_native_edge {
+                    Delivery::Partial
+                } else {
+                    Delivery::Rejected
+                };
+            }
         }
         rollback.owned.push(key);
     }
@@ -84,7 +112,7 @@ pub(super) struct NativeLeftClick;
 
 impl ClickSink for NativeLeftClick {
     fn press(&mut self) -> bool {
-        if !crate::mouse::try_button_down(crate::mouse::MouseButton::Left) {
+        if !crate::mouse::try_button_down_unshared(crate::mouse::MouseButton::Left) {
             return false;
         }
         crate::platform::note_controller_left_click();
@@ -136,18 +164,18 @@ mod tests {
     }
 
     impl ChordSink for FakeChord {
-        fn press(&mut self, key: Key) -> bool {
+        fn press(&mut self, key: Key) -> Option<bool> {
             let attempt = self.presses;
             self.presses += 1;
             if self.panic_at == Some(attempt) {
                 panic!("simulated backend unwind");
             }
             if self.reject_at == Some(attempt) {
-                return false;
+                return None;
             }
             self.held.push(key);
             self.log.push((key, true));
-            true
+            Some(true)
         }
 
         fn release(&mut self, key: Key) {
@@ -218,6 +246,12 @@ mod tests {
         assert!(result.is_err());
         assert!(fake.held.is_empty());
         assert_eq!(fake.log.len(), 4);
+        // The transaction's thread-local reentrancy marker must also reset
+        // during unwinding; otherwise later keys could bypass the mutex.
+        let mut after = KeyPresser::new();
+        assert!(after.try_down(Key::F10));
+        after.up(Key::F10);
+        crate::win32::take_test_key_events();
     }
 
     #[test]
@@ -253,6 +287,112 @@ mod tests {
             )],
             "only the other owner may release the Win key"
         );
+    }
+
+    #[test]
+    fn shared_modifier_then_rejected_terminal_is_not_a_partially_injected_chord() {
+        let mut other = KeyPresser::new();
+        assert!(other.try_down(Key::LWin));
+        crate::win32::take_test_key_events();
+        let mut shortcut = KeyPresser::new();
+        {
+            let _reject = crate::win32::test_send_input_results(&[0]);
+            assert_eq!(
+                deliver_chord(&mut shortcut, &[Key::LWin, Key::D]),
+                Delivery::Rejected,
+                "a shared modifier is not a new native press or a partial action"
+            );
+        }
+        assert!(
+            crate::win32::take_test_key_events().is_empty(),
+            "neither the shared modifier nor rejected terminal should create an OS event"
+        );
+        other.up(Key::LWin);
+        let events = crate::win32::take_test_key_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, Key::LWin.vk());
+        assert_ne!(events[0].1 & crate::win32::KEYEVENTF_KEYUP, 0);
+    }
+
+    #[test]
+    fn already_held_terminal_cannot_silently_complete_a_shortcut() {
+        let mut other = KeyPresser::new();
+        assert!(other.try_down(Key::D));
+        crate::win32::take_test_key_events();
+        let mut shortcut = KeyPresser::new();
+        assert_eq!(
+            deliver_chord(&mut shortcut, &[Key::LWin, Key::D]),
+            Delivery::Rejected,
+            "a previously held terminal produces no new DOWN and must not consume the action"
+        );
+        assert!(
+            crate::win32::take_test_key_events().is_empty(),
+            "preflight must not flash an unrelated Win key"
+        );
+        other.up(Key::D);
+        crate::win32::take_test_key_events();
+        assert_eq!(
+            deliver_chord(&mut shortcut, &[Key::LWin, Key::D]),
+            Delivery::Complete
+        );
+        assert_eq!(crate::win32::take_test_key_events().len(), 4);
+    }
+
+    #[test]
+    fn full_shortcut_transaction_excludes_concurrent_unicode_typing() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        struct BlockingChord {
+            entered: mpsc::SyncSender<()>,
+            resume: mpsc::Receiver<()>,
+            first: bool,
+        }
+        impl ChordSink for BlockingChord {
+            fn press(&mut self, _key: Key) -> Option<bool> {
+                if !self.first {
+                    self.first = true;
+                    self.entered.send(()).unwrap();
+                    self.resume.recv().unwrap();
+                }
+                Some(true)
+            }
+            fn release(&mut self, _key: Key) {}
+        }
+
+        let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+        let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+        let chord = std::thread::spawn(move || {
+            let mut sink = BlockingChord {
+                entered: entered_tx,
+                resume: resume_rx,
+                first: false,
+            };
+            deliver_chord(&mut sink, &[Key::LWin, Key::D])
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let (typing_ready_tx, typing_ready_rx) = mpsc::sync_channel(0);
+        let (typing_done_tx, typing_done_rx) = mpsc::sync_channel(0);
+        let typing = std::thread::spawn(move || {
+            let presser = KeyPresser::new();
+            typing_ready_tx.send(()).unwrap();
+            presser.send_char('س');
+            typing_done_tx.send(()).unwrap();
+        });
+        typing_ready_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        assert!(
+            typing_done_rx
+                .recv_timeout(Duration::from_millis(50))
+                .is_err(),
+            "Unicode typing cannot finish while the chord owns its dispatch transaction"
+        );
+        resume_tx.send(()).unwrap();
+        assert_eq!(chord.join().unwrap(), Delivery::Complete);
+        typing_done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        typing.join().unwrap();
     }
 
     #[test]
@@ -420,5 +560,18 @@ mod tests {
             assert_eq!(fake.completed, completed);
             assert!(!fake.pressed);
         }
+    }
+
+    #[test]
+    fn native_double_click_does_not_consume_a_held_drag_owner() {
+        use crate::mouse::{self, MouseButton};
+        assert!(mouse::try_button_down(MouseButton::Left));
+        assert_eq!(
+            deliver_clicks(&mut NativeLeftClick, 2),
+            Delivery::Rejected,
+            "two borrowed references would generate no native click edges"
+        );
+        mouse::button_up(MouseButton::Left);
+        assert_eq!(deliver_clicks(&mut NativeLeftClick, 2), Delivery::Complete);
     }
 }

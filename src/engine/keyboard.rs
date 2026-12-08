@@ -4,6 +4,13 @@
 use super::*;
 
 impl Engine {
+    /// A task-switcher tap uses the same reference-counted key ownership and
+    /// pending-UP recovery as bound desktop actions. A rejected DOWN must not
+    /// generate a phantom UP or positive haptic feedback.
+    fn send_switcher_tap(&mut self, key: Key) -> bool {
+        super::output::deliver_chord(&mut self.key, &[key]).should_consume_press()
+    }
+
     /// Feed controller input to the virtual keyboard while it is visible.
     /// The engine is in "keyboard mode": no normal bindings run this frame.
     pub(super) fn feed_nav(
@@ -148,9 +155,10 @@ impl Engine {
                     if self.nav_grid_active || radial {
                         nav.select += 1;
                     } else {
-                        crate::platform::note_controller_left_click();
-                        mouse::button_down(mouse::MouseButton::Left);
-                        self.nav_mouse_down = true;
+                        if mouse::try_button_down(mouse::MouseButton::Left) {
+                            crate::platform::note_controller_left_click();
+                            self.nav_mouse_down = true;
+                        }
                     }
                 }
                 if self.nav_mouse_down && (b & B_A == 0) {
@@ -377,47 +385,121 @@ impl Engine {
         }
 
         if step {
-            if dx > 0 {
-                w32::send_tap(0x27, 0x4D); // VK_RIGHT
-                crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
-                self.rumble_pulse(4000, 6000, 0.02);
+            let key = if dx > 0 {
+                Some(Key::Right)
             } else if dx < 0 {
-                w32::send_tap(0x25, 0x4B); // VK_LEFT
-                crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
-                self.rumble_pulse(4000, 6000, 0.02);
+                Some(Key::Left)
             } else if dy > 0 {
-                w32::send_tap(0x28, 0x50); // VK_DOWN
-                crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
-                self.rumble_pulse(4000, 6000, 0.02);
+                Some(Key::Down)
             } else if dy < 0 {
-                w32::send_tap(0x26, 0x48); // VK_UP
-                crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
-                self.rumble_pulse(4000, 6000, 0.02);
+                Some(Key::Up)
+            } else {
+                None
+            };
+            if let Some(key) = key {
+                if self.send_switcher_tap(key) {
+                    crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
+                    self.rumble_pulse(4000, 6000, 0.02);
+                }
             }
         }
 
         // Face buttons:
         // A = Select / Switch to window (VK_RETURN)
         if newly & B_A != 0 {
-            w32::send_tap(0x0D, 0x1C);
-            self.rumble_pulse(12000, 15000, 0.04);
+            if self.send_switcher_tap(Key::Enter) {
+                self.rumble_pulse(12000, 15000, 0.04);
+            }
             return true;
         }
 
         // B = Cancel / Dismiss (VK_ESCAPE)
         if newly & B_B != 0 {
-            w32::send_tap(0x1B, 0x01);
-            self.rumble_pulse(8000, 10000, 0.03);
+            if self.send_switcher_tap(Key::Escape) {
+                self.rumble_pulse(8000, 10000, 0.03);
+            }
             return true;
         }
 
         // X = Close window (VK_DELETE)
         if newly & B_X != 0 {
-            w32::send_tap(0x2E, 0x53);
-            self.rumble_pulse(16000, 20000, 0.05);
+            if self.send_switcher_tap(Key::Delete) {
+                self.rumble_pulse(16000, 20000, 0.05);
+            }
             return true;
         }
 
         true // Consume input and block mouse movement while in task switcher
+    }
+}
+
+#[cfg(test)]
+mod switcher_output_tests {
+    use super::*;
+
+    #[test]
+    fn task_switcher_navigation_and_face_buttons_use_acknowledged_taps() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut config = Config::default();
+        config.controller.haptic_feedback = false;
+        config.disable_in_fullscreen = false;
+        let mut engine = Engine::new(xinput, config);
+        w32::take_test_key_events();
+
+        // D-pad navigation must deliver a paired, extended arrow key.
+        let right = w32::XINPUT_GAMEPAD {
+            wButtons: B_DPAD_RIGHT,
+            ..Default::default()
+        };
+        assert!(engine.feed_task_switcher(&right, 0.0, 0.008));
+        let events = w32::take_test_key_events();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|&(vk, _)| vk == Key::Right.vk()));
+        assert_eq!(events[0].1 & w32::KEYEVENTF_KEYUP, 0);
+        assert_ne!(events[1].1 & w32::KEYEVENTF_KEYUP, 0);
+        assert_ne!(events[0].1 & w32::KEYEVENTF_EXTENDEDKEY, 0);
+
+        // A rejected Enter DOWN must not generate an UP. After releasing A,
+        // another real press is allowed to retry and produces one balanced tap.
+        let neutral = w32::XINPUT_GAMEPAD::default();
+        engine.feed_task_switcher(&neutral, 0.01, 0.008);
+        let select = w32::XINPUT_GAMEPAD {
+            wButtons: B_A,
+            ..Default::default()
+        };
+        {
+            let _reject = w32::test_send_input_results(&[0]);
+            engine.feed_task_switcher(&select, 0.02, 0.008);
+            assert!(w32::take_test_key_events().is_empty());
+        }
+        engine.feed_task_switcher(&neutral, 0.03, 0.008);
+        engine.feed_task_switcher(&select, 0.04, 0.008);
+        let events = w32::take_test_key_events();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|&(vk, _)| vk == Key::Enter.vk()));
+        assert_eq!(events[0].1 & w32::KEYEVENTF_KEYUP, 0);
+        assert_ne!(events[1].1 & w32::KEYEVENTF_KEYUP, 0);
+    }
+
+    #[test]
+    fn failed_task_switcher_key_up_can_be_recovered() {
+        let xinput = w32::XInputApi::load().expect("Windows XInput is available");
+        let mut engine = Engine::new(xinput, Config::default());
+        w32::take_test_key_events();
+        {
+            let _reject_up = w32::test_send_input_results(&[1, 0]);
+            assert!(engine.send_switcher_tap(Key::Escape));
+            assert_eq!(
+                w32::take_test_key_events(),
+                [(Key::Escape.vk(), 0)],
+                "an accepted DOWN must be owned even if its UP was rejected"
+            );
+        }
+        crate::keys::retry_pending_key_releases();
+        assert_eq!(
+            w32::take_test_key_events(),
+            [(Key::Escape.vk(), w32::KEYEVENTF_KEYUP)],
+            "the failed UP is retried instead of leaving Escape stuck"
+        );
     }
 }

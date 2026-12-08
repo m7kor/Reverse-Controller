@@ -100,6 +100,19 @@ impl MouseButtonOwners {
         }
     }
 
+    /// A click needs a fresh OS DOWN edge. A reference borrowed from an
+    /// existing drag owner would be balanced without generating a click.
+    fn down_unshared(
+        &mut self,
+        button: MouseButton,
+        inject: impl FnMut(MouseButton, bool) -> bool,
+    ) -> bool {
+        if self.count[button_index(button)] != 0 {
+            return false;
+        }
+        self.down(button, inject)
+    }
+
     fn up(&mut self, button: MouseButton, mut inject: impl FnMut(MouseButton, bool) -> bool) {
         let index = button_index(button);
         let owners = &mut self.count[index];
@@ -249,13 +262,20 @@ fn button_flags(btn: MouseButton, up: bool) -> (u32, u32) {
     }
 }
 
-pub fn button_down(btn: MouseButton) {
-    let _ = try_button_down(btn);
-}
-
 /// True only when this press is owned by the app after a successful native
 /// transition (or another app-owned press already holds the same button).
 pub fn try_button_down(btn: MouseButton) -> bool {
+    try_button_down_with_policy(btn, false)
+}
+
+/// Acquire a mouse-button press only if it will produce a new native DOWN.
+/// Used by one-shot clicks; while another app binding is dragging, claiming
+/// a shared reference would create no actual click edge.
+pub fn try_button_down_unshared(btn: MouseButton) -> bool {
+    try_button_down_with_policy(btn, true)
+}
+
+fn try_button_down_with_policy(btn: MouseButton, require_unshared: bool) -> bool {
     if CLEANING_BUTTONS.load(Ordering::SeqCst) {
         return false;
     }
@@ -271,7 +291,11 @@ pub fn try_button_down(btn: MouseButton) -> bool {
     if CLEANING_BUTTONS.load(Ordering::SeqCst) || epoch != active_epoch {
         return false;
     }
-    let sent = owners.down(btn, inject_button);
+    let sent = if require_unshared {
+        owners.down_unshared(btn, inject_button)
+    } else {
+        owners.down(btn, inject_button)
+    };
     let new_epoch = BUTTON_EPOCH.load(Ordering::SeqCst);
     if active_epoch != new_epoch {
         owners.release_all(inject_button);
@@ -331,6 +355,36 @@ mod ownership_regressions {
         );
         state.up(MouseButton::Left, &mut send);
         assert_eq!(events.borrow().len(), 2);
+    }
+
+    #[test]
+    fn one_shot_click_must_not_borrow_an_existing_drag_owner() {
+        let mut state = MouseButtonOwners::new();
+        let mut events = Vec::new();
+        assert!(state.down(MouseButton::Left, |btn, up| {
+            events.push((btn, up));
+            true
+        }));
+        assert!(!state.down_unshared(MouseButton::Left, |_, _| {
+            panic!("an already-held left button must not emit a click")
+        }));
+        state.up(MouseButton::Left, |btn, up| {
+            events.push((btn, up));
+            true
+        });
+        assert_eq!(
+            events,
+            vec![(MouseButton::Left, false), (MouseButton::Left, true)]
+        );
+        assert!(state.down_unshared(MouseButton::Left, |btn, up| {
+            events.push((btn, up));
+            true
+        }));
+        state.up(MouseButton::Left, |btn, up| {
+            events.push((btn, up));
+            true
+        });
+        assert_eq!(events.len(), 4);
     }
 
     #[test]
