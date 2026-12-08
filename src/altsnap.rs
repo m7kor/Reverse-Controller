@@ -104,6 +104,7 @@ extern "system" {
     fn UnhookWindowsHookEx(hhk: *mut c_void) -> BOOL;
     fn CallNextHookEx(hhk: *mut c_void, nCode: i32, wParam: usize, lParam: isize) -> isize;
     fn GetCurrentThreadId() -> u32;
+    fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut u32) -> u32;
     fn GetWindowLongPtrW(hWnd: HWND, nIndex: i32) -> isize;
     fn SetWindowLongPtrW(hWnd: HWND, nIndex: i32, dwNewLong: isize) -> isize;
     fn SetLayeredWindowAttributes(hwnd: HWND, crKey: u32, bAlpha: u8, dwFlags: u32) -> BOOL;
@@ -208,6 +209,10 @@ pub static ALTSNAP_ENABLED: AtomicBool = AtomicBool::new(true);
 /// so the controller drives AltSnap and a physical AltSnap/PowerToys install
 /// keeps working. When true the physical mouse drives it too.
 pub static ALTSNAP_ALLOW_PHYSICAL: AtomicBool = AtomicBool::new(false);
+/// The engine's desktop-input gate. A fullscreen game or a manually disabled
+/// controller must not leave the opt-in physical mouse hook manipulating
+/// foreground windows behind the native game input.
+static ALTSNAP_DESKTOP_ACTIVE: AtomicBool = AtomicBool::new(true);
 pub static ALTSNAP_MODIFIER_VK: AtomicU32 = AtomicU32::new(0x12);
 pub static ALTSNAP_SNAP_DIST: AtomicI32 = AtomicI32::new(15);
 pub static ALTSNAP_SNAP_EDGES: AtomicBool = AtomicBool::new(true);
@@ -337,6 +342,15 @@ pub fn update_config(cfg: &crate::config::AltSnapSettings) {
     ALTSNAP_TRANSPARENCY_STEP.store(cfg.transparency_step, Ordering::Relaxed);
 }
 
+pub fn set_desktop_active(active: bool) {
+    ALTSNAP_DESKTOP_ACTIVE.store(active, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn desktop_active_for_test() -> bool {
+    ALTSNAP_DESKTOP_ACTIVE.load(Ordering::SeqCst)
+}
+
 pub fn get_hook_thread_id() -> u32 {
     HOOK_THREAD_ID.load(Ordering::SeqCst)
 }
@@ -420,27 +434,46 @@ fn magnetic_snap_y(
 
 /// The rectangle a window is moved or resized from, as (left, top, width, height).
 ///
-/// A maximized window reports the rectangle of the screen it fills, which is
-/// not what it should be moved or resized from — the restored rectangle is.
-/// `GetWindowPlacement` holds that, and for a window that is not maximized
-/// it is the same as the current one.
+/// Non-maximized windows must use *screen* coordinates from GetWindowRect.
+/// GetWindowPlacement::rcNormalPosition for regular overlapped windows can
+/// instead be in workspace coordinates, shifted by a top/left taskbar; feeding
+/// that rectangle to SetWindowPos makes an ordinary drag jump by that offset.
+/// Only maximized windows need their restored rectangle from placement, and
+/// normal_window_rect converts those workspace coordinates to screen space.
 fn window_rect_for_drag(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
     unsafe {
-        let mut placement: WINDOWPLACEMENT = std::mem::zeroed();
-        placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-        if GetWindowPlacement(hwnd, &mut placement) != 0 {
-            let r = placement.rcNormalPosition;
-            let width = (r.right - r.left).max(1);
-            let height = (r.bottom - r.top).max(1);
-            return Some((r.left, r.top, width, height));
-        }
-        let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(hwnd, &mut rect) != 0 {
-            let width = (rect.right - rect.left).max(1);
-            let height = (rect.bottom - rect.top).max(1);
-            return Some((rect.left, rect.top, width, height));
-        }
-        None
+        let rect = if IsZoomed(hwnd) != 0 {
+            normal_window_rect(hwnd).or_else(|| {
+                let mut current = RECT::default();
+                (GetWindowRect(hwnd, &mut current) != 0).then_some(current)
+            })?
+        } else {
+            let mut current = RECT::default();
+            if GetWindowRect(hwnd, &mut current) == 0 {
+                return None;
+            }
+            current
+        };
+        (rect.right > rect.left && rect.bottom > rect.top).then_some((
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        ))
+    }
+}
+
+/// Only queue `SetWindowPos` when the target belongs to another GUI thread.
+/// A foreign thread can be hung or busy, so controller input must never wait
+/// for it. Our own Win32 windows, however, can be updated synchronously: an
+/// unconditional SWP_ASYNCWINDOWPOS made native pin/roll state observable
+/// only after the test (or a subsequent controller action) had already read it.
+fn window_pos_async_flag(hwnd: HWND) -> u32 {
+    let owner = unsafe { GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) };
+    if owner != 0 && owner != unsafe { GetCurrentThreadId() } {
+        SWP_ASYNCWINDOWPOS
+    } else {
+        0
     }
 }
 
@@ -1162,7 +1195,7 @@ pub fn snap_window(root: HWND, quad: SnapQuadrant) {
 
 /// Toggle WS_EX_TOPMOST (Pin window on top) with OSD alert.
 pub fn toggle_topmost(root: HWND) -> bool {
-    if root.is_null() {
+    if !window_alive(root) {
         return false;
     }
     unsafe {
@@ -1173,15 +1206,47 @@ pub fn toggle_topmost(root: HWND) -> bool {
         } else {
             HWND_TOPMOST as HWND
         };
-        SetWindowPos(
+        let asynchronous = window_pos_async_flag(root) != 0;
+        if SetWindowPos(
             root,
             new_pos,
             0,
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-        );
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | window_pos_async_flag(root),
+        ) == 0
+        {
+            crate::platform::log_debug(&format!(
+                "[altsnap] topmost change rejected by Win32: {}",
+                GetLastError()
+            ));
+            return is_topmost;
+        }
+        // Win32 can report a successful request even if the actual topmost
+        // status was not changed (notably for a hidden/inactive HWND). A
+        // same-thread request is synchronous, so inspect the actual style
+        // before announcing success. A foreign GUI thread must remain async:
+        // its returned BOOL only acknowledges queuing, not completion.
+        if !asynchronous {
+            let observed = GetWindowLongPtrW(root, GWL_EXSTYLE) as usize & WS_EX_TOPMOST != 0;
+            if observed == is_topmost {
+                crate::platform::log_debug(
+                    "[altsnap] topmost request acknowledged but not applied by Win32",
+                );
+                return is_topmost;
+            }
+        } else {
+            crate::osd::show_info(
+                "📌",
+                &crate::osd::tr("Pin change requested", "طُلب تغيير تثبيت النافذة"),
+                &crate::osd::tr(
+                    "Waiting for the target window to apply the request",
+                    "بانتظار تطبيق الطلب من النافذة المستهدفة",
+                ),
+            );
+            return !is_topmost;
+        }
         if is_topmost {
             crate::osd::show_info(
                 "📌",
@@ -1205,7 +1270,7 @@ pub fn toggle_topmost(root: HWND) -> bool {
 
 /// Roll up / Shade window to only its titlebar height (~32px) and back.
 pub fn toggle_roll_up(root: HWND) {
-    if root.is_null() {
+    if !window_alive(root) {
         return;
     }
     unsafe {
@@ -1218,20 +1283,33 @@ pub fn toggle_roll_up(root: HWND) {
         let map = rolled_map.get_or_insert_with(HashMap::new);
         prune_dead_windows(map);
 
-        if let Some(orig_h) = map.remove(&id) {
-            let mut rect: RECT = std::mem::zeroed();
-            if GetWindowRect(root, &mut rect) != 0 {
-                let w = rect.right - rect.left;
-                SetWindowPos(
-                    root,
-                    std::ptr::null_mut(),
-                    rect.left,
-                    rect.top,
-                    w,
-                    orig_h,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-                );
-            }
+        let mut rect: RECT = std::mem::zeroed();
+        if GetWindowRect(root, &mut rect) == 0 || rect.right <= rect.left || rect.bottom <= rect.top
+        {
+            return;
+        }
+        let orig_h = map.get(&id).copied();
+        let new_h = orig_h.unwrap_or(32);
+        if SetWindowPos(
+            root,
+            std::ptr::null_mut(),
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            new_h,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | window_pos_async_flag(root),
+        ) == 0
+        {
+            // A failed native request is not a completed logical toggle.
+            // Keep the remembered original size for a later retry.
+            crate::platform::log_debug(&format!(
+                "[altsnap] roll/unroll request rejected by Win32: {}",
+                GetLastError()
+            ));
+            return;
+        }
+        if orig_h.is_some() {
+            map.remove(&id);
             crate::osd::show_info(
                 "🗔",
                 &crate::osd::tr("Unrolled Window", "نافذة مفرودة"),
@@ -1241,27 +1319,12 @@ pub fn toggle_roll_up(root: HWND) {
                 ),
             );
         } else {
-            let mut rect: RECT = std::mem::zeroed();
-            if GetWindowRect(root, &mut rect) != 0 {
-                let orig_h = rect.bottom - rect.top;
-                let w = rect.right - rect.left;
-                let titlebar_h = 32;
-                map.insert(id, orig_h);
-                SetWindowPos(
-                    root,
-                    std::ptr::null_mut(),
-                    rect.left,
-                    rect.top,
-                    w,
-                    titlebar_h,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-                );
-                crate::osd::show_info(
-                    "🗔",
-                    &crate::osd::tr("Rolled Up Window", "نافذة مطويّة"),
-                    &crate::osd::tr("Shaded to title bar", "طُويت إلى شريط العنوان"),
-                );
-            }
+            map.insert(id, rect.bottom - rect.top);
+            crate::osd::show_info(
+                "🗔",
+                &crate::osd::tr("Rolled Up Window", "نافذة مطويّة"),
+                &crate::osd::tr("Shaded to title bar", "طُويت إلى شريط العنوان"),
+            );
         }
     }
 }
@@ -1506,8 +1569,8 @@ fn is_modifier_key_down(vk: u32) -> bool {
 /// the user opts in: with it off, an installed AltSnap or PowerToys keeps
 /// working. Controller window control never goes through the hook — it uses
 /// native stick actions — so injected events always pass through untouched.
-fn hook_should_handle(from_controller: bool, allow_physical: bool) -> bool {
-    allow_physical && !from_controller
+fn hook_should_handle(injected: bool, allow_physical: bool) -> bool {
+    allow_physical && !injected
 }
 
 unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: isize) -> isize {
@@ -1520,14 +1583,16 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
     }
 
     let hook_struct = &*(lparam as *const MSLLHOOKSTRUCT);
-    // The hook is physical-only. Controller window control is handled natively
-    // by the engine, so injected events pass straight through and never start a
-    // second, hook-driven drag.
-    let from_controller = hook_struct.dw_extra_info == crate::win32::CONTROLLER_EXTRA_INFO;
-    if !hook_should_handle(
-        from_controller,
-        ALTSNAP_ALLOW_PHYSICAL.load(Ordering::Relaxed),
-    ) {
+    // Ignore ALL injected mouse events, including other applications' events.
+    // Controller window control is native and must never initiate a second
+    // AltSnap drag. The injected bit is LLMHF_INJECTED (0x00000001).
+    let injected = hook_struct.flags & 0x01 != 0
+        || hook_struct.dw_extra_info == crate::win32::CONTROLLER_EXTRA_INFO;
+    if !hook_should_handle(injected, ALTSNAP_ALLOW_PHYSICAL.load(Ordering::Relaxed)) {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+
+    if !ALTSNAP_DESKTOP_ACTIVE.load(Ordering::Relaxed) {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
 
@@ -1584,7 +1649,12 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                     (x, y, rw, rh, true)
                 } else {
                     let mut r: RECT = std::mem::zeroed();
-                    GetWindowRect(hwnd, &mut r);
+                    if GetWindowRect(hwnd, &mut r) == 0 || r.right <= r.left || r.bottom <= r.top {
+                        // Do not swallow a physical click or start a drag
+                        // from fabricated (0,0) geometry when a foreign
+                        // window refuses or disappears during hit-testing.
+                        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+                    }
                     (
                         r.left,
                         r.top,
@@ -2009,8 +2079,28 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
 /// that opt-in turned off there is nothing for it to do, and leaving it
 /// installed routes every mouse event on the machine into this process for
 /// nothing — for as long as the app runs.
-fn hook_wanted(enabled: bool, allow_physical: bool) -> bool {
-    enabled && allow_physical
+fn hook_wanted(enabled: bool, allow_physical: bool, desktop_active: bool) -> bool {
+    enabled && allow_physical && desktop_active
+}
+
+/// A change in settings, a fullscreen transition or app shutdown can remove
+/// the hook before the physical button-up event arrives. Never carry a stale
+/// drag into the next hook registration, and never hold a drag cursor after
+/// the hook has stopped. The last requested window rectangle is retained.
+fn abandon_physical_drag() {
+    if take_physical_drag() {
+        set_drag_cursor(None);
+    }
+}
+
+fn take_physical_drag() -> bool {
+    let had_drag = ACTIVE_DRAG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .is_some();
+    IS_DRAGGING.store(false, Ordering::Relaxed);
+    had_drag
 }
 
 /// Start the background thread that owns the low-level mouse hook.
@@ -2034,6 +2124,7 @@ pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::confi
                 if hook_wanted(
                     ALTSNAP_ENABLED.load(Ordering::Relaxed),
                     ALTSNAP_ALLOW_PHYSICAL.load(Ordering::Relaxed),
+                    ALTSNAP_DESKTOP_ACTIVE.load(Ordering::Relaxed),
                 ) {
                     unsafe {
                         EnumWindows(enum_snap_windows, &mut targets as *mut _ as LPARAM);
@@ -2049,6 +2140,10 @@ pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::confi
 
     if let Ok(cfg) = config.lock() {
         update_config(&cfg.altsnap);
+        crate::platform::log_debug(&format!(
+            "[altsnap] native window control={} physical mouse hook opt-in={}",
+            cfg.altsnap.enabled, cfg.altsnap.allow_physical_input
+        ));
     }
     std::thread::Builder::new()
         .name("cc-altsnap-mouse".into())
@@ -2063,42 +2158,110 @@ pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::confi
                 // The thread needs a message queue before the timer can post
                 // to it.
                 PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 0);
-                SetTimer(std::ptr::null_mut(), TIMER_ID, 500, std::ptr::null_mut());
+                // Fast enough to unhook on a focus/enable transition without
+                // running a busy loop or polling the global mouse continuously.
+                let timer = SetTimer(std::ptr::null_mut(), TIMER_ID, 100, std::ptr::null_mut());
+                if timer == 0 {
+                    crate::platform::log_debug(&format!(
+                        "[altsnap] message timer unavailable: error {}; using bounded polling",
+                        GetLastError()
+                    ));
+                }
+                let mut next_hook_retry = std::time::Instant::now();
 
                 while running.load(Ordering::Relaxed) {
                     let wanted = hook_wanted(
                         ALTSNAP_ENABLED.load(Ordering::Relaxed),
                         ALTSNAP_ALLOW_PHYSICAL.load(Ordering::Relaxed),
+                        ALTSNAP_DESKTOP_ACTIVE.load(Ordering::Relaxed),
                     );
-                    if wanted && hook.is_null() {
+                    let retry_ready = std::time::Instant::now() >= next_hook_retry;
+                    if wanted && hook.is_null() && retry_ready {
                         hook = SetWindowsHookExW(WH_MOUSE_LL, altsnap_mouse_proc, hmod, 0);
                         if hook.is_null() {
                             let err = GetLastError();
                             crate::platform::log_debug(&format!(
                                 "[altsnap] failed to install WH_MOUSE_LL hook: error {err}"
                             ));
+                            // A restricted desktop may deny the hook for a
+                            // long time. Retrying every 100ms would hammer
+                            // Win32 and grow debug.log without helping.
+                            next_hook_retry =
+                                std::time::Instant::now() + std::time::Duration::from_secs(3);
                         } else {
                             crate::platform::log_debug("[altsnap] WH_MOUSE_LL hook installed");
                         }
-                    } else if !wanted && !hook.is_null() {
-                        UnhookWindowsHookEx(hook);
-                        hook = std::ptr::null_mut();
-                        crate::platform::log_debug("[altsnap] WH_MOUSE_LL hook removed");
+                    } else if !wanted && !hook.is_null() && retry_ready {
+                        abandon_physical_drag();
+                        if UnhookWindowsHookEx(hook) != 0 {
+                            hook = std::ptr::null_mut();
+                            crate::platform::log_debug("[altsnap] WH_MOUSE_LL hook removed");
+                        } else {
+                            // Do not lose the hook handle after an OS failure:
+                            // retaining it lets the next timer tick retry
+                            // unhooking instead of registering duplicates.
+                            let err = GetLastError();
+                            if err == 1404
+                            /* ERROR_INVALID_HOOK_HANDLE */
+                            {
+                                hook = std::ptr::null_mut();
+                                crate::platform::log_debug(
+                                    "[altsnap] WH_MOUSE_LL hook was already removed by Windows",
+                                );
+                            } else {
+                                crate::platform::log_debug(&format!(
+                                    "[altsnap] WH_MOUSE_LL unhook deferred: error {err}"
+                                ));
+                                next_hook_retry =
+                                    std::time::Instant::now() + std::time::Duration::from_secs(3);
+                            }
+                        }
                     }
 
-                    let ret = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
-                    if ret <= 0 {
-                        break;
+                    if timer != 0 {
+                        let ret = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
+                        if ret <= 0 {
+                            break;
+                        }
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    } else {
+                        // If SetTimer failed, keep the hook thread responsive
+                        // to settings, shutdown and window messages without
+                        // spinning at 100% CPU or blocking in GetMessageW.
+                        let mut quit = false;
+                        while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 1) != 0 {
+                            if msg.message == 0x0012
+                            /* WM_QUIT */
+                            {
+                                quit = true;
+                                break;
+                            }
+                            TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                        if quit {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
                     }
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
                 }
 
-                KillTimer(std::ptr::null_mut(), TIMER_ID);
+                if timer != 0 {
+                    KillTimer(std::ptr::null_mut(), TIMER_ID);
+                }
+                abandon_physical_drag();
                 if !hook.is_null() {
-                    UnhookWindowsHookEx(hook);
-                    crate::platform::log_debug("[altsnap] WH_MOUSE_LL hook unhooked cleanly");
+                    if UnhookWindowsHookEx(hook) != 0 {
+                        crate::platform::log_debug("[altsnap] WH_MOUSE_LL hook unhooked cleanly");
+                    } else {
+                        crate::platform::log_debug(&format!(
+                            "[altsnap] WH_MOUSE_LL hook unload failed: error {}",
+                            GetLastError()
+                        ));
+                    }
                 }
+                HOOK_THREAD_ID.store(0, Ordering::SeqCst);
             }
         })
         .ok();

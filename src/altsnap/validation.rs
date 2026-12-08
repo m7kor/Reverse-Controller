@@ -88,6 +88,8 @@ mod tests {
         // Controller input never uses the hook: native actions handle it.
         assert!(!hook_should_handle(true, false));
         assert!(!hook_should_handle(true, true));
+        // Any injected mouse event, even from a DIFFERENT program, must be
+        // ignored to prevent a second drag or unexpected window movement.
         // Physical input is ignored by default so an installed AltSnap /
         // PowerToys keeps working, and handled only when opted in.
         assert!(!hook_should_handle(false, false));
@@ -98,12 +100,320 @@ mod tests {
     fn the_hook_is_only_installed_while_the_feature_is_on() {
         // The default is a physical-mouse opt-in, so the system-wide hook
         // must not be installed at all until the user asks for it.
-        assert!(!hook_wanted(true, false));
-        assert!(!hook_wanted(false, false));
+        assert!(!hook_wanted(true, false, true));
+        assert!(!hook_wanted(false, false, true));
         // Both switches on: the hook earns its keep.
-        assert!(hook_wanted(true, true));
+        assert!(hook_wanted(true, true, true));
         // The feature itself turned off: nothing to do.
-        assert!(!hook_wanted(false, true));
+        assert!(!hook_wanted(false, true, true));
+        // An opted-in physical mouse must not retain a system-wide hook
+        // while a game owns the pad or the engine was turned off.
+        assert!(!hook_wanted(true, true, false));
+    }
+
+    #[test]
+    fn removing_the_hook_mid_drag_clears_ownership_before_reenable() {
+        assert!(!IS_DRAGGING.load(Ordering::SeqCst));
+        let mode = MouseDragMode::Move {
+            hwnd: 0,
+            start_cursor: (200, 150),
+            start_window_rect: (100, 100, 400, 300),
+            borders: (0, 0, 0, 0),
+            work_area: (0, 0, 1920, 1080),
+            unmaximized: false,
+            last_pos: (100, 100),
+            other_windows: Vec::new(),
+        };
+        *ACTIVE_DRAG.lock().unwrap() = Some(mode);
+        IS_DRAGGING.store(true, Ordering::SeqCst);
+        assert!(take_physical_drag(), "a drag was in progress");
+        assert!(!IS_DRAGGING.load(Ordering::SeqCst));
+        assert!(ACTIVE_DRAG.lock().unwrap().is_none());
+        assert!(!take_physical_drag(), "cleanup can run again safely");
+    }
+
+    #[test]
+    fn real_win32_altsnap_move_and_snap_operate_on_an_isolated_hidden_window() {
+        // Exercise actual user32 geometry, not only the pure snapping math.
+        // The window is never shown, focused, or assigned a system-wide hook;
+        // no existing desktop window or cursor position is touched.
+        #[link(name = "user32")]
+        extern "system" {
+            fn CreateWindowExW(
+                ex_style: u32,
+                class: *const u16,
+                title: *const u16,
+                style: u32,
+                x: i32,
+                y: i32,
+                width: i32,
+                height: i32,
+                parent: HWND,
+                menu: *mut c_void,
+                module: *mut c_void,
+                param: *mut c_void,
+            ) -> HWND;
+            fn DestroyWindow(hwnd: HWND) -> BOOL;
+        }
+        struct HiddenTestWindow(HWND);
+        impl Drop for HiddenTestWindow {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let title: Vec<u16> = "AltSnap hidden geometry smoke test\0"
+            .encode_utf16()
+            .collect();
+        let (area_x, area_y, area_w, area_h) = crate::platform::work_area_at(200, 200);
+        let window = HiddenTestWindow(unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                0x8000_0000, // WS_POPUP; hidden until explicitly shown (never)
+                area_x + 100,
+                area_y + 100,
+                400,
+                300,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null_mut(),
+            )
+        });
+        assert!(
+            !window.0.is_null(),
+            "hidden Win32 test window must be created"
+        );
+        assert_eq!(unsafe { IsWindowVisible(window.0) }, 0);
+        let mut before = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(window.0, &mut before) }, 0);
+        assert_eq!(
+            window_rect_for_drag(window.0),
+            Some((
+                before.left,
+                before.top,
+                before.right - before.left,
+                before.bottom - before.top,
+            )),
+            "a normal window's drag origin must be in screen, not taskbar/workspace coordinates"
+        );
+        move_window_relative(window.0, 75, 40, 0, false, false);
+        let mut moved = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(window.0, &mut moved) }, 0);
+        assert_eq!((moved.left, moved.top), (before.left + 75, before.top + 40));
+
+        resize_window_relative(window.0, 50, 35, ResizeQuadrant::BottomRight, 0, false);
+        let mut resized = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(window.0, &mut resized) }, 0);
+        assert_eq!((resized.left, resized.top), (moved.left, moved.top));
+        assert_eq!(resized.right - resized.left, moved.right - moved.left + 50);
+        assert_eq!(resized.bottom - resized.top, moved.bottom - moved.top + 35);
+
+        snap_window(window.0, SnapQuadrant::LeftHalf);
+        let mut snapped = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(window.0, &mut snapped) }, 0);
+        let borders = window_borders(window.0);
+        assert_eq!(snapped.left + borders.0, area_x);
+        assert_eq!(snapped.top + borders.1, area_y);
+        assert_eq!(
+            snapped.right - snapped.left - borders.0 - borders.2,
+            area_w / 2
+        );
+        assert_eq!(snapped.bottom - snapped.top - borders.1 - borders.3, area_h);
+        assert_eq!(unsafe { IsWindowVisible(window.0) }, 0);
+    }
+
+    #[test]
+    fn window_drag_rect_follows_native_screen_coords_for_standard_overlapped_window() {
+        #[link(name = "user32")]
+        extern "system" {
+            fn CreateWindowExW(
+                ex_style: u32,
+                class: *const u16,
+                title: *const u16,
+                style: u32,
+                x: i32,
+                y: i32,
+                width: i32,
+                height: i32,
+                parent: HWND,
+                menu: *mut c_void,
+                module: *mut c_void,
+                param: *mut c_void,
+            ) -> HWND;
+            fn DestroyWindow(hwnd: HWND) -> BOOL;
+        }
+        struct HiddenWindow(HWND);
+        impl Drop for HiddenWindow {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+        let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
+        let title = "AltSnap overlapped workspace regression\0"
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        let (wa_x, wa_y, _, _) = crate::platform::work_area_at(200, 200);
+        let window = HiddenWindow(unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                0x00CF_0000, // WS_OVERLAPPEDWINDOW (non-popup)
+                wa_x + 70,
+                wa_y + 80,
+                480,
+                340,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null_mut(),
+            )
+        });
+        assert!(!window.0.is_null());
+        let mut rect = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(window.0, &mut rect) }, 0);
+        assert_eq!(unsafe { IsWindowVisible(window.0) }, 0);
+        assert_eq!(
+            window_rect_for_drag(window.0),
+            Some((
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            ))
+        );
+        // Target geometry is computed from the current screen rectangle,
+        // regardless of where Windows placed the taskbar or workspace origin.
+        move_window_relative(window.0, -33, 47, 0, false, false);
+        let mut after = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(window.0, &mut after) }, 0);
+        assert_eq!((after.left, after.top), (rect.left - 33, rect.top + 47));
+        assert_eq!(unsafe { IsWindowVisible(window.0) }, 0);
+    }
+
+    #[test]
+    fn native_pin_and_roll_restore_original_window_state_without_touching_desktop() {
+        #[link(name = "user32")]
+        extern "system" {
+            fn CreateWindowExW(
+                ex_style: u32,
+                class: *const u16,
+                title: *const u16,
+                style: u32,
+                x: i32,
+                y: i32,
+                width: i32,
+                height: i32,
+                parent: HWND,
+                menu: *mut c_void,
+                module: *mut c_void,
+                param: *mut c_void,
+            ) -> HWND;
+            fn DestroyWindow(hwnd: HWND) -> BOOL;
+        }
+        struct HiddenWindow(HWND);
+        impl Drop for HiddenWindow {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+        let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
+        let title = "AltSnap hidden pin and roll test\0"
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        let window = HiddenWindow(unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                0x00CF_0000, // WS_OVERLAPPEDWINDOW, initially hidden
+                100,
+                120,
+                450,
+                320,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null_mut(),
+            )
+        });
+        assert!(!window.0.is_null());
+        assert_eq!(unsafe { IsWindowVisible(window.0) }, 0);
+
+        let mut initial = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(window.0, &mut initial) }, 0);
+        assert_eq!(window_pos_async_flag(window.0), 0);
+        let pin_reported = toggle_topmost(window.0);
+        // SetWindowPos may acknowledge the request before the topmost bit
+        // becomes observable. Observe the *native* result within a finite
+        // deadline instead of relying on the enqueue/commit timing.
+        let pin_observed = (0..100).any(|_| {
+            if unsafe { GetWindowLongPtrW(window.0, GWL_EXSTYLE) } as usize & WS_EX_TOPMOST != 0 {
+                true
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                false
+            }
+        });
+        // Windows occasionally accepts a topmost request for a background,
+        // hidden HWND without granting the corresponding Z-order change.
+        // The meaningful invariant is never to falsely report that it worked.
+        assert_eq!(
+            pin_reported, pin_observed,
+            "reported pin state must equal the native state"
+        );
+        if pin_observed {
+            assert!(!toggle_topmost(window.0));
+            let unpin_observed = (0..100).any(|_| {
+                if unsafe { GetWindowLongPtrW(window.0, GWL_EXSTYLE) } as usize & WS_EX_TOPMOST == 0
+                {
+                    true
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    false
+                }
+            });
+            assert!(
+                unpin_observed,
+                "Win32 never applied the native unpin request"
+            );
+        }
+
+        toggle_roll_up(window.0);
+        let mut rolled = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(window.0, &mut rolled) }, 0);
+        // The OS can clamp a 32px request to the HWND's minimum tracking
+        // size (39px on the local Windows theme); the meaningful guarantee
+        // is a compact titlebar state and a reversible original height.
+        let rolled_h = rolled.bottom - rolled.top;
+        assert!(rolled_h >= 32, "Windows must not make an invalid frame");
+        assert!(
+            rolled_h <= 80 && rolled_h < initial.bottom - initial.top,
+            "roll must still collapse the window to roughly its titlebar"
+        );
+        assert_eq!(
+            ROLLED_WINDOWS
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|map| map.get(&(window.0 as usize)))
+                .copied(),
+            Some(initial.bottom - initial.top)
+        );
+
+        toggle_roll_up(window.0);
+        let mut restored = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(window.0, &mut restored) }, 0);
+        assert_eq!(restored.bottom - restored.top, initial.bottom - initial.top);
+        assert_eq!(unsafe { IsWindowVisible(window.0) }, 0);
+        assert!(!ROLLED_WINDOWS
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|map| map.contains_key(&(window.0 as usize))));
     }
 
     #[test]
