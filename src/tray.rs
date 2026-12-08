@@ -29,6 +29,7 @@ const WM_DESTROY: u32 = 0x0002;
 const WM_QUIT: u32 = 0x0012;
 const PM_REMOVE: u32 = 0x0001;
 const WM_COMMAND: u32 = 0x0111;
+const WM_DEVICECHANGE: u32 = 0x0219;
 const WM_CLOSE: u32 = 0x0010;
 const WM_NULL: u32 = 0x0000;
 const WM_CONTEXTMENU: u32 = 0x007B;
@@ -473,6 +474,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
     }
 
     match msg {
+        WM_DEVICECHANGE => {
+            // A newly connected DirectInput/HID controller needs an immediate
+            // WinMM scan. Do not poll WinMM continuously while no pad exists:
+            // some drivers leak DirectInput calibration registry handles.
+            if matches!(w as u32, 0x0007 | 0x8000 | 0x8004) {
+                crate::gamepads::note_device_change();
+            }
+            0
+        }
         CBTRAY => {
             // Tray callback: low word of lParam is the mouse event.
             let ev = (l & 0xFFFF) as u32;

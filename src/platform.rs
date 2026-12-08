@@ -7,6 +7,19 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
+mod overlay;
+mod registry;
+#[cfg(test)]
+use overlay::to_physical;
+pub use overlay::*;
+use overlay::{find_target_hwnd, DwmSetWindowAttribute};
+pub use registry::*;
+#[cfg(test)]
+use registry::{
+    decode_nav_backup, encode_nav_backup, reg_delete_value, reg_read_dword, reg_read_string,
+    reg_write_dword, reg_write_string, NavBackup,
+};
+
 type HWND = *mut c_void;
 type HANDLE = *mut c_void;
 type HKEY = *mut c_void;
@@ -876,11 +889,7 @@ fn point_is_text_field(pt: POINT, was_ibeam: bool) -> bool {
     // 7. Cursor shape fallback:
     // If user clicked inside an application window (not shell, not taskbar, not file list,
     // and not rejected by UIA as button/label) and cursor at click was I-beam, it is a text input.
-    if was_ibeam || is_cursor_ibeam() {
-        return true;
-    }
-
-    false
+    was_ibeam || is_cursor_ibeam()
 }
 
 fn window_class_at(pt: POINT) -> Option<String> {
@@ -908,6 +917,17 @@ pub fn take_text_click() -> bool {
     }
     classify_pending_click();
     CLICK_IN_TEXT.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Invalidate a text-click edge when desktop control is paused or disabled.
+/// It must not reappear later as an automatic keyboard show after fullscreen
+/// transitions, even if the click was still pending classification.
+pub fn discard_pending_text_click() {
+    CLICK_IN_TEXT.store(false, std::sync::atomic::Ordering::SeqCst);
+    CLICK_WAS_IBEAM.store(false, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut pending) = PENDING_CLICK.lock() {
+        pending.take();
+    }
 }
 
 #[repr(C)]
@@ -1054,322 +1074,6 @@ pub fn move_window_at_cursor(dx: i32, dy: i32) {
             );
             crate::win32::set_cursor_pos(pt.x + dx, pt.y + dy);
         }
-    }
-}
-
-fn find_target_hwnd(title: &str) -> HWND {
-    let is_overlay_query = title == "CCVKbd" || title == "Reverse Controller Keyboard";
-    if is_overlay_query {
-        let h = overlay_hwnd() as HWND;
-        if !h.is_null() && unsafe { IsWindow(h) != 0 } {
-            return h;
-        }
-    }
-    let wide = to_wide(title);
-    let mut hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
-    if hwnd.is_null() && is_overlay_query {
-        let alt_title = if title == "CCVKbd" {
-            "Reverse Controller Keyboard"
-        } else {
-            "CCVKbd"
-        };
-        let alt = to_wide(alt_title);
-        hwnd = unsafe { FindWindowW(std::ptr::null(), alt.as_ptr()) };
-    }
-    if !hwnd.is_null() && is_overlay_query {
-        note_overlay(hwnd as usize);
-    }
-    hwnd
-}
-
-/// Move/resize the overlay so it hugs the content and sits at the bottom centre
-/// of the screen. Returns true when the HWND was found.
-pub fn place_window(title: &str, x: i32, y: i32, w: i32, h: i32) -> bool {
-    unsafe {
-        let hwnd = find_target_hwnd(title);
-        if hwnd.is_null() {
-            return false;
-        }
-        let cur_parent = GetWindowLongPtrW(hwnd, -8 /* GWLP_HWNDPARENT */);
-        if cur_parent != 0 {
-            SetWindowLongPtrW(hwnd, -8, 0);
-        }
-        SetWindowPos(
-            hwnd,
-            (-1isize) as HWND,
-            x,
-            y,
-            w,
-            h,
-            SWP_NOACTIVATE | async_flag(hwnd),
-        );
-        true
-    }
-}
-
-/// Convert a length in logical points to physical pixels.
-fn to_physical(value: i32, scale: f32) -> i32 {
-    (value as f32 * scale).round() as i32
-}
-
-/// Place a window at a logical position and size.
-///
-/// The overlay is laid out in logical points, the unit egui works in, but
-/// `SetWindowPos` takes physical pixels. The position and size are
-/// converted here so the overlay ends up where it was designed to be on a
-/// display that is not at 100%.
-///
-/// `scale` is the factor of the monitor the window belongs to; it is 1.0 at
-/// 96 DPI.
-pub fn place_window_logical(title: &str, scale: f32, x: i32, y: i32, w: i32, h: i32) -> bool {
-    place_window(
-        title,
-        to_physical(x, scale),
-        to_physical(y, scale),
-        to_physical(w, scale),
-        to_physical(h, scale),
-    )
-}
-
-/// Move the overlay without touching its size.
-///
-/// `SetWindowPos` is *not* a no-op for size unless `SWP_NOSIZE` is passed: a
-/// plain call resizes the window, which makes winit re-run its layout and the
-/// keyboard visibly stutters while being dragged.
-pub fn move_window(title: &str, x: i32, y: i32) -> bool {
-    unsafe {
-        let hwnd = find_target_hwnd(title);
-        if hwnd.is_null() {
-            return false;
-        }
-        let is_hidden = x < -2000 || y < -2000;
-        let (insert_after, flags) = if is_hidden {
-            (
-                std::ptr::null_mut(),
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | async_flag(hwnd),
-            )
-        } else {
-            (
-                (-1isize) as HWND,
-                SWP_NOSIZE | SWP_NOACTIVATE | async_flag(hwnd),
-            )
-        };
-        SetWindowPos(hwnd, insert_after, x, y, 0, 0, flags);
-        true
-    }
-}
-
-/// Reassert topmost without activation. Protected shell UI additionally needs
-/// a signed, securely installed UIAccess build; topmost alone cannot promise it.
-pub fn bring_to_top(title: &str) -> bool {
-    unsafe {
-        let hwnd = find_target_hwnd(title);
-        if hwnd.is_null() {
-            return false;
-        }
-        let cur_parent = GetWindowLongPtrW(hwnd, -8 /* GWLP_HWNDPARENT */);
-        if cur_parent != 0 {
-            SetWindowLongPtrW(hwnd, -8, 0);
-        }
-        SetWindowPos(
-            hwnd,
-            (-1isize) as HWND,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | async_flag(hwnd),
-        ) != 0
-    }
-}
-
-/// Is the foreground window covering its entire monitor?
-///
-/// This is the exact test the original .NET app used (`SystemActiveWindowMonitor
-/// .GetIsFullScreen`): compare the foreground window rect against the rect of the
-/// monitor it sits on. It is what lets the keyboard appear over full-screen games,
-/// where no Win32 edit control or caret exists to detect.
-pub fn is_fullscreen() -> bool {
-    unsafe {
-        let w = GetForegroundWindow();
-        if w.is_null() {
-            return false;
-        }
-
-        let ov = overlay_hwnd() as HWND;
-        if !ov.is_null() && w == ov {
-            return false;
-        }
-
-        // Ignore desktop background, taskbar shells, Start Menu, Settings, and UWP app frames
-        let mut class_buf = [0u16; 64];
-        let class_len = GetClassNameW(w, class_buf.as_mut_ptr(), class_buf.len() as i32);
-        if class_len > 0 {
-            let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
-            if class_name == "Progman"
-                || class_name == "WorkerW"
-                || class_name == "Shell_TrayWnd"
-                || class_name == "Shell_SecondaryTrayWnd"
-                || class_name == "Windows.UI.Core.CoreWindow"
-                || class_name == "ApplicationFrameWindow"
-                || class_name == "Xaml_WindowedPopupClass"
-                || class_name == "TopLevelWindowForOverflowXamlIsland"
-                || class_name.starts_with("Windows.UI.")
-            {
-                return false;
-            }
-        }
-
-        // Check window title: Reverse Controller's own windows (Settings, etc.) are never fullscreen games
-        #[link(name = "user32")]
-        extern "system" {
-            fn GetWindowTextW(hWnd: HWND, lpString: *mut u16, nMaxCount: i32) -> i32;
-        }
-
-        // Known Windows system, shell, and Settings processes are never fullscreen games
-        if let Some(exe) = foreground_process_name() {
-            let exe_lower = exe.to_lowercase();
-            if exe_lower == "explorer.exe"
-                || exe_lower == "systemsettings.exe"
-                || exe_lower == "startmenuexperiencehost.exe"
-                || exe_lower == "searchhost.exe"
-                || exe_lower == "shellexperiencehost.exe"
-                || exe_lower == "textinputhost.exe"
-                || exe_lower == "applicationframehost.exe"
-                || exe_lower == "lockapp.exe"
-                || exe_lower == "reversecontroller.exe"
-                || exe_lower == "reverse-controller.exe"
-            {
-                return false;
-            }
-        }
-
-        let mut rc: RECT = std::mem::zeroed();
-        if GetWindowRect(w, &mut rc) == 0 {
-            return false;
-        }
-        // MONITOR_DEFAULTTONEAREST
-        let mon = MonitorFromWindow(w, 2);
-        if mon.is_null() {
-            return false;
-        }
-        let mut mi: MONITORINFO = std::mem::zeroed();
-        mi.cbSize = std::mem::size_of::<MONITORINFO>() as DWORD;
-        if GetMonitorInfoW(mon, &mut mi) == 0 {
-            return false;
-        }
-        let m = mi.rcMonitor;
-        (rc.right - rc.left) == (m.right - m.left)
-            && (rc.bottom - rc.top) == (m.bottom - m.top)
-            && rc.top == m.top
-            && rc.left == m.left
-    }
-}
-
-/// eframe does not honour `ViewportCommand::Visible` on the native Windows
-/// window, so show/hide is driven directly through Win32. Returns true when
-/// the window was found (and therefore the style/visibility was applied).
-pub fn set_window_visible(title: &str, visible: bool) -> bool {
-    unsafe {
-        let hwnd = find_target_hwnd(title);
-        if hwnd.is_null() {
-            return false;
-        }
-        let cmd = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
-        if async_flag(hwnd) != 0 {
-            ShowWindowAsync(hwnd, cmd);
-        } else {
-            ShowWindow(hwnd, cmd);
-        }
-        if visible {
-            let cur_parent = GetWindowLongPtrW(hwnd, -8 /* GWLP_HWNDPARENT */);
-            if cur_parent != 0 {
-                SetWindowLongPtrW(hwnd, -8, 0);
-            }
-            SetWindowPos(
-                hwnd,
-                (-1isize) as HWND,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-            InvalidateRect(hwnd, std::ptr::null(), 0);
-        }
-        true
-    }
-}
-
-#[link(name = "dwmapi")]
-extern "system" {
-    fn DwmSetWindowAttribute(
-        hwnd: HWND,
-        dwAttribute: DWORD,
-        pvAttribute: *const c_void,
-        cbAttribute: DWORD,
-    ) -> i32;
-}
-
-/// Force a window (found by exact title) to be a topmost, tool, no-activate
-/// overlay so clicking its keys never steals focus from the target app.
-pub fn enforce_overlay_style(title: &str, backdrop: bool) -> bool {
-    unsafe {
-        let hwnd = find_target_hwnd(title);
-        if hwnd.is_null() {
-            return false;
-        }
-        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        // Clear WS_EX_APPWINDOW (0x0004_0000) so the overlay window never leaks into the Windows taskbar or alt-tab thumbnails!
-        const WS_EX_APPWINDOW: isize = 0x0004_0000;
-        let want = (style & !WS_EX_APPWINDOW) | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        if want != style {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
-            const SWP_FRAMECHANGED: u32 = 0x0020;
-            const SWP_NOMOVE: u32 = 0x0002;
-            const SWP_NOSIZE: u32 = 0x0001;
-            const SWP_NOACTIVATE: u32 = 0x0010;
-            SetWindowPos(
-                hwnd,
-                (-1isize) as HWND,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
-            );
-        }
-        let cur_parent = GetWindowLongPtrW(hwnd, -8 /* GWLP_HWNDPARENT */);
-        if cur_parent != 0 {
-            SetWindowLongPtrW(hwnd, -8, 0);
-        }
-        // Enable Windows 11 immersive dark mode and rounded corner preference
-        let dark_mode: BOOL = 1;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            20, // DWMWA_USE_IMMERSIVE_DARK_MODE
-            &dark_mode as *const _ as *const c_void,
-            std::mem::size_of::<BOOL>() as DWORD,
-        );
-        // The keyboard is a rounded acrylic panel. The radial menu is round, so
-        // it gets neither a backdrop nor window corners: either would paint a
-        // grey square behind the circle.
-        let corner_round: u32 = if backdrop { 2 } else { 1 }; // DWMWCP_ROUND / DONOTROUND
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            33, // DWMWA_WINDOW_CORNER_PREFERENCE
-            &corner_round as *const _ as *const c_void,
-            std::mem::size_of::<u32>() as DWORD,
-        );
-        // DWMWA_SYSTEMBACKDROP_TYPE = 38: DWMSBT_TRANSIENTWINDOW (acrylic) = 3, DWMSBT_NONE = 1
-        let backdrop_type: u32 = if backdrop { 3 } else { 1 };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            38, // DWMWA_SYSTEMBACKDROP_TYPE
-            &backdrop_type as *const _ as *const c_void,
-            std::mem::size_of::<u32>() as DWORD,
-        );
-        true
     }
 }
 
@@ -1834,23 +1538,78 @@ extern "system" {
 /// it without a `FindWindow` call on every keystroke.
 static OVERLAY_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Handle of the overlay window (looked up lazily by title).
+const OVERLAY_ID_PROPERTY: &str = "ReverseController.NativeOverlayIdentity";
+#[link(name = "user32")]
+extern "system" {
+    fn SetPropW(hwnd: HWND, name: *const u16, data: HANDLE) -> BOOL;
+    fn GetPropW(hwnd: HWND, name: *const u16) -> HANDLE;
+}
+
+fn is_our_overlay_window(hwnd: HWND) -> bool {
+    if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
+        return false;
+    }
+    let mut owner_pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut owner_pid) };
+    if owner_pid != std::process::id() {
+        return false;
+    }
+    // Win32 GetWindowTextW on another thread of *our own* process sends a
+    // synchronous message. During a show/hide that thread may be waiting for
+    // VISIBILITY_LOCK, deadlocking the request. Native window properties can
+    // be read without sending a window-procedure message. They also disappear
+    // automatically when Windows destroys and later reuses an HWND.
+    unsafe { GetPropW(hwnd, to_wide(OVERLAY_ID_PROPERTY).as_ptr()) as usize == 1 }
+}
+
+/// Called only from the native eframe creator's window thread, *after* its
+/// HWND exists. This is the sole place where a title lookup is permitted.
+/// No external thread is allowed to select an arbitrary window by title.
+pub fn register_native_overlay() -> bool {
+    unsafe {
+        let title = to_wide("CCVKbd");
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if hwnd.is_null() || IsWindow(hwnd) == 0 {
+            return false;
+        }
+        let mut owner_pid = 0;
+        let owner_thread = GetWindowThreadProcessId(hwnd, &mut owner_pid);
+        if owner_pid != std::process::id() || owner_thread != GetCurrentThreadId() {
+            return false;
+        }
+        if SetPropW(
+            hwnd,
+            to_wide(OVERLAY_ID_PROPERTY).as_ptr(),
+            1usize as HANDLE,
+        ) == 0
+        {
+            return false;
+        }
+        OVERLAY_HWND.store(hwnd as usize, std::sync::atomic::Ordering::SeqCst);
+        true
+    }
+}
+
+/// Handle of the registered native overlay (never a foreign same-title HWND).
 pub fn overlay_hwnd() -> usize {
     let cached = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst);
-    if cached != 0 && unsafe { IsWindow(cached as HWND) != 0 } {
+    if is_our_overlay_window(cached as HWND) {
         return cached;
     }
-    let wide = to_wide("CCVKbd");
-    let h = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) as usize };
-    if h != 0 {
-        OVERLAY_HWND.store(h, std::sync::atomic::Ordering::SeqCst);
-    }
-    h
+    // Clear the invalid cache only if no other thread has installed a newer
+    // HWND in the meantime.
+    let _ = OVERLAY_HWND.compare_exchange(
+        cached,
+        0,
+        std::sync::atomic::Ordering::SeqCst,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    0
 }
 
 /// Record the overlay's real handle so focus bookkeeping can skip it.
 pub fn note_overlay(hwnd: usize) {
-    if hwnd != 0 {
+    if is_our_overlay_window(hwnd as HWND) {
         OVERLAY_HWND.store(hwnd, std::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -2213,399 +1972,6 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Disables Windows built-in XAML/UWP Gamepad-to-VirtualKey navigation
-/// (`ControllerProcessor\ControllerToVKMapping`).
-///
-/// By default in Windows 10/11, the OS intercepts XInput gamepads inside the Start Menu,
-/// Windows Settings, and UWP apps, which hides the mouse cursor and forces
-/// directional arrow navigation with a thick white focus rectangle.
-/// Setting `Enabled` = 0 ensures full mouse cursor control is always available everywhere.
-/// The key that holds the gamepad-to-keyboard mapping setting.
-const GAMEPAD_NAV_SUBKEY: &str =
-    "SOFTWARE\\Microsoft\\Input\\Settings\\ControllerProcessor\\ControllerToVKMapping";
-/// Where the app remembers the value it replaced, so it can be put back.
-const GAMEPAD_NAV_BACKUP_KEY: &str = "Software\\ControllerCompanionRust";
-const GAMEPAD_NAV_BACKUP_VALUE: &str = "GamepadNavigationPrevious";
-static NAVIGATION_CHANGED_HERE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-pub fn navigation_changed_here() -> bool {
-    NAVIGATION_CHANGED_HERE.load(std::sync::atomic::Ordering::SeqCst)
-}
-
-/// Open a key in the current user's registry for reading.
-fn reg_open_for_read(subkey: &str) -> Option<HKEY> {
-    const KEY_READ: DWORD = 0x20019;
-    unsafe {
-        let mut hkey: HKEY = std::ptr::null_mut();
-        let path = to_wide(subkey);
-        if RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut hkey) != ERROR_SUCCESS
-            || hkey.is_null()
-        {
-            return None;
-        }
-        Some(hkey)
-    }
-}
-
-/// Missing registry data is different from inaccessible or malformed data.
-/// Treating either error as "not present" would overwrite a user's setting.
-fn reg_open_for_read_checked(subkey: &str) -> Result<Option<HKEY>, String> {
-    const KEY_READ: DWORD = 0x20019;
-    let mut key: HKEY = std::ptr::null_mut();
-    let path = to_wide(subkey);
-    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut key) };
-    match status {
-        ERROR_SUCCESS if !key.is_null() => Ok(Some(key)),
-        2 | 3 => Ok(None), // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND
-        status => Err(format!(
-            "could not open registry key {subkey}: Windows error {status}"
-        )),
-    }
-}
-
-/// Open (and create if needed) a key in the current user's registry for writing.
-fn reg_open_for_write(subkey: &str) -> Option<HKEY> {
-    unsafe {
-        let mut hkey: HKEY = std::ptr::null_mut();
-        let path = to_wide(subkey);
-        let status = RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            path.as_ptr(),
-            0,
-            std::ptr::null_mut(),
-            0,
-            KEY_WRITE,
-            std::ptr::null_mut(),
-            &mut hkey,
-            std::ptr::null_mut(),
-        );
-        if status != ERROR_SUCCESS || hkey.is_null() {
-            return None;
-        }
-        Some(hkey)
-    }
-}
-
-/// Read a DWORD from the current user's registry, if it is there.
-fn reg_read_dword(subkey: &str, value: &str) -> Option<u32> {
-    let hkey = reg_open_for_read(subkey)?;
-    let name = to_wide(value);
-    let mut kind: DWORD = 0;
-    let mut size: DWORD = 4;
-    let mut data: u32 = 0;
-    unsafe {
-        let status = RegQueryValueExW(
-            hkey,
-            name.as_ptr(),
-            std::ptr::null_mut(),
-            &mut kind,
-            &mut data as *mut u32 as *mut u8,
-            &mut size,
-        );
-        RegCloseKey(hkey);
-        if status != ERROR_SUCCESS || kind != REG_DWORD {
-            return None;
-        }
-    }
-    Some(data)
-}
-
-fn reg_read_dword_checked(subkey: &str, value: &str) -> Result<Option<u32>, String> {
-    let Some(key) = reg_open_for_read_checked(subkey)? else {
-        return Ok(None);
-    };
-    let mut kind = 0;
-    let mut size = 4;
-    let mut data = 0u32;
-    let name = to_wide(value);
-    let status = unsafe {
-        let status = RegQueryValueExW(
-            key,
-            name.as_ptr(),
-            std::ptr::null_mut(),
-            &mut kind,
-            &mut data as *mut u32 as *mut u8,
-            &mut size,
-        );
-        RegCloseKey(key);
-        status
-    };
-    match status {
-        ERROR_SUCCESS if kind == REG_DWORD && size == 4 => Ok(Some(data)),
-        2 => Ok(None),
-        ERROR_SUCCESS => Err(format!(
-            "registry value {subkey}\\{value} has an unexpected type"
-        )),
-        status => Err(format!(
-            "could not read registry value {subkey}\\{value}: Windows error {status}"
-        )),
-    }
-}
-
-/// Write a DWORD to the current user's registry.
-fn reg_write_dword(subkey: &str, value: &str, data: u32) -> bool {
-    let Some(hkey) = reg_open_for_write(subkey) else {
-        return false;
-    };
-    let name = to_wide(value);
-    unsafe {
-        let written = RegSetValueExW(
-            hkey,
-            name.as_ptr(),
-            0,
-            REG_DWORD,
-            &data as *const u32 as *const u8,
-            4,
-        );
-        RegCloseKey(hkey);
-        written == ERROR_SUCCESS
-    }
-}
-
-/// Store a short string in the current user's registry.
-fn reg_write_string(subkey: &str, value: &str, text: &str) -> bool {
-    let Some(hkey) = reg_open_for_write(subkey) else {
-        return false;
-    };
-    let name = to_wide(value);
-    // REG_SZ holds UTF-16 code units, NUL terminated.
-    let mut units: Vec<u16> = text.encode_utf16().collect();
-    units.push(0);
-    let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-    unsafe {
-        let written = RegSetValueExW(
-            hkey,
-            name.as_ptr(),
-            0,
-            REG_SZ,
-            bytes.as_ptr(),
-            bytes.len() as DWORD,
-        );
-        RegCloseKey(hkey);
-        written == ERROR_SUCCESS
-    }
-}
-
-/// Read a string from the current user's registry, if it is there.
-fn reg_read_string(subkey: &str, value: &str) -> Option<String> {
-    let hkey = reg_open_for_read(subkey)?;
-    let name = to_wide(value);
-    let mut kind: DWORD = 0;
-    let mut size: DWORD = 512;
-    let mut buf = [0u8; 512];
-    unsafe {
-        let status = RegQueryValueExW(
-            hkey,
-            name.as_ptr(),
-            std::ptr::null_mut(),
-            &mut kind,
-            buf.as_mut_ptr(),
-            &mut size,
-        );
-        RegCloseKey(hkey);
-        if status != ERROR_SUCCESS || kind != REG_SZ {
-            return None;
-        }
-    }
-    // REG_SZ is UTF-16LE, NUL terminated.
-    let mut units: Vec<u16> = Vec::with_capacity(size as usize / 2);
-    let mut offset = 0usize;
-    while offset + 1 < size as usize {
-        units.push(u16::from_le_bytes([buf[offset], buf[offset + 1]]));
-        offset += 2;
-    }
-    let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
-    units.truncate(end);
-    Some(String::from_utf16_lossy(&units))
-}
-
-fn reg_read_string_checked(subkey: &str, value: &str) -> Result<Option<String>, String> {
-    let Some(key) = reg_open_for_read_checked(subkey)? else {
-        return Ok(None);
-    };
-    let name = to_wide(value);
-    let mut kind = 0;
-    let mut size: DWORD = 512;
-    let mut buf = [0u8; 512];
-    let status = unsafe {
-        let status = RegQueryValueExW(
-            key,
-            name.as_ptr(),
-            std::ptr::null_mut(),
-            &mut kind,
-            buf.as_mut_ptr(),
-            &mut size,
-        );
-        RegCloseKey(key);
-        status
-    };
-    match status {
-        2 => Ok(None),
-        ERROR_SUCCESS if kind == REG_SZ && size <= 512 && size.is_multiple_of(2) => {
-            let mut words: Vec<u16> = buf[..size as usize]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|b| u16::from_le_bytes([b[0], b[1]]))
-                .collect();
-            words.truncate(words.iter().position(|&c| c == 0).unwrap_or(words.len()));
-            String::from_utf16(&words)
-                .map(Some)
-                .map_err(|error| format!("invalid registry text in {subkey}\\{value}: {error}"))
-        }
-        ERROR_SUCCESS => Err(format!(
-            "registry value {subkey}\\{value} has an unexpected type"
-        )),
-        status => Err(format!(
-            "could not read registry value {subkey}\\{value}: Windows error {status}"
-        )),
-    }
-}
-
-fn reg_delete_value_checked(subkey: &str, value: &str) -> Result<(), String> {
-    const KEY_SET_VALUE: DWORD = 0x0002;
-    let mut key: HKEY = std::ptr::null_mut();
-    let path = to_wide(subkey);
-    let status =
-        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_SET_VALUE, &mut key) };
-    match status {
-        2 | 3 => return Ok(()),
-        ERROR_SUCCESS if !key.is_null() => {}
-        other => {
-            return Err(format!(
-                "could not open registry key {subkey} for deletion: Windows error {other}"
-            ))
-        }
-    }
-    let name = to_wide(value);
-    let status = unsafe {
-        let status = RegDeleteValueW(key, name.as_ptr());
-        RegCloseKey(key);
-        status
-    };
-    match status {
-        ERROR_SUCCESS | 2 => Ok(()),
-        other => Err(format!(
-            "could not delete registry value {subkey}\\{value}: Windows error {other}"
-        )),
-    }
-}
-
-/// Delete a value from the current user's registry.
-fn reg_delete_value(subkey: &str, value: &str) -> bool {
-    let Some(hkey) = reg_open_for_write(subkey) else {
-        return false;
-    };
-    let name = to_wide(value);
-    unsafe {
-        let deleted = RegDeleteValueW(hkey, name.as_ptr());
-        RegCloseKey(hkey);
-        deleted == ERROR_SUCCESS
-    }
-}
-
-/// What the gamepad-navigation setting was before this app changed it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NavBackup {
-    /// The value was not there; restoring means removing it again.
-    Absent,
-    /// The value was there; restoring means writing it back.
-    Value(u32),
-}
-
-fn encode_nav_backup(backup: NavBackup) -> String {
-    match backup {
-        NavBackup::Absent => String::new(),
-        NavBackup::Value(value) => value.to_string(),
-    }
-}
-
-fn decode_nav_backup(text: &str) -> Result<NavBackup, String> {
-    if text.is_empty() {
-        Ok(NavBackup::Absent)
-    } else {
-        text.parse::<u32>()
-            .map(NavBackup::Value)
-            .map_err(|_| "saved gamepad navigation setting is invalid; preserving it".to_string())
-    }
-}
-
-/// Disable Windows built-in XAML/UWP Gamepad-to-VirtualKey navigation
-/// (`ControllerProcessor\ControllerToVKMapping`).
-///
-/// By default in Windows 10/11, the OS intercepts XInput gamepads inside the
-/// Start Menu, Windows Settings, and UWP apps, which hides the mouse cursor
-/// and forces directional arrow navigation with a thick white focus
-/// rectangle. Setting `Enabled` = 0 ensures full mouse cursor control is
-/// always available everywhere.
-///
-/// Two things this deliberately does not do:
-///
-/// - It only writes the current user's key. The mapping is a per-user input
-///   preference; writing it under HKLM would change it for every account on
-///   the machine, including accounts that never run this app.
-/// - It remembers the value it replaced and puts it back when the app stops
-///   or is uninstalled. Leaving a system setting turned off forever is not
-///   something the user can undo from the app.
-pub fn disable_windows_gamepad_navigation() -> Result<(), String> {
-    // Remember the value that was there before, but only once: a later run
-    // must not overwrite the backup with the value this app set itself.
-    if let Some(previous) =
-        reg_read_string_checked(GAMEPAD_NAV_BACKUP_KEY, GAMEPAD_NAV_BACKUP_VALUE)?
-    {
-        decode_nav_backup(&previous)?;
-    } else {
-        let backup = match reg_read_dword_checked(GAMEPAD_NAV_SUBKEY, "Enabled")? {
-            Some(value) => NavBackup::Value(value),
-            None => NavBackup::Absent,
-        };
-        if !reg_write_string(
-            GAMEPAD_NAV_BACKUP_KEY,
-            GAMEPAD_NAV_BACKUP_VALUE,
-            &encode_nav_backup(backup),
-        ) {
-            return Err(
-                "could not save original gamepad navigation setting; leaving Windows unchanged"
-                    .into(),
-            );
-        }
-    }
-    if !reg_write_dword(GAMEPAD_NAV_SUBKEY, "Enabled", 0) {
-        return Err("could not disable Windows gamepad navigation".into());
-    }
-    NAVIGATION_CHANGED_HERE.store(true, std::sync::atomic::Ordering::SeqCst);
-    Ok(())
-}
-
-/// Put the gamepad-navigation setting back the way it was found.
-///
-/// Safe to call when the setting was never changed: without a stored backup
-/// there is nothing to restore.
-pub fn restore_windows_gamepad_navigation_checked() -> Result<(), String> {
-    let Some(previous) = reg_read_string_checked(GAMEPAD_NAV_BACKUP_KEY, GAMEPAD_NAV_BACKUP_VALUE)?
-    else {
-        return Ok(());
-    };
-    let restored = match decode_nav_backup(&previous)? {
-        NavBackup::Absent => reg_delete_value_checked(GAMEPAD_NAV_SUBKEY, "Enabled"),
-        NavBackup::Value(value) if reg_write_dword(GAMEPAD_NAV_SUBKEY, "Enabled", value) => Ok(()),
-        NavBackup::Value(_) => Err("could not restore original gamepad navigation value".into()),
-    };
-    restored?; // Keep recovery data after a failed restore.
-    reg_delete_value_checked(GAMEPAD_NAV_BACKUP_KEY, GAMEPAD_NAV_BACKUP_VALUE)?;
-    NAVIGATION_CHANGED_HERE.store(false, std::sync::atomic::Ordering::SeqCst);
-    Ok(())
-}
-
-pub fn restore_windows_gamepad_navigation() {
-    if let Err(error) = restore_windows_gamepad_navigation_checked() {
-        log_debug(&format!(
-            "[gamepad-navigation] restoration deferred: {error}"
-        ));
-    }
-}
-
 /// Best-effort foreground-process executable file name (lowercased), or None.
 pub fn foreground_process_name() -> Option<String> {
     unsafe {
@@ -2709,28 +2075,34 @@ pub fn foreground_process_name_cached() -> Option<String> {
     name
 }
 
-/// True when the foreground window covers its whole monitor (borderless
-/// fullscreen heuristic). Cached for ~250ms to keep the 125Hz loop cheap.
+/// True when the foreground app is fullscreen. Refresh as soon as focus
+/// changes, and at most every 100ms while the same window stays foreground:
+/// neither entering a game nor Alt+Tabbing out should reuse the previous
+/// window's cached answer.
 pub fn is_fullscreen_cached() -> bool {
     use std::sync::Mutex;
     use std::sync::OnceLock;
     struct Cache {
         at: Instant,
+        hwnd: usize,
         value: bool,
     }
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let cell = CACHE.get_or_init(|| {
         Mutex::new(Cache {
             at: Instant::now() - Duration::from_secs(10),
+            hwnd: 0,
             value: false,
         })
     });
     let Ok(mut g) = cell.lock() else {
         return compute_fullscreen();
     };
-    if g.at.elapsed() > Duration::from_millis(250) {
+    let hwnd = foreground_hwnd();
+    if g.hwnd != hwnd || g.at.elapsed() > Duration::from_millis(100) {
         g.value = compute_fullscreen();
         g.at = Instant::now();
+        g.hwnd = hwnd;
     }
     g.value
 }
@@ -2841,7 +2213,9 @@ fn compute_task_switcher() -> bool {
 }
 
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const VALUE_NAME: &str = "ControllerCompanionRust";
+const VALUE_NAME: &str = "ReverseController";
+// Kept only to remove an owned startup entry from pre-rename installations.
+const LEGACY_RUN_VALUE: &str = "ControllerCompanionRust";
 
 /// Add or remove an HKCU\\...\\Run entry so the app starts with Windows.
 /// `exe_path` should be quoted if it contains spaces.
@@ -2876,16 +2250,31 @@ pub fn set_autostart(enable: bool, exe_path: &str) -> Result<(), String> {
                 wide_path.as_ptr() as *const u8,
                 bytes,
             );
-            RegCloseKey(hkey);
             if st2 != ERROR_SUCCESS {
+                RegCloseKey(hkey);
                 return Err(format!("RegSetValueExW failed: {st2}"));
             }
+            // Migration is create-first: a failed write leaves the old entry
+            // untouched. Only after the new entry exists may we remove the
+            // exact legacy value to avoid duplicate sign-in launches.
+            let legacy = RegDeleteValueW(hkey, to_wide(LEGACY_RUN_VALUE).as_ptr());
+            RegCloseKey(hkey);
+            if legacy != ERROR_SUCCESS && legacy != 2 {
+                return Err(format!(
+                    "could not retire previous startup Run entry: Windows error {legacy}"
+                ));
+            }
         } else {
-            let st2 = RegDeleteValueW(hkey, value_name.as_ptr());
+            let current = RegDeleteValueW(hkey, value_name.as_ptr());
+            let legacy = RegDeleteValueW(hkey, to_wide(LEGACY_RUN_VALUE).as_ptr());
             RegCloseKey(hkey);
             // Deleting a missing value is fine.
-            if st2 != ERROR_SUCCESS && st2 != 2 {
-                return Err(format!("RegDeleteValueW failed: {st2}"));
+            for (name, status) in [(VALUE_NAME, current), (LEGACY_RUN_VALUE, legacy)] {
+                if status != ERROR_SUCCESS && status != 2 {
+                    return Err(format!(
+                        "could not remove startup Run entry {name}: Windows error {status}"
+                    ));
+                }
             }
         }
     }
@@ -3419,266 +2808,6 @@ pub fn install_scheduled_task(exe_path: &str) -> Result<(), String> {
     crate::taskscheduler::install(exe_path)
 }
 
+// Test-only checks kept separate from the runtime platform implementation.
 #[cfg(test)]
-mod hotkey_tests {
-    use super::*;
-
-    #[test]
-    fn logical_points_convert_to_pixels_without_moving_anything_at_96_dpi() {
-        // At 96 DPI the two units are the same, so nothing moves.
-        assert_eq!(to_physical(0, 1.0), 0);
-        assert_eq!(to_physical(100, 1.0), 100);
-        assert_eq!(to_physical(1920, 1.0), 1920);
-        assert_eq!(to_physical(-4000, 1.0), -4000);
-        // On a denser display the same layout covers more pixels.
-        assert_eq!(to_physical(100, 1.5), 150);
-        assert_eq!(to_physical(100, 2.0), 200);
-    }
-
-    #[test]
-    fn the_language_switch_picks_an_installed_layout() {
-        // HKL low word holds the LANGID: 0x0401 = Arabic (Saudi Arabia),
-        // 0x0409 = English (United States), 0x040C = French (France).
-        let installed = [0x0409usize, 0x040C, 0x0401];
-        assert_eq!(pick_input_language(&installed, true), Some(0x0401));
-        assert_eq!(
-            pick_input_language(&installed, false),
-            Some(0x0409),
-            "English wins over another non-Arabic layout"
-        );
-        // Without English, any non-Arabic layout is better than staying in
-        // Arabic when the user asked for the other direction.
-        assert_eq!(pick_input_language(&[0x0401, 0x040C], false), Some(0x040C));
-        // Nothing to switch to: the caller must not send Win+Space blindly.
-        assert_eq!(pick_input_language(&[0x0401], false), None);
-        assert_eq!(pick_input_language(&[0x0409], true), None);
-        assert_eq!(pick_input_language(&[], true), None);
-    }
-
-    #[test]
-    fn the_overlay_zoom_stays_in_a_drawable_range() {
-        // The settings slider offers 50-300%, and the config validator accepts
-        // exactly that; a hand-edited config may still carry anything, because
-        // scaling a window by 0 or by infinity is not a window.
-        assert_eq!(clamp_zoom(1.0), 1.0);
-        assert_eq!(
-            clamp_zoom(crate::config::KB_SCALE_MIN),
-            crate::config::KB_SCALE_MIN
-        );
-        assert_eq!(
-            clamp_zoom(crate::config::KB_SCALE_MAX),
-            crate::config::KB_SCALE_MAX
-        );
-        assert_eq!(clamp_zoom(0.0), 0.5);
-        assert_eq!(clamp_zoom(-2.0), 0.5);
-        assert_eq!(clamp_zoom(9.0), 3.0);
-        assert_eq!(clamp_zoom(f32::NAN), 1.0);
-        assert_eq!(clamp_zoom(f32::INFINITY), 1.0);
-    }
-
-    #[test]
-    fn the_gamepad_navigation_backup_survives_a_round_trip() {
-        // A value that was there is written back unchanged.
-        assert_eq!(
-            decode_nav_backup(&encode_nav_backup(NavBackup::Value(1))),
-            Ok(NavBackup::Value(1))
-        );
-        assert_eq!(
-            decode_nav_backup(&encode_nav_backup(NavBackup::Value(0))),
-            Ok(NavBackup::Value(0))
-        );
-        // A value that was not there is remembered as "not there", so the
-        // restore removes it again instead of leaving a 0 behind.
-        assert_eq!(
-            decode_nav_backup(&encode_nav_backup(NavBackup::Absent)),
-            Ok(NavBackup::Absent)
-        );
-        assert_eq!(encode_nav_backup(NavBackup::Absent), "");
-        // Corruption must not be misinterpreted as an absent original value.
-        assert!(decode_nav_backup("not a number").is_err());
-    }
-
-    #[test]
-    #[ignore = "writes a scratch registry key; opt-in integration test"]
-    fn the_registry_helpers_round_trip() {
-        // A scratch key, so the real settings are never touched.
-        let key = "Software\\ControllerCompanionRust\\Tests";
-        let _ = reg_delete_value(key, "Value");
-
-        assert!(reg_write_dword(key, "Value", 7));
-        assert_eq!(reg_read_dword(key, "Value"), Some(7));
-        assert!(reg_delete_value(key, "Value"));
-        assert_eq!(reg_read_dword(key, "Value"), None);
-
-        assert!(reg_write_string(key, "Text", "hello"));
-        assert_eq!(reg_read_string(key, "Text").as_deref(), Some("hello"));
-        assert!(reg_delete_value(key, "Text"));
-        assert_eq!(reg_read_string(key, "Text"), None);
-    }
-    #[test]
-    fn next_monitor_wraps_and_needs_two_screens() {
-        let one = [(0, 0, 1920, 1040)];
-        assert_eq!(next_monitor_area(&one, 10, 10), None);
-        let two = [(-1280, 0, 1280, 984), (0, 0, 1920, 1040)];
-        assert_eq!(next_monitor_area(&two, 100, 100), Some(two[0]));
-        assert_eq!(next_monitor_area(&two, -100, 100), Some(two[1]));
-        // A point between screens starts from the first one.
-        assert_eq!(next_monitor_area(&two, 5000, 5000), Some(two[1]));
-    }
-
-    #[test]
-    fn command_line_quotes_paths_with_spaces_and_escapes_quotes() {
-        let args = vec![
-            "--config".to_string(),
-            r"C:\My Settings\config.json".to_string(),
-            "plain".to_string(),
-            r#"say "hi""#.to_string(),
-            r"C:\dir with space\".to_string(),
-        ];
-        assert_eq!(
-            join_command_line(&args),
-            r#"--config "C:\My Settings\config.json" plain "say \"hi\"" "C:\dir with space\\""#
-        );
-        assert_eq!(join_command_line(&[String::new()]), r#""""#);
-    }
-
-    #[test]
-    fn chords_round_trip_through_the_packed_word() {
-        for (mods, vk) in [
-            (0u32, 'A' as u32),
-            (MOD_CONTROL, 'K' as u32),
-            (MOD_CONTROL | MOD_SHIFT, 'S' as u32),
-            (MOD_MENU, 0x73), // F4
-            (MOD_WIN, 0x09),  // Tab
-        ] {
-            let packed = pack_hotkey(mods, vk);
-            assert_eq!((packed >> 32) as u32, mods, "modifiers lost for {mods:#x}");
-            assert_eq!((packed & 0xFFFF_FFFF) as u32, vk, "vk lost for {vk:#x}");
-        }
-    }
-
-    #[test]
-    fn distinct_chords_do_not_collide() {
-        // The packing puts modifiers in the high word and the key in the low
-        // one; without that split Ctrl+K and plain K would be indistinguishable.
-        assert_ne!(
-            pack_hotkey(0, 'K' as u32),
-            pack_hotkey(MOD_CONTROL, 'K' as u32)
-        );
-        assert_ne!(
-            pack_hotkey(MOD_CONTROL, 'K' as u32),
-            pack_hotkey(MOD_CONTROL | MOD_SHIFT, 'K' as u32)
-        );
-    }
-
-    #[test]
-    fn modifier_flags_are_distinct_and_non_overlapping() {
-        // The VK codes overlap bitwise (0x10 & 0x11 != 0); the flags must not,
-        // or Ctrl+Shift+K would be indistinguishable from Ctrl+K.
-        let all = [MOD_SHIFT, MOD_CONTROL, MOD_MENU, MOD_WIN];
-        for (i, a) in all.iter().enumerate() {
-            for b in all.iter().skip(i + 1) {
-                assert_eq!(a & b, 0, "modifier flags must not overlap: {a:#x} {b:#x}");
-            }
-        }
-        // And every combination must be distinct.
-        let combos: Vec<u32> = (0..16u32)
-            .map(|i| {
-                all.iter()
-                    .enumerate()
-                    .filter(|(b, _)| i & (1 << b) != 0)
-                    .fold(0, |acc, (_, f)| acc | f)
-            })
-            .collect();
-        let mut sorted = combos.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted.len(), combos.len(), "modifier combinations collided");
-    }
-
-    #[test]
-    fn the_hotkey_edge_is_consumed_once() {
-        // `take_hotkey` must be an edge, not a level: without the swap a single
-        // press would toggle the engine on and then off again.
-        HOTKEY_FIRED.store(true, std::sync::atomic::Ordering::SeqCst);
-        assert!(take_hotkey(), "first read must report the press");
-        assert!(!take_hotkey(), "second read must report nothing");
-    }
-
-    #[test]
-    fn text_click_defers_consumption_while_lbutton_down() {
-        use std::sync::atomic::Ordering;
-        // Holding left button must defer classification until button is released
-        CONTROLLER_LBUTTON_DOWN.store(true, Ordering::SeqCst);
-        assert!(
-            !take_text_click(),
-            "must not consume text click while button is held"
-        );
-        CONTROLLER_LBUTTON_DOWN.store(false, Ordering::SeqCst);
-    }
-
-    #[test]
-    fn drag_cancels_text_click() {
-        use std::sync::atomic::Ordering;
-        IS_DRAGGING.store(true, Ordering::SeqCst);
-        CONTROLLER_LBUTTON_DOWN.store(false, Ordering::SeqCst);
-        classify_pending_click();
-        assert!(!take_text_click(), "dragging must suppress text click");
-        IS_DRAGGING.store(false, Ordering::SeqCst);
-    }
-
-    #[test]
-    fn uia_text_check_smoke_test() {
-        com_init_thread();
-        let pt = POINT { x: 100, y: 100 };
-        let _ = check_uia_text(pt);
-    }
-
-    #[test]
-    fn test_point_is_text_field_ibeam_fallback() {
-        assert!(!point_is_text_field(POINT { x: -9999, y: -9999 }, false));
-    }
-}
-
-#[cfg(test)]
-mod logon_tests {
-    use super::*;
-
-    #[test]
-    fn the_logon_plan_never_gives_a_writable_path_elevation() {
-        assert_eq!(logon_plan(true, true, false, false), LogonPlan::Run);
-        assert_eq!(logon_plan(true, false, false, false), LogonPlan::Run);
-    }
-
-    #[test]
-    fn an_unelevated_installed_copy_does_not_add_a_second_entry() {
-        // A Run entry next to an existing task is the logon race.
-        assert_eq!(logon_plan(true, false, true, true), LogonPlan::KeepTask);
-        assert_eq!(logon_plan(true, true, true, false), LogonPlan::Task);
-    }
-
-    #[test]
-    fn an_unelevated_copy_with_no_task_falls_back_to_the_run_entry() {
-        assert_eq!(logon_plan(true, false, true, false), LogonPlan::Run);
-    }
-
-    #[test]
-    fn disabling_autostart_removes_both_entries() {
-        assert_eq!(logon_plan(false, true, true, true), LogonPlan::Remove);
-        assert_eq!(logon_plan(false, false, false, false), LogonPlan::Remove);
-    }
-}
-
-#[cfg(test)]
-mod accessibility_abi_regressions {
-    #[test]
-    fn sdk_variant_has_full_x64_storage_and_managed_values() {
-        use windows::core::VARIANT;
-        assert_eq!(std::mem::size_of::<VARIANT>(), 24);
-        assert_eq!(std::mem::align_of::<VARIANT>(), 8);
-        let role = VARIANT::from(42i32);
-        let state = VARIANT::from(0x40i32);
-        assert_eq!(i32::try_from(&role).unwrap(), 42);
-        assert_eq!(i32::try_from(&state).unwrap(), 0x40);
-    }
-}
+mod validation;

@@ -15,7 +15,7 @@
   <p dir="ltr">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange?style=flat-square" alt="PolyForm Noncommercial license"></a>
   </p>
-  <p><strong>Version 2.0.3 · Noncommercial use only</strong></p>
+  <p><strong>Published v2.0.3 · Local v2.0.4-rc.3 candidate · Noncommercial use only</strong></p>
   <p>
     <a href="https://github.com/m7kor/Reverse-Controller/releases/latest"><strong>Download for Windows</strong></a>
     &nbsp;·&nbsp; <a href="CHANGELOG.md">Changelog</a>
@@ -330,7 +330,7 @@ The default folder is the app's existing data directory inside `%APPDATA%`:
 
 ### Project layout and images
 
-`src/engine.rs` handles input and modes; `gamepads.rs` supplies generic controller layouts; `gui.rs` provides settings; `src/vkeyboard/` contains the keyboard; `install.rs`, `taskscheduler.rs` and `displayconfig.rs` integrate with Windows. `scripts/check.ps1` is the verification gate. Historical design/review documents live in `docs/` and may describe older versions.
+`src/engine.rs` owns input and mode state, while `src/engine/` divides pointer, keyboard, window, [digital input planning and dispatch](docs/INPUT_CORE_VNEXT.md), and recovery. `src/gui.rs` owns settings state; `src/gui/` divides pages, widgets, and the action catalog. `src/platform/` contains native overlay and registry integration; `src/vkeyboard/` contains the keyboard. Read the [source architecture guide](docs/ARCHITECTURE.md) for module boundaries and ownership rules. `scripts/check.ps1` is the verification gate. Historical design/review documents live in `docs/` and may describe older versions.
 
 `assets/icon-source.png` is the golden controller artwork prepared from the supplied reference, with transparent exterior corners. `assets/make_icon.py` encodes ten ICO sizes (16–256 px), a 256 px PNG and the 32 px tray asset. The EXE, settings window and tray share this identity. Run `python assets/make_icon.py` with Pillow installed to regenerate the encoded assets. The image above is the application icon; no application screenshots are currently tracked.
 

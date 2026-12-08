@@ -14,6 +14,7 @@
 
 use crate::win32::XINPUT_GAMEPAD;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[repr(C)]
 struct JOYCAPSW {
@@ -79,7 +80,19 @@ const JOY_POVCENTERED: u32 = 0xFFFF;
 /// winmm addresses at most 16 joysticks.
 const MAX_JOYSTICKS: u32 = 16;
 /// How often to look for a newly plugged-in controller while none is in use.
-const RESCAN_SECS: f64 = 2.0;
+// The legacy WinMM joystick APIs can leak handles to per-device DirectInput
+// Calibration registry keys on some Windows/driver combinations. Repeatedly
+// enumerating *absent* controllers every two seconds accumulates those native
+// handles even when the controller engine itself is idle. Use Windows device
+// notifications for prompt rescans and only a bounded slow fallback.
+const RESCAN_SECS: f64 = 600.0;
+const MAX_IDLE_RESCANS: u8 = 24;
+static DEVICE_CHANGE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// A real device arrival/removal is forwarded from the native tray window.
+pub fn note_device_change() {
+    DEVICE_CHANGE_GENERATION.fetch_add(1, Ordering::Relaxed);
+}
 
 const VENDOR_SONY: u16 = 0x054C;
 const VENDOR_NINTENDO: u16 = 0x057E;
@@ -518,11 +531,35 @@ pub fn list_models() -> Vec<Device> {
 pub struct GenericPads {
     active: Option<Device>,
     next_scan: f64,
+    seen_generation: u64,
+    scans_without_change: u8,
     /// Layouts the user taught the app, by (vendor, product).
     overrides: Vec<(u16, u16, Layout)>,
 }
 
 impl GenericPads {
+    /// Limit WinMM enumeration when there is no joystick, without delaying a
+    /// Windows hardware-change notification. A few initial retries catch
+    /// drivers that register after their first plug-in notification.
+    fn scan_due(&mut self, now: f64, generation: u64) -> bool {
+        if generation != self.seen_generation {
+            self.seen_generation = generation;
+            self.scans_without_change = 0;
+            self.next_scan = now;
+        }
+        if now < self.next_scan || self.scans_without_change >= MAX_IDLE_RESCANS {
+            return false;
+        }
+        self.scans_without_change += 1;
+        let wait = match self.scans_without_change {
+            1 => 0.5,
+            2 => 2.0,
+            _ => RESCAN_SECS,
+        };
+        self.next_scan = now + wait;
+        true
+    }
+
     /// Read the active controller, finding one first if needed.
     pub fn poll(&mut self, now: f64) -> Option<XINPUT_GAMEPAD> {
         if let Some(dev) = &self.active {
@@ -535,14 +572,14 @@ impl GenericPads {
                     ));
                     self.active = None;
                     self.next_scan = now + 0.5;
+                    self.scans_without_change = 0;
                     return None;
                 }
             }
         }
-        if now < self.next_scan {
+        if !self.scan_due(now, DEVICE_CHANGE_GENERATION.load(Ordering::Relaxed)) {
             return None;
         }
-        self.next_scan = now + RESCAN_SECS;
         let mut dev = list_devices().into_iter().next()?;
         if let Some(layout) = self.override_for(dev.vendor, dev.product) {
             dev.layout = layout;
@@ -588,6 +625,17 @@ impl GenericPads {
     /// Name of the controller in use, if any.
     pub fn active_name(&self) -> Option<String> {
         self.active.as_ref().map(Device::display_name)
+    }
+
+    /// Identity of the WinMM joystick currently feeding `poll`.
+    ///
+    /// The WinMM slot alone may be recycled when an unrelated controller
+    /// connects. Keep the vendor/product pair as part of the *session* ID;
+    /// this is not a persistent hardware serial number.
+    pub fn active_identity(&self) -> Option<(u32, u16, u16)> {
+        self.active
+            .as_ref()
+            .map(|dev| (dev.id, dev.vendor, dev.product))
     }
 
     /// Forget the active controller (an XInput pad took over).
@@ -894,6 +942,43 @@ impl MapWizard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_winmm_scans_back_off_and_are_bounded_when_no_device_changes() {
+        let mut pads = GenericPads::default();
+        assert!(
+            pads.scan_due(0.0, 0),
+            "first scan finds already-plugged pads"
+        );
+        assert!(!pads.scan_due(0.1, 0));
+        assert!(pads.scan_due(0.5, 0), "retry after driver startup");
+        assert!(!pads.scan_due(1.0, 0));
+        assert!(pads.scan_due(2.5, 0), "second startup retry");
+        assert!(!pads.scan_due(20.0, 0), "idle WinMM must not poll every 2s");
+        assert!(pads.scan_due(602.5, 0), "slow safety-net rescan");
+
+        // On badly behaved drivers each scan can leave registry-key handles
+        // open. Even an unattended app with no gamepad must stop accumulating
+        // them after its bounded, increasingly sparse fallback probes.
+        for i in 4..MAX_IDLE_RESCANS {
+            assert!(pads.scan_due(i as f64 * 601.0, 0));
+        }
+        assert_eq!(pads.scans_without_change, MAX_IDLE_RESCANS);
+        assert!(!pads.scan_due(1_000_000.0, 0));
+    }
+
+    #[test]
+    fn winmm_device_arrival_restarts_scanning_even_after_backoff_exhaustion() {
+        let mut pads = GenericPads::default();
+        for i in 0..MAX_IDLE_RESCANS {
+            assert!(pads.scan_due(i as f64 * 601.0, 0));
+        }
+        assert!(!pads.scan_due(1_000_000.0, 0));
+        assert!(pads.scan_due(1_000_000.0, 1));
+        assert_eq!(pads.scans_without_change, 1);
+        assert!(!pads.scan_due(1_000_000.1, 1));
+        assert!(pads.scan_due(1_000_000.5, 1));
+    }
 
     fn test_device() -> Device {
         Device {

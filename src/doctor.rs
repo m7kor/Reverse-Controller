@@ -210,6 +210,19 @@ fn check_system(b: &mut Builder, config: Option<&Config>) {
             "no"
         }
     ));
+    #[cfg(feature = "gui")]
+    {
+        let ui_access = crate::file_security::has_ui_access();
+        b.info(format!(
+            "Windows accessibility overlay permission (TokenUIAccess): {}",
+            if ui_access { "granted" } else { "not granted" }
+        ));
+        if !ui_access {
+            b.info(
+                "Administrator rights alone do not place a custom keyboard above protected Start/Search surfaces. UIAccess requires a trusted code signature, a protected installation, and an accessibility manifest; it cannot draw on the secure UAC desktop.",
+            );
+        }
+    }
     if !crate::platform::is_elevated() {
         b.info("Without administrator rights, the pointer cannot control windows that run as administrator");
     }
