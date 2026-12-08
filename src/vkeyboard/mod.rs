@@ -44,6 +44,11 @@ pub enum OverlayMode {
 
 static OVERLAY_MODE: AtomicU8 = AtomicU8::new(0); // 0 = Keyboard, 1 = RadialMenu
 static EGUI_CTX: Mutex<Option<egui::Context>> = Mutex::new(None);
+// The native renderer is expensive (especially WGPU on multi-monitor desktops).
+// Until the user first opens the keyboard or radial menu, there is no reason
+// to create an eframe window, graphics device or swapchain. The worker parks
+// instead, and visibility requests wake it without polling the input thread.
+static OVERLAY_THREAD: Mutex<Option<std::thread::Thread>> = Mutex::new(None);
 // Multiple threads may request visibility changes, but only the eframe
 // window thread is allowed to size/position the HWND. Requests serialize
 // their *nonblocking* native visibility wakeups; Win32 must never synchronously
@@ -91,6 +96,46 @@ pub fn request_vkeyboard_repaint() {
             ctx.request_repaint();
         }
     }
+    // Before the first open there is no egui context to repaint. Waking the
+    // parked worker also lets an application shutdown join it immediately.
+    if let Ok(guard) = OVERLAY_THREAD.lock() {
+        if let Some(thread) = &*guard {
+            thread.unpark();
+        }
+    }
+}
+
+/// Shut down the native overlay after the process's `running` flag is false.
+/// A hidden eframe window can stop dispatching repaint requests following
+/// repeated show/hide cycles. Joining the UI thread after a repaint alone can
+/// hang until some unrelated native event wakes the hidden window. Post an
+/// asynchronous WM_CLOSE to the validated, process-owned overlay HWND.
+pub fn request_vkeyboard_shutdown() {
+    request_vkeyboard_repaint();
+    let hwnd = platform::overlay_hwnd();
+    if hwnd != 0 {
+        #[link(name = "user32")]
+        extern "system" {
+            fn PostMessageW(hwnd: *mut std::ffi::c_void, msg: u32, w: usize, l: isize) -> i32;
+        }
+        // Never block on the graphics thread from its shutdown/join path.
+        if unsafe {
+            PostMessageW(hwnd as *mut _, 0x0010 /* WM_CLOSE */, 0, 0)
+        } == 0
+        {
+            platform::log_debug("[vkeyboard] native overlay WM_CLOSE post failed");
+        }
+    }
+}
+
+/// Wait without initializing a graphics context until the first actual show.
+/// `park_timeout` is only a shutdown safety net; an ordinary show is woken by
+/// `request_vkeyboard_repaint`, avoiding any 250-ms latency in the steady path.
+fn wait_for_first_show(visible: &AtomicBool, running: &AtomicBool) -> bool {
+    while running.load(Ordering::Relaxed) && !visible.load(Ordering::SeqCst) {
+        std::thread::park_timeout(Duration::from_millis(250));
+    }
+    running.load(Ordering::Relaxed)
 }
 
 fn natural_window_size(rows: &[Vec<KDef>]) -> (f32, f32) {
@@ -605,48 +650,70 @@ impl VKbdApp {
         }
     }
 
-    fn tap_key(&mut self, k: NavKey) {
+    /// Send a modifier chord only when every required DOWN was accepted.
+    /// The terminal must generate a new native edge; otherwise a stale held
+    /// key could silently swallow the user's shortcut.
+    fn try_native_chord(&mut self, mods: &[NavKey], terminal: NavKey) -> bool {
+        crate::keys::with_key_dispatch(|| {
+            if mods.contains(&terminal) || !self.key.can_press_chord_terminal(terminal) {
+                return false;
+            }
+            let mut acquired = Vec::with_capacity(mods.len());
+            for &modifier in mods {
+                if !self.key.try_down(modifier) {
+                    break;
+                }
+                acquired.push(modifier);
+            }
+            let complete = acquired.len() == mods.len() && self.key.try_down(terminal);
+            if complete {
+                self.key.up(terminal);
+            }
+            for modifier in acquired.into_iter().rev() {
+                self.key.up(modifier);
+            }
+            complete
+        })
+    }
+
+    fn tap_key(&mut self, k: NavKey) -> bool {
         crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
         crate::engine::trigger_haptic(7500, 9500, 0.022);
         let mods = self.physical_mods();
-        for m in &mods {
-            self.key.down(*m);
-        }
-        self.key.down(k);
-        self.key.up(k);
-        for m in mods.iter().rev() {
-            self.key.up(*m);
-        }
+        let accepted = self.try_native_chord(&mods, k);
         self.release_oneshots();
+        accepted
     }
 
-    fn type_char(&mut self, ch: char) {
+    /// True only when Windows accepted the whole logical character input.
+    /// A rejected/partial Unicode batch must not enter our prediction buffer.
+    fn type_char(&mut self, ch: char) -> bool {
         crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
         crate::engine::trigger_haptic(7500, 9500, 0.022);
-        let mods = self.armed_mods();
-        if !mods.is_empty() {
-            if let Some(vk) = layout::char_to_nav_key(ch) {
-                let mods = self.physical_mods();
-                for m in &mods {
-                    self.key.down(*m);
+        crate::keys::with_key_dispatch(|| {
+            let mods = self.armed_mods();
+            if !mods.is_empty() {
+                if let Some(vk) = layout::char_to_nav_key(ch) {
+                    let mods = self.physical_mods();
+                    let accepted = self.try_native_chord(&mods, vk);
+                    self.release_oneshots();
+                    return accepted;
                 }
-                self.key.down(vk);
-                self.key.up(vk);
-                for m in mods.iter().rev() {
-                    self.key.up(*m);
-                }
-                self.release_oneshots();
-                return;
             }
-        }
-        for m in &mods {
-            self.key.down(*m);
-        }
-        self.key.send_char(ch);
-        for m in mods.iter().rev() {
-            self.key.up(*m);
-        }
-        self.release_oneshots();
+            let mut accepted_mods = Vec::new();
+            for m in &mods {
+                if !self.key.try_down(*m) {
+                    break;
+                }
+                accepted_mods.push(*m);
+            }
+            let accepted = accepted_mods.len() == mods.len() && self.key.send_char(ch);
+            for m in accepted_mods.iter().rev() {
+                self.key.up(*m);
+            }
+            self.release_oneshots();
+            accepted
+        })
     }
 
     /// Remember the word just finished, if the user allows learning.
@@ -695,24 +762,38 @@ impl VKbdApp {
         match act {
             Act::Char(c, shifted) => {
                 let ch = resolve_char(c, shifted, self.shift.on(), self.caps);
-                self.type_char(ch);
+                let accepted = self.type_char(ch);
                 if !shortcut {
-                    self.typed_buffer.push(ch);
-                    self.typed_word = trailing_word(&self.typed_buffer);
+                    if accepted {
+                        self.typed_buffer.push(ch);
+                        self.typed_word = trailing_word(&self.typed_buffer);
+                    } else {
+                        self.typed_buffer.clear();
+                        self.typed_word.clear();
+                    }
                 }
             }
             Act::CharOrStr(c, shifted) => {
-                if self.shift.on() && !shortcut {
-                    self.key.send_str(shifted);
+                let accepted = if self.shift.on() && !shortcut {
+                    let accepted = self.key.send_str(shifted);
                     self.release_oneshots();
-                    self.typed_buffer.push_str(shifted);
+                    if accepted {
+                        self.typed_buffer.push_str(shifted);
+                    }
+                    accepted
                 } else {
-                    self.type_char(c);
-                    if !shortcut {
+                    let accepted = self.type_char(c);
+                    if accepted && !shortcut {
                         self.typed_buffer.push(c);
                     }
+                    accepted
+                };
+                if accepted {
+                    self.typed_word = trailing_word(&self.typed_buffer);
+                } else {
+                    self.typed_buffer.clear();
+                    self.typed_word.clear();
                 }
-                self.typed_word = trailing_word(&self.typed_buffer);
             }
             Act::Str(s) => {
                 let mods = self.armed_mods();
@@ -724,18 +805,31 @@ impl VKbdApp {
                     } else {
                         s
                     };
-                    self.key.send_str(out);
+                    let accepted = self.key.send_str(out);
                     self.release_oneshots();
-                    self.typed_buffer.push_str(out);
-                    self.typed_word = trailing_word(&self.typed_buffer);
+                    if accepted {
+                        self.typed_buffer.push_str(out);
+                        self.typed_word = trailing_word(&self.typed_buffer);
+                    } else {
+                        self.typed_buffer.clear();
+                        self.typed_word.clear();
+                    }
                 }
             }
-            Act::Key(k) => self.tap_key(k),
-            Act::WinKey => self.tap_key(NavKey::LWin),
+            Act::Key(k) => {
+                self.tap_key(k);
+            }
+            Act::WinKey => {
+                self.tap_key(NavKey::LWin);
+            }
             Act::Backspace => {
-                self.tap_key(NavKey::Backspace);
-                self.typed_buffer.pop();
-                self.typed_word = trailing_word(&self.typed_buffer);
+                if self.tap_key(NavKey::Backspace) {
+                    self.typed_buffer.pop();
+                    self.typed_word = trailing_word(&self.typed_buffer);
+                } else {
+                    self.typed_buffer.clear();
+                    self.typed_word.clear();
+                }
             }
             Act::Enter => {
                 self.tap_key(NavKey::Enter);
@@ -745,19 +839,15 @@ impl VKbdApp {
             Act::ShiftEnter => {
                 crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
                 crate::engine::trigger_haptic(7500, 9500, 0.022);
-                let mods = self.armed_mods();
-                for m in &mods {
-                    self.key.down(*m);
-                }
-                self.key.down(NavKey::LShift);
-                self.key.down(NavKey::Enter);
-                self.key.up(NavKey::Enter);
-                self.key.up(NavKey::LShift);
-                for m in mods.iter().rev() {
-                    self.key.up(*m);
-                }
+                let mut mods = self.armed_mods();
+                mods.push(NavKey::LShift);
+                let accepted = self.try_native_chord(&mods, NavKey::Enter);
                 self.release_oneshots();
-                self.typed_buffer.push('\n');
+                if accepted {
+                    self.typed_buffer.push('\n');
+                } else {
+                    self.typed_buffer.clear();
+                }
                 self.typed_word.clear();
             }
             Act::Tab => {
@@ -766,8 +856,11 @@ impl VKbdApp {
                 self.typed_word.clear();
             }
             Act::Space => {
-                self.type_char(' ');
-                self.typed_buffer.push(' ');
+                if self.type_char(' ') {
+                    self.typed_buffer.push(' ');
+                } else {
+                    self.typed_buffer.clear();
+                }
                 self.typed_word.clear();
             }
             Act::Shift => self.tap_shift(),
@@ -890,16 +983,20 @@ impl VKbdApp {
                     return;
                 };
                 self.release_oneshots();
-                if self.prefs.learn_words {
-                    crate::predict::learn(&word);
-                }
                 let count = self.typed_word.chars().count();
                 if count > 0 {
                     crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
                     crate::engine::trigger_haptic(7500, 9500, 0.022);
                     self.key.tap_repeated(NavKey::Backspace, count);
                 }
-                self.key.send_str(&word);
+                if !self.key.send_str(&word) {
+                    self.typed_buffer.clear();
+                    self.typed_word.clear();
+                    return;
+                }
+                if self.prefs.learn_words {
+                    crate::predict::learn(&word);
+                }
                 for _ in 0..count {
                     self.typed_buffer.pop();
                 }
@@ -947,9 +1044,7 @@ impl VKbdApp {
     /// Win+D, Alt+F4 — and writing each of them out in full is a lot of
     /// near-identical code.
     fn press_with(&mut self, modifier: NavKey, key: NavKey) {
-        self.key.down(modifier);
-        self.key.tap(key);
-        self.key.up(modifier);
+        let _ = self.try_native_chord(&[modifier], key);
         self.release_oneshots();
     }
 
@@ -1189,10 +1284,7 @@ impl VKbdApp {
                 return s != 1 && s != 3;
             }
         }
-        if nav.close > 0 || nav.hide > 0 {
-            return true;
-        }
-        false
+        nav.close > 0 || nav.hide > 0
     }
 
     fn trigger_radial_action(&mut self, slice: usize) {
@@ -2187,6 +2279,17 @@ pub fn spawn(
         let flag = flag.clone();
         let run_clone = running.clone();
         std::thread::spawn(move || {
+            if !start_visible {
+                crate::platform::log_debug(
+                    "[vkeyboard] renderer deferred until first keyboard/radial show",
+                );
+                if !wait_for_first_show(&flag, &run_clone) {
+                    crate::platform::log_debug(
+                        "[vkeyboard] stopped before renderer initialization",
+                    );
+                    return;
+                }
+            }
             crate::platform::attach_to_interactive_desktop();
             crate::platform::log_debug("[vkeyboard] thread started, configuring eframe...");
             let options = eframe::NativeOptions {
@@ -2246,8 +2349,14 @@ pub fn spawn(
             if let Err(e) = res {
                 eprintln!("[vkeyboard] eframe error: {e}");
             }
+            if let Ok(mut guard) = EGUI_CTX.lock() {
+                *guard = None;
+            }
         })
     };
+    if let Ok(mut guard) = OVERLAY_THREAD.lock() {
+        *guard = Some(handle.thread().clone());
+    }
     (flag, handle)
 }
 

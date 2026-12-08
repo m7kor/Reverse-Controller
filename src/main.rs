@@ -770,6 +770,7 @@ fn main() {
             // A poisoned lock still holds the settings; recovering from it is
             // better than refusing to start.
             let e = engine.lock().unwrap_or_else(|e| e.into_inner());
+            altsnap::set_desktop_active(e.is_enabled() && !e.fullscreen_paused());
             Arc::new(Mutex::new(e.config().clone()))
         };
         altsnap::start_mouse_hook(as_running, cfg);
@@ -855,6 +856,7 @@ fn main() {
                     // any key or button that still has an active owner.
                     keys::retry_pending_key_releases();
                     mouse::retry_pending_button_releases();
+                    win32::retry_pending_tap_releases();
                     let last = heartbeat.load(Ordering::Relaxed);
                     let now = (steady_seconds() * 1000.0) as u64;
                     let silent_ms = now.saturating_sub(last);
@@ -1163,7 +1165,7 @@ fn main() {
     }
     platform::log_debug("[main] running flag dropped, joining threads");
     #[cfg(feature = "gui")]
-    vkeyboard::request_vkeyboard_repaint();
+    vkeyboard::request_vkeyboard_shutdown();
     let hook_tid = altsnap::get_hook_thread_id();
     if hook_tid != 0 {
         unsafe {

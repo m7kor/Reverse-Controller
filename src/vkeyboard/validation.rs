@@ -8,6 +8,205 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
+    fn hidden_overlay_does_not_start_renderer_until_woken_by_a_show() {
+        let visible = Arc::new(AtomicBool::new(false));
+        let running = Arc::new(AtomicBool::new(true));
+        let flag = visible.clone();
+        let run = running.clone();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            wait_for_first_show(&flag, &run)
+        });
+        ready_rx.recv().unwrap();
+        assert!(
+            !worker.is_finished(),
+            "initially hidden overlay must not initialize the renderer"
+        );
+        visible.store(true, Ordering::SeqCst);
+        worker.thread().unpark();
+        assert!(
+            worker.join().unwrap(),
+            "the first show must wake the worker"
+        );
+    }
+
+    #[test]
+    fn hidden_overlay_can_shutdown_without_initializing_renderer() {
+        let visible = Arc::new(AtomicBool::new(false));
+        let running = Arc::new(AtomicBool::new(true));
+        let flag = visible.clone();
+        let run = running.clone();
+        let worker = std::thread::spawn(move || wait_for_first_show(&flag, &run));
+        running.store(false, Ordering::Relaxed);
+        worker.thread().unpark();
+        assert!(
+            !worker.join().unwrap(),
+            "shutdown before first show must not initialize the renderer"
+        );
+    }
+
+    /// Explicit opt-in: opens a real, short-lived keyboard window on the
+    /// interactive desktop. It must not run in unattended test suites.
+    #[test]
+    #[ignore = "native interactive-desktop smoke test: briefly displays the keyboard"]
+    fn deferred_keyboard_first_show_then_hide_is_native_and_clean() {
+        #[link(name = "user32")]
+        extern "system" {
+            fn IsWindowVisible(hwnd: *mut std::ffi::c_void) -> i32;
+        }
+
+        let running = Arc::new(AtomicBool::new(true));
+        let (flag, worker) = spawn(
+            Arc::new(Mutex::new(VkNav::default())),
+            crate::config::KeyboardPrefs::default(),
+            false,
+            false,
+            running.clone(),
+        );
+
+        let outcome = (|| -> Result<(), &'static str> {
+            std::thread::sleep(Duration::from_millis(250));
+            if platform::overlay_hwnd() != 0 {
+                return Err("hidden startup unexpectedly created a native overlay");
+            }
+            show_keyboard(&flag);
+
+            let start = Instant::now();
+            let hwnd = loop {
+                let hwnd = platform::overlay_hwnd();
+                if hwnd != 0 && unsafe { IsWindowVisible(hwnd as *mut _) } != 0 {
+                    break hwnd;
+                }
+                if start.elapsed() > Duration::from_secs(15) {
+                    return Err("first keyboard show failed to create a visible owned HWND");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+
+            hide_keyboard(&flag);
+            let start = Instant::now();
+            while unsafe { IsWindowVisible(hwnd as *mut _) } != 0 {
+                if start.elapsed() > Duration::from_secs(5) {
+                    return Err("keyboard remained visible after hide");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(())
+        })();
+
+        // Even on failure, close the real window through the app's own
+        // shutdown path. Never strand a temporary topmost overlay.
+        running.store(false, Ordering::Relaxed);
+        request_vkeyboard_shutdown();
+        worker.join().expect("the native overlay worker panicked");
+        assert!(outcome.is_ok(), "{outcome:?}");
+    }
+
+    /// Native stress: exercise the already initialized GUI thread repeatedly
+    /// without injecting a single key or moving any other application's HWND.
+    /// Disabled in regular CI because it temporarily shows a topmost overlay.
+    #[test]
+    #[ignore = "interactive native stress test: repeatedly shows a real overlay window"]
+    fn repeated_native_show_hide_remains_owned_and_hidden_after_each_cycle() {
+        #[link(name = "user32")]
+        extern "system" {
+            fn IsWindowVisible(hwnd: *mut std::ffi::c_void) -> i32;
+        }
+        #[link(name = "dwmapi")]
+        extern "system" {
+            fn DwmGetWindowAttribute(
+                hwnd: *mut std::ffi::c_void,
+                attribute: u32,
+                value: *mut std::ffi::c_void,
+                len: u32,
+            ) -> i32;
+        }
+
+        fn native_visible(hwnd: usize) -> bool {
+            unsafe { IsWindowVisible(hwnd as *mut _) != 0 }
+        }
+
+        fn compositor_cloaked(hwnd: usize) -> Option<bool> {
+            let mut state = 0u32;
+            // DWMWA_CLOAKED (14) exposes DWM's actual compositor state.
+            let rc = unsafe {
+                DwmGetWindowAttribute(
+                    hwnd as *mut _,
+                    14,
+                    &mut state as *mut _ as *mut std::ffi::c_void,
+                    std::mem::size_of::<u32>() as u32,
+                )
+            };
+            (rc >= 0).then_some(state != 0)
+        }
+
+        let running = Arc::new(AtomicBool::new(true));
+        let (flag, worker) = spawn(
+            Arc::new(Mutex::new(VkNav::default())),
+            crate::config::KeyboardPrefs::default(),
+            false,
+            false,
+            running.clone(),
+        );
+        let outcome = (|| -> Result<(), String> {
+            let mut native_hwnd = 0;
+            for cycle in 0..60 {
+                show_keyboard(&flag);
+                let started = Instant::now();
+                let hwnd = loop {
+                    let hwnd = platform::overlay_hwnd();
+                    if hwnd != 0 && native_visible(hwnd) && compositor_cloaked(hwnd) == Some(false)
+                    {
+                        break hwnd;
+                    }
+                    if started.elapsed() > Duration::from_secs(12) {
+                        return Err(format!(
+                            "cycle {cycle}: native keyboard did not become visible/uncloaked"
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                };
+                if native_hwnd != 0 && hwnd != native_hwnd {
+                    return Err(format!(
+                        "cycle {cycle}: overlay HWND was unexpectedly recreated"
+                    ));
+                }
+                native_hwnd = hwnd;
+
+                hide_keyboard(&flag);
+                let started = Instant::now();
+                while native_visible(hwnd) || compositor_cloaked(hwnd) != Some(true) {
+                    if started.elapsed() > Duration::from_secs(5) {
+                        return Err(format!(
+                            "cycle {cycle}: ghost window remained visible or uncloaked"
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if cycle % 20 == 19 {
+                    println!(
+                        "native overlay cycle {}/60: hidden and compositor-cloaked",
+                        cycle + 1
+                    );
+                }
+            }
+            Ok(())
+        })();
+        running.store(false, Ordering::Relaxed);
+        let shutdown_at = Instant::now();
+        request_vkeyboard_shutdown();
+        worker
+            .join()
+            .expect("overlay worker panicked during native stress");
+        assert!(
+            shutdown_at.elapsed() < Duration::from_secs(5),
+            "hidden keyboard must exit promptly after native WM_CLOSE"
+        );
+        assert!(outcome.is_ok(), "{outcome:?}");
+    }
+
+    #[test]
     fn a_drag_moves_the_keyboard_by_the_pointer_delta() {
         // Everything is in physical pixels. A 10-pixel pointer move may only
         // move the window 10 pixels. The earlier code mixed in the display
@@ -880,6 +1079,71 @@ mod audit_regressions {
         a.execute_action(Act::Char('b', None));
         a.execute_action(Act::Tab);
         assert!(a.typed_buffer.is_empty());
+    }
+    #[test]
+    fn rejected_or_partial_unicode_never_becomes_learned_prediction_context() {
+        let mut a = app();
+        a.sync_text_focus(focus(7, true));
+        a.execute_action(Act::Char('a', None));
+        assert_eq!(a.typed_buffer, "a");
+
+        {
+            let _rejected = crate::win32::test_send_input_results(&[0]);
+            a.execute_action(Act::Char('b', None));
+        }
+        assert!(a.typed_buffer.is_empty());
+        assert!(a.typed_word.is_empty());
+
+        a.execute_action(Act::Char('c', None));
+        assert_eq!(a.typed_buffer, "c");
+        {
+            // One full Arabic UTF-16 unit and the next DOWN are accepted;
+            // restoring that DOWN still does not make the whole string typed.
+            let _partial = crate::win32::test_send_input_results(&[3, 1]);
+            a.execute_action(Act::Str("سلام"));
+        }
+        assert!(a.typed_buffer.is_empty());
+        assert!(a.typed_word.is_empty());
+        a.execute_action(Act::Char('d', None));
+        assert_eq!(a.typed_buffer, "d");
+    }
+    #[test]
+    fn rejected_virtual_keyboard_modifier_never_types_a_naked_shortcut_key() {
+        let mut a = app();
+        crate::win32::take_test_key_events();
+        {
+            // Ctrl DOWN fails: never send C on its own to the focused app.
+            let _reject = crate::win32::test_send_input_results(&[0]);
+            a.execute_action(Act::Copy);
+        }
+        assert!(crate::win32::take_test_key_events().is_empty());
+
+        a.execute_action(Act::Copy);
+        let events = crate::win32::take_test_key_events();
+        assert_eq!(
+            events,
+            [
+                (NavKey::LControl.vk(), 0),
+                (NavKey::C.vk(), 0),
+                (NavKey::C.vk(), crate::win32::KEYEVENTF_KEYUP),
+                (NavKey::LControl.vk(), crate::win32::KEYEVENTF_KEYUP),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejected_shift_enter_never_emits_bare_enter_or_adds_a_newline() {
+        let mut a = app();
+        a.sync_text_focus(focus(8, true));
+        a.typed_buffer = "hello".into();
+        crate::win32::take_test_key_events();
+        {
+            let _reject = crate::win32::test_send_input_results(&[0]);
+            a.execute_action(Act::ShiftEnter);
+        }
+        assert!(crate::win32::take_test_key_events().is_empty());
+        assert!(a.typed_buffer.is_empty());
+        assert!(a.typed_word.is_empty());
     }
     #[test]
     fn closing_the_keyboard_forgets_sensitive_context() {
