@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [2.0.4] — 2026-12-13
+
+### Highlights
+- **Redesigned Settings UX & Fake 3D Controller**: Replaced flat navigation with a grouped 9-page sidebar (`Getting started`, `Controls`, `System`), removed redundant `Home` and `About` pages (folding privacy/license info into `General`), added a sidebar quick profile switcher, and introduced a Fake 3D controller blueprint in `Buttons` with conflict warnings in the header.
+- **Synced Controller Glyphs & Interactive Walkthrough**: Added `ControllerStyle` (`Xbox`, `PlayStation`, `Switch Pro`) synchronization for both the Fake 3D canvas and `Getting started` button glyphs (`PadGlyph`), placed inline alongside each walkthrough step and shortcut explanation.
+- **Binding Presets & Advance Page**: Added conflict-free `BindingPreset` layouts (`DesktopDefault`, `MediaSofa`, `Browsing`) in `Buttons`, engineered `AltSnap` / `Windows` presets, and isolated power-user / diagnostic / reset options into a searchable, collapsible `Advance` page.
+- **Security, Stability & Dependency Hardening**: Fixed GUI/keyboard edge-case bugs, updated `serde_json` to `1.0.157`, regenerated `THIRD-PARTY-NOTICES.txt`, and verified the full GUI + Headless test suites and clippy checks.
+
 ## [Unreleased — v2.0.4-rc.3] — local engineering candidate
 
 ### Input Core vNext (local development)
