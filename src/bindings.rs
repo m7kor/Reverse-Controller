@@ -239,6 +239,111 @@ pub fn default_profile() -> Vec<PadBindingDef> {
     v
 }
 
+/// Ready-made button layouts built cleanly on top of [`default_profile`].
+#[cfg(any(feature = "gui", test))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BindingPreset {
+    DesktopDefault,
+    MediaSofa,
+    Browsing,
+}
+
+#[cfg(any(feature = "gui", test))]
+impl BindingPreset {
+    #[cfg(test)]
+    pub const ALL: [BindingPreset; 3] = [
+        BindingPreset::DesktopDefault,
+        BindingPreset::MediaSofa,
+        BindingPreset::Browsing,
+    ];
+
+    pub fn bindings(self) -> Vec<PadBindingDef> {
+        use Action as A;
+        use Input as I;
+        let base = default_profile();
+        match self {
+            BindingPreset::DesktopDefault => base,
+            BindingPreset::MediaSofa => apply_binding_overrides(
+                base,
+                &[
+                    PadBindingDef {
+                        input: I::LeftShoulder,
+                        modifier: None,
+                        action: A::Key {
+                            key: Key::VolumeDown,
+                            repeat: true,
+                        },
+                    },
+                    PadBindingDef {
+                        input: I::RightShoulder,
+                        modifier: None,
+                        action: A::Key {
+                            key: Key::VolumeUp,
+                            repeat: true,
+                        },
+                    },
+                    PadBindingDef {
+                        input: I::LeftShoulder,
+                        modifier: Some(Modifier::Back),
+                        action: A::Key {
+                            key: Key::MediaPreviousTrack,
+                            repeat: false,
+                        },
+                    },
+                    PadBindingDef {
+                        input: I::RightShoulder,
+                        modifier: Some(Modifier::Back),
+                        action: A::Key {
+                            key: Key::MediaNextTrack,
+                            repeat: false,
+                        },
+                    },
+                ],
+            ),
+            BindingPreset::Browsing => apply_binding_overrides(
+                base,
+                &[
+                    PadBindingDef {
+                        input: I::LeftShoulder,
+                        modifier: None,
+                        action: A::Key {
+                            key: Key::BrowserBack,
+                            repeat: false,
+                        },
+                    },
+                    PadBindingDef {
+                        input: I::RightShoulder,
+                        modifier: None,
+                        action: A::Key {
+                            key: Key::BrowserForward,
+                            repeat: false,
+                        },
+                    },
+                ],
+            ),
+        }
+    }
+}
+
+#[cfg(any(feature = "gui", test))]
+fn apply_binding_overrides(
+    mut base: Vec<PadBindingDef>,
+    overrides: &[PadBindingDef],
+) -> Vec<PadBindingDef> {
+    for replacement in overrides {
+        if let Some(slot) = base
+            .iter_mut()
+            .find(|b| b.input == replacement.input && b.modifier == replacement.modifier)
+        {
+            *slot = replacement.clone();
+        } else {
+            base.push(replacement.clone());
+        }
+    }
+    base.sort_by_key(|b| std::cmp::Reverse(b.modifier.is_some() as u8));
+    base
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +417,30 @@ mod tests {
             back_entries >= 5,
             "expected a Back modifier layer, got {back_entries}"
         );
+    }
+
+    #[test]
+    fn all_binding_presets_are_conflict_free_and_preserve_core_controls() {
+        for preset in BindingPreset::ALL {
+            let bindings = preset.bindings();
+            let conflicts = crate::config::binding_conflicts(&bindings);
+            assert!(
+                conflicts.is_empty(),
+                "{preset:?} produced binding conflicts: {conflicts:?}"
+            );
+            assert!(bindings.iter().any(|b| {
+                b.input == Input::A
+                    && b.modifier.is_none()
+                    && matches!(b.action, Action::MouseClick(MouseButton::Left))
+            }));
+            assert!(bindings.iter().any(|b| {
+                b.input == Input::LeftStick && matches!(b.action, Action::MouseMove { .. })
+            }));
+            assert!(bindings.iter().any(|b| {
+                b.input == Input::Back
+                    && b.modifier.is_none()
+                    && matches!(b.action, Action::Modifier(Modifier::Back))
+            }));
+        }
     }
 }

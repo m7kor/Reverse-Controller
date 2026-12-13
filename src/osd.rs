@@ -438,20 +438,34 @@ pub fn trigger_volume_feedback() {
     if !is_osd_enabled() {
         return;
     }
+    static IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
     // Called as the volume key goes down: give Windows a moment to apply the
     // change, otherwise the meter shows the level from before the press.
-    std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_millis(90));
-        if let Some((vol, mute)) = query_master_volume() {
-            show_volume(vol, mute);
-        } else {
-            show_info(
-                "🔊",
-                &tr("Volume Changed", "تم تغيير مستوى الصوت"),
-                &tr("Master Audio", "الصوت الرئيسي"),
-            );
-        }
-    });
+    if std::thread::Builder::new()
+        .name("cc-osd-vol".to_string())
+        .spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(90));
+            IN_FLIGHT.store(false, Ordering::Release);
+            if let Some((vol, mute)) = query_master_volume() {
+                show_volume(vol, mute);
+            } else {
+                show_info(
+                    "🔊",
+                    &tr("Volume Changed", "تم تغيير مستوى الصوت"),
+                    &tr("Master Audio", "الصوت الرئيسي"),
+                );
+            }
+        })
+        .is_err()
+    {
+        IN_FLIGHT.store(false, Ordering::Release);
+    }
 }
 
 /// Display controller battery status.
@@ -681,7 +695,9 @@ unsafe extern "system" fn osd_wnd_proc(
                     // has to be rebuilt whenever that changes.
                     let radius = (20.0 * scale).round() as i32;
                     let rgn = CreateRoundRectRgn(0, 0, width, height, radius, radius);
-                    SetWindowRgn(hwnd, rgn, 1);
+                    if !rgn.is_null() && SetWindowRgn(hwnd, rgn, 1) == 0 {
+                        DeleteObject(rgn);
+                    }
                     SetTimer(hwnd, TIMER_ID, 16, std::ptr::null_mut());
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
@@ -1050,7 +1066,9 @@ fn run_osd_thread() {
         // Apply rounded region mask
         let radius = (20.0 * scale).round() as i32;
         let rgn = CreateRoundRectRgn(0, 0, width, height, radius, radius);
-        SetWindowRgn(hwnd, rgn, 1);
+        if !rgn.is_null() && SetWindowRgn(hwnd, rgn, 1) == 0 {
+            DeleteObject(rgn);
+        }
 
         // Start hidden with 0 alpha
         SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);

@@ -253,8 +253,9 @@ impl SettingsApp {
                         .to_string_lossy()
                         .to_string();
                     let target = crate::profiles::unique_stem(&self.profiles_dir, &stem);
-                    let out = self.profiles_dir.join(format!("{target}.json"));
-                    match crate::amgp::convert_amgp_file(&path, &out) {
+                    match crate::profiles::safe_profile_path(&self.profiles_dir, &target)
+                        .and_then(|out| crate::amgp::convert_amgp_file(&path, &out))
+                    {
                         Ok(()) => {
                             self.refresh_profiles();
                             self.say(

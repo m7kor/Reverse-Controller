@@ -485,10 +485,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         }
         CBTRAY => {
             // Tray callback: low word of lParam is the mouse event.
+            // Validate cursor position against Shell_NotifyIconGetRect to block
+            // forged CBTRAY messages sent from unprivileged processes across UIPI.
             let ev = (l & 0xFFFF) as u32;
+            if matches!(
+                ev,
+                WM_RBUTTONUP | WM_CONTEXTMENU | WM_LBUTTONUP | WM_LBUTTONDBLCLK
+            ) && !cursor_over_tray_icon(hwnd)
+            {
+                return 0;
+            }
             if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
                 show_menu(hwnd);
-            } else if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+            } else if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK) && allow_settings_open() {
                 with_ctx(|ctx| (ctx.open_settings)());
             }
             0
@@ -519,6 +528,76 @@ fn with_ctx<R>(f: impl FnOnce(&TrayCtx) -> R) -> Option<R> {
             Some(f(unsafe { &*p }))
         }
     })
+}
+
+fn allow_settings_open() -> bool {
+    static LAST_OPEN_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now_ms = (crate::steady_seconds() * 1000.0) as u64;
+    let prev = LAST_OPEN_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(prev) < 500 {
+        return false;
+    }
+    LAST_OPEN_MS.store(now_ms, Ordering::Relaxed);
+    true
+}
+
+fn cursor_over_tray_icon(hwnd: *mut c_void) -> bool {
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct GUID {
+        Data1: u32,
+        Data2: u16,
+        Data3: u16,
+        Data4: [u8; 8],
+    }
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct NOTIFYICONIDENTIFIER {
+        cbSize: u32,
+        hWnd: *mut c_void,
+        uID: u32,
+        guidItem: GUID,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct TrayRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn Shell_NotifyIconGetRect(
+            identifier: *const NOTIFYICONIDENTIFIER,
+            icon_location: *mut TrayRect,
+        ) -> i32;
+    }
+    let id = NOTIFYICONIDENTIFIER {
+        cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        guidItem: GUID {
+            Data1: 0,
+            Data2: 0,
+            Data3: 0,
+            Data4: [0; 8],
+        },
+    };
+    let mut rc = TrayRect::default();
+    let hr = unsafe { Shell_NotifyIconGetRect(&id, &mut rc) };
+    if hr < 0 {
+        return false;
+    }
+    let mut pt = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut pt) } == 0 {
+        return false;
+    }
+    const PAD: i32 = 4;
+    pt.x >= rc.left - PAD
+        && pt.x <= rc.right + PAD
+        && pt.y >= rc.top - PAD
+        && pt.y <= rc.bottom + PAD
 }
 
 unsafe fn set_tip(nid: *mut NOTIFYICONDATAW, text: &str) {

@@ -1100,16 +1100,13 @@ fn main() {
     println!("[main] engine running. Connect an Xbox controller (slots 0-3).");
     println!("[main] tray icon active; right-click for menu. Press Enter (or Quit) to exit.");
 
-    // Optional: Enter in this console quits when explicitly requested via --stdin-exit.
+    // Optional: Enter or EOF on stdin quits when explicitly requested via --stdin-exit.
     if stdin_exit {
         let run_stdin = running.clone();
         std::thread::spawn(move || {
             let mut line = String::new();
-            if let Ok(n) = std::io::stdin().read_line(&mut line) {
-                if n > 0 {
-                    run_stdin.store(false, Ordering::Relaxed);
-                }
-            }
+            let _ = std::io::stdin().read_line(&mut line);
+            run_stdin.store(false, Ordering::Relaxed);
         });
     }
 

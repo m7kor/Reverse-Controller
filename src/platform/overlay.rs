@@ -11,7 +11,19 @@ pub(super) fn find_target_hwnd(title: &str) -> HWND {
         return overlay_hwnd() as HWND;
     }
     let wide = to_wide(title);
-    unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) }
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
+    if hwnd.is_null() {
+        return std::ptr::null_mut();
+    }
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+    }
+    if pid == std::process::id() {
+        hwnd
+    } else {
+        std::ptr::null_mut()
+    }
 }
 
 /// Move/resize the overlay so it hugs the content and sits at the bottom centre

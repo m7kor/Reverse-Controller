@@ -601,11 +601,23 @@ fn refresh_reset(st: &mut MemoryState) {
 
 /// Load remembered words from `path` and start learning.
 pub fn init_learning(path: PathBuf) {
-    let reset_revision = std::fs::read(path.with_extension("reset")).unwrap_or_default();
-    let loaded = std::fs::read(&path)
+    let reset_revision =
+        crate::storage::read_to_string_bounded(&path.with_extension("reset"), 4096)
+            .map(String::into_bytes)
+            .unwrap_or_default();
+    let loaded = crate::storage::read_to_string_bounded(&path, 2 * 1024 * 1024)
         .ok()
-        .and_then(|data| serde_json::from_slice::<WordMemory>(&data).ok())
-        .filter(|memory| memory.reset_revision.as_bytes() == reset_revision);
+        .and_then(|data| serde_json::from_str::<WordMemory>(&data).ok())
+        .filter(|memory| memory.reset_revision.as_bytes() == reset_revision)
+        .map(|mut memory| {
+            if memory.counts.len() > MAX_WORDS {
+                let mut entries: Vec<(String, u32)> = memory.counts.into_iter().collect();
+                entries.sort_by(|(a, ca), (b, cb)| cb.cmp(ca).then_with(|| a.cmp(b)));
+                entries.truncate(MAX_WORDS);
+                memory.counts = entries.into_iter().collect();
+            }
+            memory
+        });
     let file_known = loaded.is_some();
     if let Ok(mut guard) = MEMORY.lock() {
         *guard = Some(MemoryState {

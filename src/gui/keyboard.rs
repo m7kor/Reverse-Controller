@@ -15,6 +15,43 @@ impl SettingsApp {
                 row(
                     ui,
                     lang,
+                    &t("Quick setup", "إعداد سريع", lang),
+                    &t(
+                        "One-click keyboard layout presets",
+                        "أوضاع جاهزة للوحة المفاتيح بنقرة واحدة",
+                        lang,
+                    ),
+                    |ui| {
+                        use crate::config::KeyboardPosition as KP;
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(t("Compact Bottom", "مضغوط أسفل", lang)).clicked()
+                            {
+                                k.position = KP::Bottom;
+                                k.scale = 0.85;
+                                k.split_mode = false;
+                            }
+                            if ui
+                                .button(t("Standard Floating", "عائم قياسي", lang))
+                                .clicked()
+                            {
+                                k.position = KP::FloatBottom;
+                                k.scale = 1.0;
+                                k.split_mode = false;
+                            }
+                            if ui
+                                .button(t("Split Two-Stick", "مقسوم بعصاتين", lang))
+                                .clicked()
+                            {
+                                k.position = KP::FloatBottom;
+                                k.scale = 1.1;
+                                k.split_mode = true;
+                            }
+                        });
+                    },
+                );
+                row(
+                    ui,
+                    lang,
                     &t("Position", "المكان", lang),
                     &t("Edge of the active monitor", "حافة الشاشة النشطة", lang),
                     |ui| {
@@ -69,65 +106,6 @@ impl SettingsApp {
                             });
                     },
                 );
-                row(
-                    ui,
-                    lang,
-                    &t("Custom size", "تخصيص الحجم", lang),
-                    "",
-                    |ui| {
-                        ui.add(
-                            egui::Slider::new(
-                                &mut k.scale,
-                                crate::config::KB_SCALE_MIN..=crate::config::KB_SCALE_MAX,
-                            )
-                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                        );
-                    },
-                );
-                row(
-                    ui,
-                    lang,
-                    &t(
-                        "Remember where I move it",
-                        "تذكر المكان الذي أنقله إليه",
-                        lang,
-                    ),
-                    &t(
-                        "R3 or drag to move; kept after restart",
-                        "R3 أو السحب للنقل؛ يبقى بعد إعادة التشغيل",
-                        lang,
-                    ),
-                    |ui| {
-                        toggle(ui, &mut k.remember_position);
-                    },
-                );
-                if k.last_position.is_some() {
-                    row(
-                        ui,
-                        lang,
-                        &t("Saved position", "المكان المحفوظ", lang),
-                        "",
-                        |ui| {
-                            if ui.button(t("Forget it", "نسيان المكان", lang)).clicked()
-                            {
-                                k.last_position = None;
-                            }
-                        },
-                    );
-                }
-                row(
-                    ui,
-                    lang,
-                    &t("Avoid the text cursor", "تجنب مؤشر الكتابة", lang),
-                    &t(
-                        "Move to the top when typing near the bottom",
-                        "الانتقال للأعلى عند الكتابة قرب الأسفل",
-                        lang,
-                    ),
-                    |ui| {
-                        toggle(ui, &mut k.smart_caret_avoidance);
-                    },
-                );
             },
         );
         card(ui, lang, &t("Typing", "الكتابة", lang), "", |ui| {
@@ -151,45 +129,6 @@ impl SettingsApp {
             row(
                 ui,
                 lang,
-                &t("Start in Arabic", "البدء بالعربية", lang),
-                &t(
-                    "Otherwise follows the Windows input language",
-                    "وإلا يتبع لغة الإدخال في ويندوز",
-                    lang,
-                ),
-                |ui| {
-                    toggle(ui, &mut self.working.keyboard.start_arabic);
-                },
-            );
-            row(
-                ui,
-                lang,
-                &t(
-                    "Split keyboard by default",
-                    "الكيبورد المنقسم افتراضياً",
-                    lang,
-                ),
-                &t(
-                    "Both sticks move cursors; LT/RT type. L3+R3 switches",
-                    "العصيان تحركان المؤشرين وLT/RT للكتابة. L3+R3 للتبديل",
-                    lang,
-                ),
-                |ui| {
-                    toggle(ui, &mut self.working.keyboard.split_mode);
-                },
-            );
-            row(
-                ui,
-                lang,
-                &t("Show controls when opened", "عرض الاختصارات عند الفتح", lang),
-                "",
-                |ui| {
-                    toggle(ui, &mut self.working.keyboard.show_hints_on_open);
-                },
-            );
-            row(
-                ui,
-                lang,
                 &t("Sound effects", "المؤثرات الصوتية", lang),
                 &t(
                     "Key clicks and menu sounds",
@@ -201,49 +140,6 @@ impl SettingsApp {
                 },
             );
         });
-        let learned = self.learned_words;
-        card(
-            ui,
-            lang,
-            &t("Word suggestions", "اقتراح الكلمات", lang),
-            &t(
-                "Learned words never leave this PC",
-                "الكلمات المحفوظة لا تغادر هذا الجهاز",
-                lang,
-            ),
-            |ui| {
-                row(
-                    ui,
-                    lang,
-                    &t("Learn my words", "تعلّم كلماتي", lang),
-                    &t(
-                        "Words you type twice appear as suggestions",
-                        "الكلمات التي تكتبها مرتين تظهر كاقتراحات",
-                        lang,
-                    ),
-                    |ui| {
-                        toggle(ui, &mut self.working.keyboard.learn_words);
-                    },
-                );
-                row(
-                    ui,
-                    lang,
-                    &format!(
-                        "{}: {learned}",
-                        t("Words saved on disk", "كلمات محفوظة على القرص", lang)
-                    ),
-                    "",
-                    |ui| {
-                        // Settings runs in a separate process. The live engine
-                        // can have unsaved learned words even when its on-disk
-                        // count is zero; always allow a reset request.
-                        if ui.button(t("Forget all", "حذف الكل", lang)).clicked() {
-                            self.confirm = Some(Confirm::ForgetWords);
-                        }
-                    },
-                );
-            },
-        );
         card(
             ui,
             lang,
@@ -267,5 +163,36 @@ impl SettingsApp {
                 }
             },
         );
+        if ui
+            .horizontal(|ui| {
+                if ui
+                    .add(accent_button(t(
+                        "👁 Preview keyboard now",
+                        "👁 معاينة الكيبورد الآن",
+                        lang,
+                    )))
+                    .clicked()
+                {
+                    let flag = if self.working.keyboard.start_arabic || lang == GuiLang::Ar {
+                        "--demo-kb-ar"
+                    } else {
+                        "--demo-kb"
+                    };
+                    let _ = crate::platform::spawn_self(&[
+                        flag.to_string(),
+                        "--no-elevate".to_string(),
+                    ]);
+                }
+                ui.button(t(
+                    "🛠 More keyboard & word-learning options in Advance…",
+                    "🛠 خيارات الكيبورد وتعلّم الكلمات في متقدم…",
+                    lang,
+                ))
+                .clicked()
+            })
+            .inner
+        {
+            self.page = SettingsPage::Advance;
+        }
     }
 }

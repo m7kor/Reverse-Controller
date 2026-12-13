@@ -51,234 +51,49 @@ impl SettingsApp {
             },
         );
         let m = &mut self.working.mouse;
-        card(ui, lang, &t("Speed", "السرعة", lang), "", |ui| {
-            row(
-                ui,
-                lang,
-                &t("Pointer speed", "سرعة المؤشر", lang),
-                &t(
-                    "Pixels per second at full tilt",
-                    "بكسل في الثانية عند أقصى ميل",
-                    lang,
-                ),
-                |ui| {
-                    ui.add(egui::Slider::new(&mut m.speed, 50.0..=3000.0).suffix(" px/s"));
-                },
-            );
-            row(
-                ui,
-                lang,
-                &t("Acceleration", "التسارع", lang),
-                &t(
-                    "Extra speed pushed onto the pointer while the stick stays near the edge",
-                    "سرعة إضافية تُضاف للمؤشر ما دامت العصا قرب الحافة",
-                    lang,
-                ),
-                |ui| {
-                    ui.add(egui::Slider::new(&mut m.acceleration, 0.0..=8000.0).suffix(" px/s"));
-                },
-            );
-            row(
-                ui,
-                lang,
-                &t("Acceleration starts at", "يبدأ التسارع عند", lang),
-                &t(
-                    "Of full deflection; below it the pointer keeps its base speed",
-                    "من أقصى ميل؛ وتحته يحافظ المؤشر على سرعته الأساسية",
-                    lang,
-                ),
-                |ui| {
-                    ui.add(
-                        egui::Slider::new(&mut m.acceleration_threshold, 0.0..=1.0)
-                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                    );
-                },
-            );
-            row(
-                ui,
-                lang,
-                &t("Horizontal speed", "السرعة الأفقية", lang),
-                &t("0 = same as pointer speed", "0 = مثل سرعة المؤشر", lang),
-                |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut m.speed_x)
-                            .speed(10.0)
-                            .range(0.0..=4000.0)
-                            .suffix(" px/s"),
-                    );
-                },
-            );
-            row(
-                ui,
-                lang,
-                &t("Vertical speed", "السرعة العمودية", lang),
-                &t("0 = same as pointer speed", "0 = مثل سرعة المؤشر", lang),
-                |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut m.speed_y)
-                            .speed(10.0)
-                            .range(0.0..=4000.0)
-                            .suffix(" px/s"),
-                    );
-                },
-            );
-        });
-        card(ui, lang, &t("Precision", "الدقة", lang), "", |ui| {
-            row(
-                ui,
-                lang,
-                &t("Sniper mode (LT)", "وضع القناص (LT)", lang),
-                &t(
-                    "Squeeze LT to slow the pointer for small targets",
-                    "اضغط LT لإبطاء المؤشر للأهداف الصغيرة",
-                    lang,
-                ),
-                |ui| {
-                    toggle(ui, &mut m.sniper_enabled);
-                },
-            );
-            if m.sniper_enabled {
-                row(
-                    ui,
-                    lang,
-                    &t(
-                        "Sniper speed at full squeeze",
-                        "سرعة القناص عند الضغط الكامل",
-                        lang,
-                    ),
-                    &t("Of the pointer speed", "من سرعة المؤشر", lang),
-                    |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut m.sniper_scale, 0.05..=0.8)
-                                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                        );
-                    },
-                );
-            }
-            row(
-                ui,
-                lang,
-                &t("Smart pointer", "المؤشر الذكي", lang),
-                &t(
-                    "Slows down over links and buttons; a full push still sweeps past",
-                    "يبطئ فوق الروابط والأزرار؛ الدفع الكامل يمر بسرعة",
-                    lang,
-                ),
-                |ui| {
-                    toggle(ui, &mut m.smart_pointer);
-                },
-            );
-            if m.smart_pointer {
-                row(
-                    ui,
-                    lang,
-                    &t("Speed over a link or button", "السرعة فوق رابط أو زر", lang),
-                    &t("Of the pointer speed", "من سرعة المؤشر", lang),
-                    |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut m.smart_pointer_speed, 0.15..=0.9)
-                                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                        );
-                    },
-                );
-            }
-            row(
-                ui,
-                lang,
-                &t(
-                    "Fine movement at full tilt",
-                    "حركة دقيقة عند أقصى ميل",
-                    lang,
-                ),
-                &t(
-                    "Pushing the stick all the way becomes fine movement",
-                    "دفع العصا للنهاية يتحول لحركة دقيقة",
-                    lang,
-                ),
-                |ui| {
-                    toggle(ui, &mut m.altsnap_enabled);
-                },
-            );
-            if m.altsnap_enabled {
-                row(
-                    ui,
-                    lang,
-                    &t("Starts at", "يبدأ عند", lang),
-                    &t("Of full deflection", "من أقصى ميل", lang),
-                    |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut m.altsnap_zone, 1000.0..=32000.0)
-                                .custom_formatter(|v, _| stick_pct(v)),
-                        );
-                    },
-                );
-                row(
-                    ui,
-                    lang,
-                    &t("Fine movement speed", "سرعة الحركة الدقيقة", lang),
-                    &t("Of the pointer speed", "من سرعة المؤشر", lang),
-                    |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut m.altsnap_speed, 0.05..=1.0)
-                                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                        );
-                    },
-                );
-            }
-        });
         card(
             ui,
             lang,
-            &t("Stick curve", "منحنى العصا", lang),
-            &t(
-                "Advanced shaping of the stick response",
-                "تشكيل متقدم لاستجابة العصا",
-                lang,
-            ),
+            &t("Speed & Precision", "السرعة والدقة", lang),
+            "",
             |ui| {
                 row(
                     ui,
                     lang,
-                    &t("8-way gate near centre", "قفل 8 اتجاهات قرب المركز", lang),
+                    &t("Pointer speed", "سرعة المؤشر", lang),
                     &t(
-                        "Stops slow diagonal drift; 0 = free analog",
-                        "يمنع الانحراف القطري البطيء؛ 0 = حركة حرة",
+                        "Pixels per second at full tilt",
+                        "بكسل في الثانية عند أقصى ميل",
                         lang,
                     ),
                     |ui| {
-                        ui.add(egui::Slider::new(&mut m.diagonal_range, 0.0..=100.0).suffix("%"));
+                        ui.add(egui::Slider::new(&mut m.speed, 50.0..=3000.0).suffix(" px/s"));
                     },
                 );
                 row(
                     ui,
                     lang,
-                    &t("Cruise zone", "منطقة الاندفاع", lang),
+                    &t("Sniper mode (LT)", "وضع القناص (LT)", lang),
                     &t(
-                        "Holding past this speeds up over time; 0 = the whole stick",
-                        "التثبيت بعدها يزيد السرعة تدريجياً؛ 0 = العصا كلها",
+                        "Squeeze LT to slow the pointer for small targets",
+                        "اضغط LT لإبطاء المؤشر للأهداف الصغيرة",
                         lang,
                     ),
                     |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut m.modifier_zone, 0.0..=32767.0)
-                                .custom_formatter(|v, _| stick_pct(v)),
-                        );
+                        toggle(ui, &mut m.sniper_enabled);
                     },
                 );
                 row(
                     ui,
                     lang,
-                    &t("Max zone", "منطقة التشبع", lang),
+                    &t("Smart pointer", "المؤشر الذكي", lang),
                     &t(
-                        "Deflection that counts as full speed",
-                        "الميل الذي يُعتبر سرعة كاملة",
+                        "Slows down over links and buttons; a full push still sweeps past",
+                        "يبطئ فوق الروابط والأزرار؛ الدفع الكامل يمر بسرعة",
                         lang,
                     ),
                     |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut m.max_zone, 8000.0..=32767.0)
-                                .custom_formatter(|v, _| stick_pct(v)),
-                        );
+                        toggle(ui, &mut m.smart_pointer);
                     },
                 );
             },
@@ -300,47 +115,6 @@ impl SettingsApp {
             row(
                 ui,
                 lang,
-                &t("Horizontal scroll speed", "سرعة التمرير الأفقي", lang),
-                &t("0 = 80% of scroll speed", "0 = 80% من سرعة التمرير", lang),
-                |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut m.wheel_speed_x)
-                            .speed(10.0)
-                            .range(0.0..=20000.0)
-                            .suffix(" ticks/s"),
-                    );
-                },
-            );
-            row(
-                ui,
-                lang,
-                &t("Vertical scroll speed", "سرعة التمرير العمودي", lang),
-                &t("0 = same as scroll speed", "0 = مثل سرعة التمرير", lang),
-                |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut m.wheel_speed_y)
-                            .speed(10.0)
-                            .range(0.0..=20000.0)
-                            .suffix(" ticks/s"),
-                    );
-                },
-            );
-            row(
-                ui,
-                lang,
-                &t("Lock to 4 directions", "تثبيت على 4 اتجاهات", lang),
-                &t(
-                    "Scroll straight up/down or left/right",
-                    "تمرير مستقيم للأعلى/الأسفل أو اليمين/اليسار",
-                    lang,
-                ),
-                |ui| {
-                    toggle(ui, &mut m.scroll_four_way);
-                },
-            );
-            row(
-                ui,
-                lang,
                 &t("Invert vertical scrolling", "عكس التمرير العمودي", lang),
                 &t(
                     "Turn on if pushing up scrolls down",
@@ -352,6 +126,16 @@ impl SettingsApp {
                 },
             );
         });
+        if ui
+            .button(t(
+                "🛠 More pointer & curve options in Advance…",
+                "🛠 خيارات المؤشر والمنحنيات المتقدمة…",
+                lang,
+            ))
+            .clicked()
+        {
+            self.page = SettingsPage::Advance;
+        }
     }
 
     pub(super) fn page_altsnap(&mut self, ui: &mut egui::Ui) {
@@ -361,90 +145,162 @@ impl SettingsApp {
         card(
             ui,
             lang,
-            &t("Window Management", "إدارة النوافذ", lang),
             &t(
-                "Move, resize, snap and arrange windows with the controller",
-                "تحريك وتغيير حجم ومحاذاة وترتيب النوافذ بيد التحكم",
+                "Window Management & AltSnap",
+                "إدارة النوافذ و AltSnap",
+                lang,
+            ),
+            &t(
+                "Move, resize, snap and arrange windows with the controller or mouse",
+                "تحريك وتغيير حجم ومحاذاة وترتيب النوافذ بيد التحكم أو الماوس",
                 lang,
             ),
             |ui| {
-                row(ui, lang, &t("Window control", "التحكم بالنوافذ", lang),
-                &t("Hold LB + RB: right stick moves, left stick resizes, D-pad snaps. The same move and resize can also be bound to the second layer",
-                   "اضغط LB + RB معاً: العصا اليمنى للتحريك، واليسرى لتغيير الحجم، والأسهم للمحاذاة. ويمكن أيضاً تعيين التحريك وتغيير الحجم على الوظائف الإضافية", lang), |ui| {
-                toggle(ui, &mut s.enabled);
-            });
-                if s.enabled {
-                    row(ui, lang, &t("Let a physical mouse & keyboard use window control too", "السماح للماوس ولوحة المفاتيح بالتحكم بالنوافذ أيضاً", lang),
-                    &t("Off = controller only. Leave off if you already run AltSnap or PowerToys", "معطّل = يد التحكم فقط. اتركه معطّلاً إذا كنت تستخدم AltSnap أو PowerToys", lang), |ui| {
-                    toggle(ui, &mut s.allow_physical_input);
-                });
-                    if s.allow_physical_input {
-                        row(ui, lang, &t("Mouse activation modifier", "زر التفعيل للماوس", lang),
-                        &t("Keyboard key held while clicking or dragging with the mouse (Alt is the AltSnap default)", "الزر المضغوط على لوحة المفاتيح أثناء النقر أو السحب بالماوس (Alt هو الافتراضي)", lang), |ui| {
-                        egui::ComboBox::from_id_salt("altsnap_mod_select")
-                            .selected_text(&s.modifier)
-                            .show_ui(ui, |ui| {
-                                for m in ["Alt", "Win", "Ctrl", "Shift"] {
-                                    if ui.selectable_label(s.modifier == m, m).clicked() {
-                                        s.modifier = m.to_string();
-                                    }
-                                }
-                            });
-                    });
-                    }
-                }
+                row(
+                    ui,
+                    lang,
+                    &t("Window control", "التحكم بالنوافذ", lang),
+                    &t(
+                        "Hold LB + RB: right stick moves, left stick resizes, D-pad snaps",
+                        "اضغط LB + RB معاً: العصا اليمنى للتحريك، واليسرى لتغيير الحجم، والأسهم للمحاذاة",
+                        lang,
+                    ),
+                    |ui| {
+                        toggle(ui, &mut s.enabled);
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &t("Quick presets", "أوضاع جاهزة", lang),
+                    &t(
+                        "Apply a balanced window-management setup in one click",
+                        "تطبيق إعداد متوازن لإدارة النوافذ بنقرة واحدة",
+                        lang,
+                    ),
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(t("Controller Default", "افتراضي ليد التحكم", lang))
+                                .clicked()
+                            {
+                                s.enabled = true;
+                                s.allow_physical_input = false;
+                                s.snap_to_edges = true;
+                                s.snap_distance = 16;
+                                s.auto_maximize = true;
+                                s.transparency_step = 20;
+                            }
+                            if ui
+                                .button(t("Precision Snap", "محاذاة دقيقة", lang))
+                                .clicked()
+                            {
+                                s.enabled = true;
+                                s.snap_to_edges = true;
+                                s.snap_distance = 8;
+                                s.transparency_step = 10;
+                            }
+                            if ui
+                                .button(t("Power User (+ Mouse)", "متقدم (+ الماوس)", lang))
+                                .clicked()
+                            {
+                                s.enabled = true;
+                                s.allow_physical_input = true;
+                                s.modifier = "Alt".to_string();
+                                s.snap_to_edges = true;
+                                s.snap_distance = 20;
+                                s.auto_maximize = true;
+                                s.transparency_step = 15;
+                            }
+                        });
+                    },
+                );
             },
         );
-
-        ui.add_enabled_ui(s.enabled, |ui| {
-            card(ui, lang, &t("Magnetic Edge Snapping", "المحاذاة المغناطيسية للحواف", lang),
-                &t("Snap windows cleanly to monitor boundaries during move or resize", "محاذاة النوافذ بسلاسة مع حواف الشاشة أثناء السحب أو تغيير الحجم", lang), |ui| {
-                row(ui, lang, &t("Snap to Screen Edges", "محاذاة لحواف الشاشة", lang),
-                    &t("Windows snap to monitor borders (Aero Snap)", "تلتصق النوافذ بحواف الشاشة بدقة", lang), |ui| {
-                    toggle(ui, &mut s.snap_to_edges);
-                });
-                if s.snap_to_edges {
-                    row(ui, lang, &t("Snapping Distance", "مسافة المحاذاة", lang),
-                        &t("Distance in pixels before edge snaps (0 = off)", "المسافة بالبكسل للالتصاق بالحافة (0 = معطل)", lang), |ui| {
-                        ui.add(egui::Slider::new(&mut s.snap_distance, 0..=50).suffix(" px"));
-                    });
-                    row(ui, lang, &t("Maximize on Top Drag", "تكبير عند السحب للأعلى", lang),
-                        &t("Physical mouse only: dragging a window to the top of the monitor maximizes it", "للماوس فقط: سحب النافذة لأعلى الشاشة يكبرها لملء الشاشة", lang), |ui| {
-                        toggle(ui, &mut s.auto_maximize);
-                    });
-                }
-            });
-
-            card(ui, lang, &t("Transparency", "الشفافية", lang), "", |ui| {
-                row(ui, lang, &t("Transparency Step", "خطوة الشفافية", lang),
-                    &t("Percentage delta when cycling window opacity (e.g. 20%)", "نسبة تغيير شفافية النافذة في كل تبديل", lang), |ui| {
-                    ui.add(egui::Slider::new(&mut s.transparency_step, 5..=50).suffix("%"));
-                });
-            });
-        });
 
         card(
             ui,
             lang,
             &t("Window Shortcuts Reference", "دليل اختصارات النوافذ", lang),
-            "",
+            &t(
+                "Quick reference for controller Window Mode (LB + RB) and mouse AltSnap",
+                "مرجع سريع لوضع النوافذ بيد التحكم (LB + RB) وAltSnap بالماوس",
+                lang,
+            ),
             |ui| {
-                ui.label(t(
-                "• Hold LB + RB: window mode — right stick moves, left stick resizes\n\
-                 • Window mode: A pin · B close · X roll up · Y cycle transparency · Start maximize/restore\n\
-                 • Window mode: D-pad ←/→ snap left/right · ↑/↓ maximize/minimize\n\
-                 • Second layer: right stick / left stick move / resize without leaving the desktop layer\n\
-                 • Bind any button to pin, roll up, transparency, quadrant snap, close or minimize\n\
-                 • Physical mouse (when enabled): modifier + drag moves, right-drag resizes, wheel changes transparency",
-                "• اضغط LB + RB معاً: وضع النوافذ — العصا اليمنى للتحريك والعصا اليسرى لتغيير الحجم\n\
-                 • في وضع النوافذ: A تثبيت · B إغلاق · X طي · Y تبديل الشفافية · Start تكبير/استعادة\n\
-                 • في وضع النوافذ: الأسهم ←/→ محاذاة يسار/يمين · ↑/↓ تكبير/تصغير\n\
-                 • الوظائف الإضافية: العصا اليمنى/اليسرى للتحريك/تغيير الحجم دون مغادرة طبقة سطح المكتب\n\
-                 • يمكن تعيين أي زر للتثبيت أو الطي أو الشفافية أو محاذاة الزوايا أو الإغلاق أو التصغير\n\
-                 • الماوس (عند تفعيله): زر التعديل + السحب للتحريك، والسحب الأيمن لتغيير الحجم، والعجلة للشفافية",
-                lang
-            ));
+                let items = [
+                    (
+                        "LB + RB + R-Stick",
+                        t("Move window", "تحريك النافذة", lang),
+                        C_ACCENT,
+                    ),
+                    (
+                        "LB + RB + L-Stick",
+                        t("Resize from edge", "تغيير الحجم من الحافة", lang),
+                        C_ACCENT,
+                    ),
+                    (
+                        "LB + RB + D-Pad",
+                        t(
+                            "Snap left/right · max/min",
+                            "محاذاة يسار/يمين · تكبير/تصغير",
+                            lang,
+                        ),
+                        C_INFO,
+                    ),
+                    (
+                        "LB + RB + A",
+                        t("Pin always on top", "تثبيت في المقدمة", lang),
+                        C_GOOD,
+                    ),
+                    (
+                        "LB + RB + X",
+                        t("Roll up / shade", "طي إلى شريط العنوان", lang),
+                        C_INFO,
+                    ),
+                    (
+                        "LB + RB + Y",
+                        t("Cycle transparency", "تبديل الشفافية", lang),
+                        C_WARN,
+                    ),
+                    (
+                        "LB + RB + Start",
+                        t("Maximize / restore", "تكبير / استعادة", lang),
+                        C_GOOD,
+                    ),
+                    (
+                        "LB + RB + B",
+                        t("Close window", "إغلاق النافذة", lang),
+                        C_BAD,
+                    ),
+                ];
+                let avail = ui.available_width();
+                let col_w = ((avail - 12.0) / 2.0).max(180.0);
+                for pair in items.chunks(2) {
+                    ui.horizontal(|ui| {
+                        for (idx, (chord, desc, color)) in pair.iter().enumerate() {
+                            if idx > 0 {
+                                ui.add_space(12.0);
+                            }
+                            ui.horizontal(|ui| {
+                                ui.set_width(col_w);
+                                pill(ui, chord, *color);
+                                ui.label(egui::RichText::new(desc).size(12.0).color(C_TEXT));
+                            });
+                        }
+                    });
+                }
             },
         );
+        if ui
+            .button(t(
+                "🛠 Physical mouse & snap tuning in Advance…",
+                "🛠 إعدادات الماوس الفيزيائي والمحاذاة في متقدم…",
+                lang,
+            ))
+            .clicked()
+        {
+            self.page = SettingsPage::Advance;
+        }
     }
 }

@@ -93,9 +93,44 @@ pub fn load(path: &Path) -> Result<Profile, String> {
         let cfg = crate::amgp::load_amgp_file(path)?;
         return Ok(Profile::from_bindings(cfg.bindings));
     }
-    let raw = std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let raw = crate::storage::read_to_string_bounded(path, 2 * 1024 * 1024)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
     serde_json::from_str(raw.strip_prefix('\u{feff}').unwrap_or(&raw))
         .map_err(|e| format!("parse {}: {e}", path.display()))
+}
+
+fn is_windows_reserved_device_name(stem: &str) -> bool {
+    let base = stem.split('.').next().unwrap_or(stem);
+    matches!(
+        base.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub(crate) fn safe_profile_path(dir: &Path, stem: &str) -> Result<PathBuf, String> {
+    plain_profile_path(dir, stem)
 }
 
 fn plain_profile_path(dir: &Path, stem: &str) -> Result<PathBuf, String> {
@@ -103,6 +138,7 @@ fn plain_profile_path(dir: &Path, stem: &str) -> Result<PathBuf, String> {
         || stem.is_empty()
         || stem.starts_with('.')
         || stem.ends_with(['.', ' '])
+        || is_windows_reserved_device_name(stem)
         || stem
             .chars()
             .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
@@ -609,5 +645,26 @@ mod reserved_name_regressions {
         assert_eq!(std::fs::read(&entries[0].path).unwrap(), bytes);
         assert!(!unique_stem(&dir, "DEFAULT").eq_ignore_ascii_case(DEFAULT_NAME));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reserved_dos_device_names_are_rejected() {
+        let dir = std::env::temp_dir().join("cc-dos-names");
+        for bad in [
+            "CON",
+            "nul",
+            "PRN",
+            "aux",
+            "COM1",
+            "LPT9",
+            "con.extra",
+            ".dot",
+        ] {
+            assert!(
+                safe_profile_path(&dir, bad).is_err(),
+                "{bad} must be rejected"
+            );
+        }
+        assert!(safe_profile_path(&dir, "Console").is_ok());
     }
 }

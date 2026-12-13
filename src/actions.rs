@@ -129,6 +129,52 @@ pub enum Action {
 /// This matters more than it looks: `Action` appears inside `PadBindingDef`,
 /// so a single unrecognised spelling fails the *entire* binding list and the
 /// mouse silently stops responding.
+fn parse_unit_action(name: &str) -> Option<Action> {
+    match name {
+        "DoNothing" => Some(Action::DoNothing),
+        "TurnOffController" => Some(Action::TurnOffController),
+        "ToggleVirtualKeyboard" => Some(Action::ToggleVirtualKeyboard),
+        "ShowDesktop" => Some(Action::ShowDesktop),
+        "ToggleEnabled" => Some(Action::ToggleEnabled),
+        "ToggleDragLock" => Some(Action::ToggleDragLock),
+        "VoiceDictation" => Some(Action::VoiceDictation),
+        "TaskView" => Some(Action::TaskView),
+        "SnapWindowLeft" => Some(Action::SnapWindowLeft),
+        "SnapWindowRight" => Some(Action::SnapWindowRight),
+        "MaximizeWindow" => Some(Action::MaximizeWindow),
+        "MinimizeWindow" => Some(Action::MinimizeWindow),
+        "CloseActiveWindow" => Some(Action::CloseActiveWindow),
+        "NextVirtualDesktop" => Some(Action::NextVirtualDesktop),
+        "PrevVirtualDesktop" => Some(Action::PrevVirtualDesktop),
+        "RadialMenu" => Some(Action::RadialMenu),
+        "WindowDrag" => Some(Action::WindowDrag),
+        "WindowResize" => Some(Action::WindowResize),
+        "WindowToggleTopmost" => Some(Action::WindowToggleTopmost),
+        "WindowToggleRoll" => Some(Action::WindowToggleRoll),
+        "WindowCycleTransparency" => Some(Action::WindowCycleTransparency),
+        "WindowLower" => Some(Action::WindowLower),
+        "WindowCloseUnderCursor" => Some(Action::WindowCloseUnderCursor),
+        "WindowToggleMaximizeUnderCursor" => Some(Action::WindowToggleMaximizeUnderCursor),
+        "WindowMinimizeUnderCursor" => Some(Action::WindowMinimizeUnderCursor),
+        "WindowSnapTopLeft" => Some(Action::WindowSnapTopLeft),
+        "WindowSnapTopRight" => Some(Action::WindowSnapTopRight),
+        "WindowSnapBottomLeft" => Some(Action::WindowSnapBottomLeft),
+        "WindowSnapBottomRight" => Some(Action::WindowSnapBottomRight),
+        "NextProfile" => Some(Action::NextProfile),
+        "PrevProfile" => Some(Action::PrevProfile),
+        "CursorNextMonitor" => Some(Action::CursorNextMonitor),
+        "CenterCursor" => Some(Action::CenterCursor),
+        "DoubleClick" => Some(Action::DoubleClick),
+        _ => None,
+    }
+}
+
+/// Custom `Deserialize` that accepts both legacy bare-string actions and
+/// current `{"Variant": payload}` objects.
+///
+/// Used instead of a derived implementation so an unrecognised or legacy
+/// spelling fails cleanly with a descriptive error rather than silently
+/// breaking existing `config.json` files.
 impl<'de> Deserialize<'de> for Action {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = serde_json::Value::deserialize(d)?;
@@ -137,43 +183,8 @@ impl<'de> Deserialize<'de> for Action {
             // unit variant before it gained `flip_y`.
             serde_json::Value::String(s) => match s.as_str() {
                 "MouseScroll" => Ok(Action::MouseScroll { flip_y: false }),
-                "DoNothing" => Ok(Action::DoNothing),
-                "TurnOffController" => Ok(Action::TurnOffController),
-                "ToggleVirtualKeyboard" => Ok(Action::ToggleVirtualKeyboard),
-                "ShowDesktop" => Ok(Action::ShowDesktop),
-                "ToggleEnabled" => Ok(Action::ToggleEnabled),
-                "ToggleDragLock" => Ok(Action::ToggleDragLock),
-                "VoiceDictation" => Ok(Action::VoiceDictation),
-                "TaskView" => Ok(Action::TaskView),
-                "SnapWindowLeft" => Ok(Action::SnapWindowLeft),
-                "SnapWindowRight" => Ok(Action::SnapWindowRight),
-                "MaximizeWindow" => Ok(Action::MaximizeWindow),
-                "MinimizeWindow" => Ok(Action::MinimizeWindow),
-                "CloseActiveWindow" => Ok(Action::CloseActiveWindow),
-                "NextVirtualDesktop" => Ok(Action::NextVirtualDesktop),
-                "PrevVirtualDesktop" => Ok(Action::PrevVirtualDesktop),
-                "RadialMenu" => Ok(Action::RadialMenu),
-                "WindowDrag" => Ok(Action::WindowDrag),
-                "WindowResize" => Ok(Action::WindowResize),
-                "WindowToggleTopmost" => Ok(Action::WindowToggleTopmost),
-                "WindowToggleRoll" => Ok(Action::WindowToggleRoll),
-                "WindowCycleTransparency" => Ok(Action::WindowCycleTransparency),
-                "WindowLower" => Ok(Action::WindowLower),
-                "WindowCloseUnderCursor" => Ok(Action::WindowCloseUnderCursor),
-                "WindowToggleMaximizeUnderCursor" => Ok(Action::WindowToggleMaximizeUnderCursor),
-                "WindowMinimizeUnderCursor" => Ok(Action::WindowMinimizeUnderCursor),
-                "WindowSnapTopLeft" => Ok(Action::WindowSnapTopLeft),
-                "WindowSnapTopRight" => Ok(Action::WindowSnapTopRight),
-                "WindowSnapBottomLeft" => Ok(Action::WindowSnapBottomLeft),
-                "WindowSnapBottomRight" => Ok(Action::WindowSnapBottomRight),
-                "NextProfile" => Ok(Action::NextProfile),
-                "PrevProfile" => Ok(Action::PrevProfile),
-                "CursorNextMonitor" => Ok(Action::CursorNextMonitor),
-                "CenterCursor" => Ok(Action::CenterCursor),
-                "DoubleClick" => Ok(Action::DoubleClick),
-                other => Err(serde::de::Error::custom(format!(
-                    "unknown action {other:?}"
-                ))),
+                other => parse_unit_action(other)
+                    .ok_or_else(|| serde::de::Error::custom(format!("unknown action {other:?}"))),
             },
             serde_json::Value::Object(m) => {
                 // Every action is a single-key object: `{"Key": {...}}`.
@@ -242,31 +253,9 @@ impl<'de> Deserialize<'de> for Action {
                     "Excluded" => serde_json::from_value(val.clone())
                         .map(Action::Excluded)
                         .map_err(|_| bad("Excluded")),
-                    "DoNothing" => Ok(Action::DoNothing),
-                    "TurnOffController" => Ok(Action::TurnOffController),
-                    "ToggleVirtualKeyboard" => Ok(Action::ToggleVirtualKeyboard),
-                    "ShowDesktop" => Ok(Action::ShowDesktop),
-                    "ToggleEnabled" => Ok(Action::ToggleEnabled),
-                    "ToggleDragLock" => Ok(Action::ToggleDragLock),
-                    "VoiceDictation" => Ok(Action::VoiceDictation),
-                    "TaskView" => Ok(Action::TaskView),
-                    "SnapWindowLeft" => Ok(Action::SnapWindowLeft),
-                    "SnapWindowRight" => Ok(Action::SnapWindowRight),
-                    "MaximizeWindow" => Ok(Action::MaximizeWindow),
-                    "MinimizeWindow" => Ok(Action::MinimizeWindow),
-                    "CloseActiveWindow" => Ok(Action::CloseActiveWindow),
-                    "NextVirtualDesktop" => Ok(Action::NextVirtualDesktop),
-                    "PrevVirtualDesktop" => Ok(Action::PrevVirtualDesktop),
-                    "RadialMenu" => Ok(Action::RadialMenu),
-                    "WindowDrag" => Ok(Action::WindowDrag),
-                    "NextProfile" => Ok(Action::NextProfile),
-                    "PrevProfile" => Ok(Action::PrevProfile),
-                    "CursorNextMonitor" => Ok(Action::CursorNextMonitor),
-                    "CenterCursor" => Ok(Action::CenterCursor),
-                    "DoubleClick" => Ok(Action::DoubleClick),
-                    other => Err(serde::de::Error::custom(format!(
-                        "unknown action {other:?}"
-                    ))),
+                    other => parse_unit_action(other).ok_or_else(|| {
+                        serde::de::Error::custom(format!("unknown action {other:?}"))
+                    }),
                 }
             }
             other => Err(serde::de::Error::custom(format!(
@@ -329,12 +318,37 @@ mod tests {
     #[test]
     fn every_unit_action_loads_in_string_and_object_form() {
         for want in [
-            Action::WindowDrag,
+            Action::DoNothing,
+            Action::TurnOffController,
+            Action::ToggleVirtualKeyboard,
+            Action::ShowDesktop,
+            Action::ToggleEnabled,
+            Action::ToggleDragLock,
+            Action::VoiceDictation,
+            Action::TaskView,
+            Action::SnapWindowLeft,
+            Action::SnapWindowRight,
+            Action::MaximizeWindow,
+            Action::MinimizeWindow,
+            Action::CloseActiveWindow,
+            Action::NextVirtualDesktop,
+            Action::PrevVirtualDesktop,
             Action::RadialMenu,
+            Action::WindowDrag,
+            Action::WindowResize,
+            Action::WindowToggleTopmost,
+            Action::WindowToggleRoll,
+            Action::WindowCycleTransparency,
+            Action::WindowLower,
+            Action::WindowCloseUnderCursor,
+            Action::WindowToggleMaximizeUnderCursor,
+            Action::WindowMinimizeUnderCursor,
+            Action::WindowSnapTopLeft,
+            Action::WindowSnapTopRight,
+            Action::WindowSnapBottomLeft,
+            Action::WindowSnapBottomRight,
             Action::NextProfile,
             Action::PrevProfile,
-            Action::NextVirtualDesktop,
-            Action::VoiceDictation,
             Action::CursorNextMonitor,
             Action::CenterCursor,
             Action::DoubleClick,

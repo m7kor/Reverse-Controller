@@ -27,6 +27,7 @@ use blueprint::*;
 mod widgets;
 use catalog::*;
 use widgets::*;
+mod advance;
 mod buttons;
 mod controller;
 mod dashboard;
@@ -45,6 +46,30 @@ pub enum GuiLang {
     #[default]
     En,
     Ar,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ControllerStyle {
+    Xbox,
+    PlayStation,
+    SwitchPro,
+}
+
+impl ControllerStyle {
+    fn from_live(live: &Live) -> Self {
+        let lower = live.name.to_ascii_lowercase();
+        if lower.contains("playstation")
+            || lower.contains("dualsense")
+            || lower.contains("dualshock")
+            || lower.contains("sony")
+        {
+            Self::PlayStation
+        } else if lower.contains("switch") || lower.contains("nintendo") {
+            Self::SwitchPro
+        } else {
+            Self::Xbox
+        }
+    }
 }
 
 /// Localized string helper: returns `en` when in English mode, or reshaped `ar_str` when in Arabic mode.
@@ -77,10 +102,30 @@ fn merge_edits(
                 let now = latest.get(key).unwrap_or(&serde_json::Value::Null);
                 result.insert(key.clone(), merge_edits(old, value, now));
             }
+            for (key, old_val) in before {
+                if !changes.contains_key(key) && latest.get(key) == Some(old_val) {
+                    result.remove(key);
+                }
+            }
             serde_json::Value::Object(result)
         }
         _ => edited.clone(),
     }
+}
+
+fn centered_container(ui: &mut egui::Ui, max_width: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let avail = ui.available_width();
+    let width = avail.min(max_width);
+    let pad = ((avail - width) * 0.5).max(0.0);
+    ui.horizontal_top(|ui| {
+        if pad > 0.0 {
+            ui.add_space(pad);
+        }
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            add_contents(ui);
+        });
+    });
 }
 
 fn stick_preview(ui: &mut egui::Ui, title: &str, x: i16, y: i16, dead_zone: u16, lang: GuiLang) {
@@ -123,6 +168,7 @@ fn stick_preview(ui: &mut egui::Ui, title: &str, x: i16, y: i16, dead_zone: u16,
         let nx = (x as f32 / 32767.0).clamp(-1.0, 1.0);
         let ny = (y as f32 / 32767.0).clamp(-1.0, 1.0);
         let dot = center + egui::vec2(nx * radius, -ny * radius);
+        let deflection = ((x as f32).hypot(y as f32) / 32767.0 * 100.0).clamp(0.0, 100.0);
         let in_dead_zone = ((x as f32).hypot(y as f32)) < dead_zone as f32;
         let color = if in_dead_zone {
             egui::Color32::from_rgb(225, 169, 78)
@@ -131,9 +177,15 @@ fn stick_preview(ui: &mut egui::Ui, title: &str, x: i16, y: i16, dead_zone: u16,
         };
         painter.circle_filled(dot, 6.0, color);
         ui.label(if in_dead_zone {
-            t("Inside dead zone", "داخل منطقة الخمول", lang)
+            format!(
+                "{deflection:.0}% · {}",
+                t("Inside dead zone", "داخل منطقة الخمول", lang)
+            )
         } else {
-            t("Active input", "إدخال نشط", lang)
+            format!(
+                "{deflection:.0}% · {}",
+                t("Active input", "إدخال نشط", lang)
+            )
         });
     });
 }
@@ -591,50 +643,46 @@ fn battery_text(level: u8, lang: GuiLang) -> String {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum SettingsPage {
-    Home,
     Tutorial,
+    Buttons,
     Pointer,
     AltSnap,
     Controller,
     Keyboard,
-    Buttons,
     Profiles,
     General,
-    About,
+    Advance,
 }
 
 impl SettingsPage {
-    const ALL: [SettingsPage; 10] = [
-        SettingsPage::Home,
+    const ALL: [SettingsPage; 9] = [
         SettingsPage::Tutorial,
+        SettingsPage::Buttons,
         SettingsPage::Pointer,
         SettingsPage::AltSnap,
         SettingsPage::Controller,
         SettingsPage::Keyboard,
-        SettingsPage::Buttons,
         SettingsPage::Profiles,
         SettingsPage::General,
-        SettingsPage::About,
+        SettingsPage::Advance,
     ];
 
     fn icon(self) -> &'static str {
         match self {
-            SettingsPage::Home => "🏠",
             SettingsPage::Tutorial => "🎓",
+            SettingsPage::Buttons => "🔘",
             SettingsPage::Pointer => "🖱",
             SettingsPage::AltSnap => "🗖",
             SettingsPage::Controller => "🎮",
             SettingsPage::Keyboard => "⌨",
-            SettingsPage::Buttons => "🔘",
             SettingsPage::Profiles => "🗂",
             SettingsPage::General => "⚙",
-            SettingsPage::About => "ℹ",
+            SettingsPage::Advance => "🛠",
         }
     }
 
     fn title(self, lang: GuiLang) -> String {
         let (en, ar_str) = match self {
-            SettingsPage::Home => ("Home", "الرئيسية"),
             SettingsPage::Pointer => ("Pointer", "المؤشر"),
             SettingsPage::AltSnap => ("Windows", "النوافذ"),
             SettingsPage::Controller => ("Controller", "يد التحكم"),
@@ -642,7 +690,7 @@ impl SettingsPage {
             SettingsPage::Buttons => ("Buttons", "الأزرار"),
             SettingsPage::Profiles => ("Profiles", "البروفايلات"),
             SettingsPage::General => ("General", "عام"),
-            SettingsPage::About => ("About", "حول البرنامج"),
+            SettingsPage::Advance => ("Advance", "متقدم"),
             SettingsPage::Tutorial => ("Getting started", "البداية السريعة"),
         };
         t(en, ar_str, lang)
@@ -650,10 +698,6 @@ impl SettingsPage {
 
     fn subtitle(self, lang: GuiLang) -> String {
         let (en, ar_str) = match self {
-            SettingsPage::Home => (
-                "Status and your controller at a glance",
-                "الحالة ويد التحكم بنظرة سريعة",
-            ),
             SettingsPage::Pointer => ("Speed, precision and scrolling", "السرعة والدقة والتمرير"),
             SettingsPage::AltSnap => (
                 "Window dragging, edge snapping, resizing and controls",
@@ -673,10 +717,13 @@ impl SettingsPage {
                 "مجموعات أزرار لكل برنامج، تتبدل تلقائياً",
             ),
             SettingsPage::General => (
-                "Language, startup, games and troubleshooting",
-                "اللغة والتشغيل والألعاب وحل المشكلات",
+                "Language, startup, fullscreen and privacy",
+                "اللغة والتشغيل وملء الشاشة والخصوصية",
             ),
-            SettingsPage::About => ("Version and privacy", "الإصدار والخصوصية"),
+            SettingsPage::Advance => (
+                "Fine-tuning, power-user options and maintenance",
+                "ضبط دقيق وخيارات متقدمة وصيانة",
+            ),
             SettingsPage::Tutorial => (
                 "Learn the basics in a minute, with your controller",
                 "تعلّم الأساسيات في دقيقة بيد التحكم",
@@ -709,7 +756,7 @@ enum Confirm {
     CloseUnsaved,
 }
 
-/// Order in which buttons are listed on the Buttons and Home pages.
+/// Order in which buttons are listed on the Buttons page.
 const INPUT_ORDER: [Input; 17] = [
     Input::A,
     Input::B,
@@ -826,6 +873,8 @@ struct SettingsApp {
     editing_binding: Option<(Input, Option<Modifier>)>,
     /// Live filter inside the Action Studio.
     action_search: String,
+    /// Live filter inside the Advance page.
+    advance_search: String,
     /// `None` means "All"; otherwise only this action group is listed.
     action_group_filter: Option<ActionGroup>,
     /// Whether the press-to-bind recorder is listening for a keyboard chord.
@@ -860,7 +909,7 @@ impl SettingsApp {
                     .into_iter()
                     .find(|p| format!("{p:?}").eq_ignore_ascii_case(want.trim()))
             })
-            .unwrap_or(SettingsPage::Home);
+            .unwrap_or(SettingsPage::Tutorial);
         SettingsApp {
             engine,
             hotkey_text: working.toggle_hotkey.clone(),
@@ -900,6 +949,7 @@ impl SettingsApp {
             buttons_view_mode: ButtonsViewMode::Blueprint,
             editing_binding: None,
             action_search: String::new(),
+            advance_search: String::new(),
             action_group_filter: None,
             binding_recording: false,
             binding_record_repeat: false,
@@ -1142,6 +1192,7 @@ impl SettingsApp {
                 }
             }
         };
+        let prev_working = self.working.clone();
         self.working.profile_revision = self.working.profile_revision.wrapping_add(1);
         self.working.bindings = bindings;
         if clear_name {
@@ -1149,13 +1200,14 @@ impl SettingsApp {
         } else {
             self.working.active_profile = stem.to_string();
         }
-        self.active_profile = stem.to_string();
         if self.commit() {
             let (en, ar_str) = (
                 format!("Profile '{stem}' activated"),
                 format!("تم تفعيل البروفايل '{stem}'"),
             );
             self.say(&en, &ar_str);
+        } else {
+            self.working = prev_working;
         }
     }
 
@@ -1181,7 +1233,6 @@ impl SettingsApp {
             SettingsPage::Controller
                 | SettingsPage::Tutorial
                 | SettingsPage::Buttons
-                | SettingsPage::Home
                 | SettingsPage::Pointer
         );
         let need_pad = live_view || self.calibration.is_some() || self.wizard.is_some();
@@ -1321,32 +1372,68 @@ impl SettingsApp {
                     .small()
                     .color(C_DIM),
             );
-            ui.add_space(14.0);
-            for page in SettingsPage::ALL {
+            ui.add_space(12.0);
+            for (idx, page) in SettingsPage::ALL.iter().copied().enumerate() {
+                if page == SettingsPage::Buttons {
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(self.tr("CONTROLS", "التحكم"))
+                            .size(10.5)
+                            .strong()
+                            .color(C_DIM),
+                    );
+                    ui.add_space(3.0);
+                } else if page == SettingsPage::Profiles {
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(self.tr("SYSTEM", "النظام"))
+                            .size(10.5)
+                            .strong()
+                            .color(C_DIM),
+                    );
+                    ui.add_space(3.0);
+                } else if idx > 0 {
+                    ui.add_space(2.0);
+                }
+
                 let selected = self.page == page;
                 let text = if self.lang == GuiLang::Ar {
                     format!("{}  {}", page.title(self.lang), page.icon())
                 } else {
                     format!("{}  {}", page.icon(), page.title(self.lang))
                 };
-                let label = egui::RichText::new(&text).size(15.5).color(if selected {
-                    C_ON_ACCENT
-                } else {
-                    C_TEXT
-                });
-                let button = egui::Button::new(label)
-                    .fill(if selected {
+                let label_color = if selected { C_ON_ACCENT } else { C_TEXT };
+                let avail_w = ui.available_width();
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(avail_w, 34.0), egui::Sense::click());
+                if ui.is_rect_visible(rect) {
+                    let fill = if selected {
                         C_ACCENT
+                    } else if response.hovered() {
+                        C_CARD
                     } else {
                         egui::Color32::TRANSPARENT
-                    })
-                    .stroke(egui::Stroke::NONE)
-                    .min_size(egui::vec2(ui.available_width(), 36.0));
-                let response = ui
-                    .push_id(("page-navigation", page), |ui| ui.add(button))
-                    .inner;
+                    };
+                    ui.painter()
+                        .rect_filled(rect, egui::CornerRadius::same(8), fill);
+                    let galley = ui.painter().layout_no_wrap(
+                        text,
+                        egui::FontId::proportional(14.5),
+                        label_color,
+                    );
+                    let pad_x = 12.0;
+                    let text_pos = if self.lang == GuiLang::Ar {
+                        egui::pos2(
+                            rect.right() - pad_x - galley.size().x,
+                            rect.center().y - galley.size().y * 0.5,
+                        )
+                    } else {
+                        egui::pos2(rect.left() + pad_x, rect.center().y - galley.size().y * 0.5)
+                    };
+                    ui.painter().galley(text_pos, galley, label_color);
+                }
                 #[cfg(test)]
-                self.nav_test_rects.push((page, response.rect));
+                self.nav_test_rects.push((page, rect));
                 if response.clicked() {
                     self.page = page;
                     if page == SettingsPage::Keyboard {
@@ -1356,66 +1443,175 @@ impl SettingsApp {
                     }
                 }
             }
-            ui.add_space(18.0);
-            let (text, color) = self.mode_text(live);
-            pill(ui, &text, color);
-            if live.connected && !live.name.is_empty() {
-                ui.label(
-                    egui::RichText::new(format!("🎮 {}", live.name))
-                        .small()
-                        .color(C_DIM),
-                );
-            }
-            if live.connected && live.wired {
-                ui.label(
-                    egui::RichText::new(format!("🔌 {}", self.tr("Wired", "سلكية")))
-                        .small()
-                        .color(C_DIM),
-                );
-            } else if let Some(level) = live.battery.filter(|_| live.connected) {
-                ui.label(
-                    egui::RichText::new(format!("🔋 {}", battery_text(level, self.lang)))
-                        .small()
-                        .color(C_DIM),
-                );
-            }
             ui.add_space(14.0);
-            ui.label(
-                egui::RichText::new(self.tr("Language", "اللغة"))
-                    .small()
-                    .color(C_DIM),
-            );
-            let mut chosen = None;
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
-                let layout = if self.lang == GuiLang::Ar {
-                    egui::Layout::right_to_left(egui::Align::Center)
-                } else {
-                    egui::Layout::left_to_right(egui::Align::Center)
-                };
-                ui.with_layout(layout, |ui| {
-                    for (setting, label) in [
-                        ("auto", self.tr("Auto", "تلقائي")),
-                        ("en", "English".to_string()),
-                        ("ar", ar("العربية")),
-                    ] {
-                        let on = self.working.gui_language.eq_ignore_ascii_case(setting);
-                        let button = ui.selectable_label(on, egui::RichText::new(label).size(12.0));
-                        let button = if setting == "auto" {
-                            button.on_hover_text(self.tr("Same as Windows", "مثل ويندوز"))
-                        } else {
-                            button
-                        };
-                        if button.clicked() {
-                            chosen = Some(setting);
-                        }
+            egui::Frame::NONE
+                .fill(C_CARD)
+                .stroke(egui::Stroke::new(1.0_f32, C_CARD_BORDER))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let (text, color) = self.mode_text(live);
+                    pill(ui, &text, color);
+                    ui.add_space(4.0);
+                    let pad_line = if !live.connected {
+                        self.tr("No controller", "لا توجد يد تحكم")
+                    } else if live.name.is_empty() {
+                        self.tr("Controller connected", "يد التحكم متصلة")
+                    } else {
+                        format!("🎮 {}", live.name)
+                    };
+                    ui.label(egui::RichText::new(pad_line).small().color(C_DIM));
+                    if live.connected && live.wired {
+                        ui.label(
+                            egui::RichText::new(format!("🔌 {}", self.tr("Wired", "سلكية")))
+                                .small()
+                                .color(C_DIM),
+                        );
+                    } else if let Some(level) = live.battery.filter(|_| live.connected) {
+                        ui.label(
+                            egui::RichText::new(format!("🔋 {}", battery_text(level, self.lang)))
+                                .small()
+                                .color(C_DIM),
+                        );
+                    }
+                    let mut next_profile: Option<String> = None;
+                    let mut open_profiles = false;
+                    let active_stem = self.active_profile.clone();
+                    let profiles = self.profile_list.clone();
+                    let active_label = if active_stem == crate::profiles::DEFAULT_NAME {
+                        self.tr("Default", "الافتراضي")
+                    } else {
+                        profiles
+                            .iter()
+                            .find(|p| {
+                                p.path
+                                    .file_stem()
+                                    .is_some_and(|s| s.to_string_lossy() == active_stem)
+                            })
+                            .map(|p| p.name.clone())
+                            .unwrap_or_else(|| active_stem.clone())
+                    };
+                    ui.add_space(4.0);
+                    egui::ComboBox::from_id_salt("sidebar-profile-switch")
+                        .width(ui.available_width())
+                        .selected_text(format!("🗂 {active_label}"))
+                        .show_ui(ui, |ui| {
+                            let default_selected = active_stem == crate::profiles::DEFAULT_NAME;
+                            if ui
+                                .selectable_label(
+                                    default_selected,
+                                    format!("★ {}", self.tr("Default", "الافتراضي")),
+                                )
+                                .clicked()
+                                && !default_selected
+                            {
+                                next_profile = Some(crate::profiles::DEFAULT_NAME.to_string());
+                            }
+                            for p in &profiles {
+                                let stem = p
+                                    .path
+                                    .file_stem()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .to_string();
+                                let selected = active_stem == stem;
+                                if ui
+                                    .selectable_label(selected, format!("🎮 {}", p.name))
+                                    .clicked()
+                                    && !selected
+                                {
+                                    next_profile = Some(stem);
+                                }
+                            }
+                            ui.separator();
+                            if ui
+                                .selectable_label(
+                                    false,
+                                    self.tr("Manage profiles…", "إدارة البروفايلات…"),
+                                )
+                                .clicked()
+                            {
+                                open_profiles = true;
+                            }
+                        });
+                    if let Some(stem) = next_profile {
+                        self.activate_profile(&stem);
+                    } else if open_profiles {
+                        self.page = SettingsPage::Profiles;
+                    }
+                    if !live.profile.is_empty()
+                        && !live.profile.eq_ignore_ascii_case(&active_stem)
+                        && !(active_stem == crate::profiles::DEFAULT_NAME
+                            && live.profile.eq_ignore_ascii_case("default"))
+                    {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "⚡ {}: {}",
+                                self.tr("Active", "نشط"),
+                                live.profile
+                            ))
+                            .small()
+                            .color(C_INFO),
+                        );
                     }
                 });
-            });
-            if let Some(setting) = chosen {
-                self.set_language(setting);
-            }
+            ui.add_space(8.0);
+            egui::Frame::NONE
+                .fill(C_CARD)
+                .stroke(egui::Stroke::new(1.0_f32, C_CARD_BORDER))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new(format!("🌐 {}", self.tr("Language", "اللغة")))
+                            .small()
+                            .strong()
+                            .color(C_DIM),
+                    );
+                    ui.add_space(4.0);
+                    let mut chosen = None;
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.spacing_mut().button_padding = egui::vec2(6.0, 3.0);
+                        let layout = if self.lang == GuiLang::Ar {
+                            egui::Layout::right_to_left(egui::Align::Center)
+                        } else {
+                            egui::Layout::left_to_right(egui::Align::Center)
+                        };
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), 24.0),
+                            layout,
+                            |ui| {
+                                for (setting, label) in [
+                                    ("auto", self.tr("Auto", "تلقائي")),
+                                    ("en", "English".to_string()),
+                                    ("ar", ar("العربية")),
+                                ] {
+                                    let on =
+                                        self.working.gui_language.eq_ignore_ascii_case(setting);
+                                    let button = ui.selectable_label(
+                                        on,
+                                        egui::RichText::new(label).size(11.5),
+                                    );
+                                    let button = if setting == "auto" {
+                                        button
+                                            .on_hover_text(self.tr("Same as Windows", "مثل ويندوز"))
+                                    } else {
+                                        button
+                                    };
+                                    if button.clicked() {
+                                        chosen = Some(setting);
+                                    }
+                                }
+                            },
+                        );
+                    });
+                    if let Some(setting) = chosen {
+                        self.set_language(setting);
+                    }
+                });
         });
     }
 
@@ -1436,6 +1632,7 @@ impl SettingsApp {
         } else {
             egui::Align::Min
         };
+        let dirty = self.is_dirty();
         ui.add_space(10.0);
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 52.0), outer, |ui| {
             ui.with_layout(egui::Layout::top_down(align), |ui| {
@@ -1469,6 +1666,40 @@ impl SettingsApp {
                     .clicked()
                 {
                     self.toggle_desktop_control(!live.enabled);
+                }
+                if dirty {
+                    ui.add_space(6.0);
+                    if ui
+                        .add(accent_button(self.tr("Save", "حفظ")))
+                        .on_hover_text(self.tr("Save changes (Ctrl+S)", "حفظ التغييرات (Ctrl+S)"))
+                        .clicked()
+                    {
+                        self.commit();
+                    }
+                    pill(ui, &self.tr("● Unsaved", "● غير محفوظ"), C_WARN);
+                }
+                let conflict_count = crate::config::binding_conflicts(&self.working.bindings).len();
+                if conflict_count > 0 {
+                    ui.add_space(6.0);
+                    let warn_label = if self.lang == GuiLang::Ar {
+                        format!("⚠ {conflict_count} تعارض")
+                    } else {
+                        format!("⚠ {conflict_count} conflict(s)")
+                    };
+                    let warn_btn =
+                        egui::Button::new(egui::RichText::new(warn_label).small().color(C_WARN))
+                            .fill(C_CARD)
+                            .stroke(egui::Stroke::new(1.0_f32, C_WARN));
+                    if ui
+                        .add(warn_btn)
+                        .on_hover_text(self.tr(
+                            "Duplicate button bindings — click to fix in Buttons",
+                            "تعارض في تعيين الأزرار — اضغط للإصلاح في الأزرار",
+                        ))
+                        .clicked()
+                    {
+                        self.page = SettingsPage::Buttons;
+                    }
                 }
             });
         });
@@ -1513,6 +1744,7 @@ impl SettingsApp {
                     if ui.button(self.tr("Discard", "تجاهل التغييرات")).clicked() {
                         self.working = self.baseline.clone();
                         self.hotkey_text = self.working.toggle_hotkey.clone();
+                        self.hotkey_error = false;
                         self.lang = resolve_lang(&self.working.gui_language);
                         self.say("Changes discarded", "تم تجاهل التغييرات");
                     }
@@ -1601,6 +1833,7 @@ impl SettingsApp {
                                     ..Config::default()
                                 };
                                 self.hotkey_text = self.working.toggle_hotkey.clone();
+                                self.hotkey_error = false;
                                 self.say(
                                     "Defaults are ready. Save to apply them.",
                                     "الإعدادات الافتراضية جاهزة. اضغط حفظ للتطبيق.",
@@ -1710,18 +1943,6 @@ impl SettingsApp {
         }
 
         // Quick page navigation with PageUp / PageDown or Ctrl+Tab
-        const ALL_PAGES: [SettingsPage; 10] = [
-            SettingsPage::Home,
-            SettingsPage::Tutorial,
-            SettingsPage::Pointer,
-            SettingsPage::AltSnap,
-            SettingsPage::Controller,
-            SettingsPage::Keyboard,
-            SettingsPage::Buttons,
-            SettingsPage::Profiles,
-            SettingsPage::General,
-            SettingsPage::About,
-        ];
         let prev_page = ctx.input(|i| {
             i.key_pressed(egui::Key::PageUp)
                 || (i.modifiers.ctrl && i.key_pressed(egui::Key::Tab) && i.modifiers.shift)
@@ -1731,18 +1952,18 @@ impl SettingsApp {
                 || (i.modifiers.ctrl && i.key_pressed(egui::Key::Tab) && !i.modifiers.shift)
         });
         if prev_page && self.editing_binding.is_none() {
-            if let Some(pos) = ALL_PAGES.iter().position(|p| *p == self.page) {
+            if let Some(pos) = SettingsPage::ALL.iter().position(|p| *p == self.page) {
                 let next_idx = if pos == 0 {
-                    ALL_PAGES.len() - 1
+                    SettingsPage::ALL.len() - 1
                 } else {
                     pos - 1
                 };
-                self.page = ALL_PAGES[next_idx];
+                self.page = SettingsPage::ALL[next_idx];
             }
         } else if next_page && self.editing_binding.is_none() {
-            if let Some(pos) = ALL_PAGES.iter().position(|p| *p == self.page) {
-                let next_idx = (pos + 1) % ALL_PAGES.len();
-                self.page = ALL_PAGES[next_idx];
+            if let Some(pos) = SettingsPage::ALL.iter().position(|p| *p == self.page) {
+                let next_idx = (pos + 1) % SettingsPage::ALL.len();
+                self.page = SettingsPage::ALL[next_idx];
             }
         }
 
@@ -1790,15 +2011,24 @@ impl SettingsApp {
             .frame(sidebar_frame)
             .show_inside(root_ui, |ui| self.sidebar(ui, &live));
 
+        let max_w = if self.page == SettingsPage::Buttons {
+            1220.0
+        } else {
+            1040.0
+        };
         let bar = egui::Frame::NONE
             .fill(C_BG)
             .inner_margin(egui::Margin::symmetric(22, 4));
         egui::Panel::bottom("footer")
             .frame(bar)
-            .show_inside(root_ui, |ui| self.footer(ui, ctx));
+            .show_inside(root_ui, |ui| {
+                centered_container(ui, max_w, |ui| self.footer(ui, ctx));
+            });
         egui::Panel::top("header")
             .frame(bar)
-            .show_inside(root_ui, |ui| self.header(ui, &live));
+            .show_inside(root_ui, |ui| {
+                centered_container(ui, max_w, |ui| self.header(ui, &live));
+            });
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -1810,19 +2040,20 @@ impl SettingsApp {
                     .id_salt(self.page)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.push_id(("settings-page", self.page), |ui| match self.page {
-                            SettingsPage::Home => self.page_home(ui, &live),
-                            SettingsPage::Tutorial => self.page_tutorial(ui, &live),
-                            SettingsPage::Pointer => self.page_pointer(ui, &live),
-                            SettingsPage::AltSnap => self.page_altsnap(ui),
-                            SettingsPage::Controller => self.page_controller(ui, &live),
-                            SettingsPage::Keyboard => self.page_keyboard(ui),
-                            SettingsPage::Buttons => self.page_buttons(ui, &live),
-                            SettingsPage::Profiles => self.page_profiles(ui),
-                            SettingsPage::General => self.page_general(ui),
-                            SettingsPage::About => self.page_about(ui),
+                        centered_container(ui, max_w, |ui| {
+                            ui.push_id(("settings-page", self.page), |ui| match self.page {
+                                SettingsPage::Tutorial => self.page_tutorial(ui, &live),
+                                SettingsPage::Buttons => self.page_buttons(ui, &live),
+                                SettingsPage::Pointer => self.page_pointer(ui, &live),
+                                SettingsPage::AltSnap => self.page_altsnap(ui),
+                                SettingsPage::Controller => self.page_controller(ui, &live),
+                                SettingsPage::Keyboard => self.page_keyboard(ui),
+                                SettingsPage::Profiles => self.page_profiles(ui),
+                                SettingsPage::General => self.page_general(ui),
+                                SettingsPage::Advance => self.page_advance(ui),
+                            });
+                            ui.add_space(12.0);
                         });
-                        ui.add_space(12.0);
                     });
             });
         self.confirm_dialog(ctx);
@@ -1834,7 +2065,6 @@ impl SettingsApp {
             SettingsPage::Controller
                 | SettingsPage::Tutorial
                 | SettingsPage::Buttons
-                | SettingsPage::Home
                 | SettingsPage::Pointer
         ) && live.pad.is_some();
         if self.calibration.is_some() || live_view || self.wizard.is_some() {

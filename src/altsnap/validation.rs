@@ -223,6 +223,12 @@ mod tests {
         );
         assert_eq!(snapped.bottom - snapped.top - borders.1 - borders.3, area_h);
         assert_eq!(unsafe { IsWindowVisible(window.0) }, 0);
+
+        let dead_hwnd = window.0;
+        drop(window);
+        assert!(!window_alive(dead_hwnd));
+        move_window_relative(dead_hwnd, 10, 10, 0, false, false);
+        resize_window_relative(dead_hwnd, 10, 10, ResizeQuadrant::BottomRight, 0, false);
     }
 
     #[test]

@@ -726,28 +726,62 @@ impl SettingsApp {
                     {
                         self.swap_sticks();
                     }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new(t(
-                                    "↺ Restore default buttons",
-                                    "↺ استعادة الأزرار الافتراضية",
-                                    lang,
-                                ))
-                                .size(12.0)
-                                .color(C_WARN),
+                    for (preset, label, tip) in [
+                        (
+                            crate::bindings::BindingPreset::DesktopDefault,
+                            t("↺ Default", "↺ الافتراضي", lang),
+                            t(
+                                "Restore standard desktop mouse and keyboard bindings",
+                                "استعادة أزرار الماوس والكيبورد الافتراضية",
+                                lang,
+                            ),
+                        ),
+                        (
+                            crate::bindings::BindingPreset::MediaSofa,
+                            t("📺 Media / Sofa", "📺 وسائط / أريكة", lang),
+                            t(
+                                "LB/RB control volume; Back+LB/RB skip tracks",
+                                "LB/RB للتحكم بالصوت و Back+LB/RB لتبديل المقاطع",
+                                lang,
+                            ),
+                        ),
+                        (
+                            crate::bindings::BindingPreset::Browsing,
+                            t("🌐 Browsing", "🌐 تصفح", lang),
+                            t(
+                                "LB/RB navigate browser Back and Forward",
+                                "LB/RB للرجوع والتقدم في المتصفح",
+                                lang,
+                            ),
+                        ),
+                    ] {
+                        let active_preset = self.working.bindings == preset.bindings();
+                        let stroke_col = if active_preset { C_ACCENT } else { C_WARN };
+                        let fill_col = if active_preset {
+                            C_ACCENT.gamma_multiply(0.18)
+                        } else {
+                            C_CARD
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(label)
+                                        .size(12.0)
+                                        .color(if active_preset { C_ACCENT } else { C_TEXT }),
+                                )
+                                .fill(fill_col)
+                                .stroke(egui::Stroke::new(1.0_f32, stroke_col.gamma_multiply(0.55)))
+                                .corner_radius(egui::CornerRadius::same(16)),
                             )
-                            .fill(C_WARN.gamma_multiply(0.10))
-                            .stroke(egui::Stroke::new(1.0_f32, C_WARN.gamma_multiply(0.45)))
-                            .corner_radius(egui::CornerRadius::same(16)),
-                        )
-                        .clicked()
-                    {
-                        self.working.bindings = crate::bindings::default_profile();
-                        self.say(
-                            "Default buttons ready. Save to apply.",
-                            "الأزرار الافتراضية جاهزة. اضغط حفظ للتطبيق.",
-                        );
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            self.working.bindings = preset.bindings();
+                            self.say(
+                                "Preset loaded. Save to apply.",
+                                "تم تحميل القالب. اضغط حفظ للتطبيق.",
+                            );
+                        }
                     }
                     ui.separator();
                     for (mode, label) in [
@@ -844,14 +878,21 @@ impl SettingsApp {
                 right_dead_zone: right_dz,
             };
             let total = ui.available_width();
-            let side_w = ((total - 320.0) / 2.0).clamp(140.0, 230.0);
+            let center_w = (total * 0.34).clamp(280.0, 420.0);
+            let side_w = ((total - center_w - 32.0) / 2.0).clamp(160.0, 380.0);
+            let block_w = side_w * 2.0 + center_w + 24.0;
+            let lead_pad = ((total - block_w) * 0.5).max(0.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
+                if lead_pad > 0.0 {
+                    ui.add_space(lead_pad);
+                }
                 ui.vertical(|ui| {
                     ui.set_width(side_w);
                     ui.label(
                         egui::RichText::new(t("Left side", "الجهة اليسرى", lang))
-                            .size(11.0)
+                            .size(11.5)
+                            .strong()
                             .color(C_DIM),
                     );
                     for input in BLUEPRINT_LEFT_INPUTS {
@@ -865,47 +906,58 @@ impl SettingsApp {
                         }
                     }
                 });
-                ui.add_space(8.0);
+                ui.add_space(12.0);
                 ui.vertical(|ui| {
-                    ui.set_width(280.0);
-                    ui.label(
-                        egui::RichText::new(t("Controller", "يد التحكم", lang))
-                            .size(11.0)
+                    ui.set_width(center_w);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new(t(
+                                "Controller (3D)",
+                                "يد التحكم (ثلاثية الأبعاد)",
+                                lang,
+                            ))
+                            .size(11.5)
+                            .strong()
                             .color(C_DIM),
-                    );
+                        );
+                    });
                     if let Some(input) =
                         blueprint_controller_canvas(ui, lang, live, trigger, left_dz, right_dz)
                     {
                         canvas_click = Some(input);
                     }
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(t(
-                            "Click any control to open Action Studio.",
-                            "اضغط أي زر لفتح استوديو الوظائف.",
-                            lang,
-                        ))
-                        .size(10.0)
-                        .color(C_DIM),
-                    );
-                    if pad.is_some() {
-                        pill(
-                            ui,
-                            &t(
-                                "● Live controller data",
-                                "● بيانات مباشرة من يد التحكم",
+                    ui.add_space(6.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new(t(
+                                "Click any control to open Action Studio.",
+                                "اضغط أي زر لفتح استوديو الوظائف.",
                                 lang,
-                            ),
-                            C_GOOD,
+                            ))
+                            .size(10.5)
+                            .color(C_DIM),
                         );
-                    }
+                        if pad.is_some() {
+                            ui.add_space(4.0);
+                            pill(
+                                ui,
+                                &t(
+                                    "● Live controller data",
+                                    "● بيانات مباشرة من يد التحكم",
+                                    lang,
+                                ),
+                                C_GOOD,
+                            );
+                        }
+                    });
                 });
-                ui.add_space(8.0);
+                ui.add_space(12.0);
                 ui.vertical(|ui| {
                     ui.set_width(side_w);
                     ui.label(
                         egui::RichText::new(t("Right side", "الجهة اليمنى", lang))
-                            .size(11.0)
+                            .size(11.5)
+                            .strong()
                             .color(C_DIM),
                     );
                     for input in BLUEPRINT_RIGHT_INPUTS {

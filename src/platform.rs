@@ -1097,12 +1097,13 @@ pub fn set_app_icon(hwnd: HWND) {
         fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
     }
     const IMAGE_ICON: u32 = 1;
+    const LR_SHARED: u32 = 0x8000;
     const WM_SETICON: u32 = 0x0080;
     unsafe {
         let module = GetModuleHandleW(std::ptr::null());
         for (which, size) in [(1usize, 32), (0usize, 16)] {
             // ICON_BIG = 1, ICON_SMALL = 0; resource id 1 (build.rs)
-            let icon = LoadImageW(module, 1, IMAGE_ICON, size, size, 0);
+            let icon = LoadImageW(module, 1, IMAGE_ICON, size, size, LR_SHARED);
             if !icon.is_null() {
                 SendMessageW(hwnd, WM_SETICON, which, icon as LPARAM);
             }
@@ -1883,8 +1884,10 @@ pub fn get_clipboard_text() -> Option<String> {
     extern "system" {
         fn GlobalLock(hMem: *mut c_void) -> *mut c_void;
         fn GlobalUnlock(hMem: *mut c_void) -> BOOL;
+        fn GlobalSize(hMem: *mut c_void) -> usize;
     }
     const CF_UNICODETEXT: u32 = 13;
+    const MAX_CLIPBOARD_UNITS: usize = 8 * 1024 * 1024;
     unsafe {
         if OpenClipboard(std::ptr::null_mut()) == 0 {
             return None;
@@ -1894,13 +1897,18 @@ pub fn get_clipboard_text() -> Option<String> {
             CloseClipboard();
             return None;
         }
+        let max_units = (GlobalSize(hmem) / std::mem::size_of::<u16>()).min(MAX_CLIPBOARD_UNITS);
+        if max_units == 0 {
+            CloseClipboard();
+            return None;
+        }
         let ptr = GlobalLock(hmem) as *const u16;
         if ptr.is_null() {
             CloseClipboard();
             return None;
         }
         let mut len = 0;
-        while *ptr.add(len) != 0 {
+        while len < max_units && *ptr.add(len) != 0 {
             len += 1;
         }
         let slice = std::slice::from_raw_parts(ptr, len);
@@ -2344,6 +2352,7 @@ pub fn attach_to_interactive_desktop() {
             dwDesiredAccess: u32,
         ) -> *mut std::ffi::c_void;
         fn SetProcessWindowStation(hWinSta: *mut std::ffi::c_void) -> i32;
+        fn CloseWindowStation(hWinSta: *mut std::ffi::c_void) -> i32;
         fn OpenDesktopW(
             lpszDesktop: *const u16,
             dwFlags: u32,
@@ -2351,6 +2360,7 @@ pub fn attach_to_interactive_desktop() {
             dwDesiredAccess: u32,
         ) -> *mut std::ffi::c_void;
         fn SetThreadDesktop(hDesktop: *mut std::ffi::c_void) -> i32;
+        fn CloseDesktop(hDesktop: *mut std::ffi::c_void) -> i32;
     }
 
     let winsta_name: Vec<u16> = "WinSta0\0".encode_utf16().collect();
@@ -2358,6 +2368,7 @@ pub fn attach_to_interactive_desktop() {
     if !hwinsta.is_null() {
         unsafe {
             SetProcessWindowStation(hwinsta);
+            CloseWindowStation(hwinsta);
         }
     }
 
@@ -2366,6 +2377,7 @@ pub fn attach_to_interactive_desktop() {
     if !hdesk.is_null() {
         unsafe {
             SetThreadDesktop(hdesk);
+            CloseDesktop(hdesk);
         }
     }
 }
@@ -2381,6 +2393,7 @@ pub fn attach_thread_to_desktop() {
             dwDesiredAccess: u32,
         ) -> *mut std::ffi::c_void;
         fn SetThreadDesktop(hDesktop: *mut std::ffi::c_void) -> i32;
+        fn CloseDesktop(hDesktop: *mut std::ffi::c_void) -> i32;
     }
 
     let desk_name: Vec<u16> = "default\0".encode_utf16().collect();
@@ -2388,16 +2401,65 @@ pub fn attach_thread_to_desktop() {
     if !hdesk.is_null() {
         unsafe {
             SetThreadDesktop(hdesk);
+            CloseDesktop(hdesk);
         }
     }
 }
 
+/// Verify that `hwnd` belongs to an instance of our own executable so a foreign
+/// window with a spoofed title cannot hijack focus or receive privileged messages.
+pub(crate) fn hwnd_belongs_to_our_exe(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+    }
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    let Ok(our_exe) = std::env::current_exe() else {
+        return false;
+    };
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(
+            proc_handle: *mut c_void,
+            flags: u32,
+            buf: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(h: *mut c_void) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 32768];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(h);
+        if !ok {
+            return false;
+        }
+        let other_exe = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
+        other_exe == our_exe
+    }
+}
+
 /// Bring an existing top-level window with exactly this title to the front.
-/// Returns false when no such window exists.
+/// Returns false when no such window exists or belongs to another program.
 pub fn focus_window_titled(title: &str) -> bool {
     let wide = to_wide(title);
     let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
-    if hwnd.is_null() {
+    if hwnd.is_null() || !hwnd_belongs_to_our_exe(hwnd) {
         return false;
     }
     unsafe {
@@ -2456,18 +2518,77 @@ pub fn log_debug(msg: &str) {
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("debug.log");
+    // Refuse to follow symlinks or directory junctions when writing from an
+    // elevated process into user-writable %APPDATA%.
+    if is_reparse_point_or_missing_dir(&path) {
+        return;
+    }
     // Keep one previous log and start a fresh one past 1 MB, so the log can
     // never grow without bound on a machine that runs for months.
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1024 * 1024) {
+    if std::fs::symlink_metadata(&path)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.len() > 1024 * 1024)
+    {
         let _ = std::fs::rename(&path, path.with_extension("old.log"));
     }
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(path)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)
     {
-        let _ = writeln!(f, "[{:.3}] {msg}", crate::steady_seconds());
+        if !handle_is_reparse_point(&f) {
+            let _ = writeln!(f, "[{:.3}] {msg}", crate::steady_seconds());
+        }
     }
+}
+
+pub(crate) fn is_reparse_point_or_missing_dir(path: &std::path::Path) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    if let Some(parent) = path.parent() {
+        if let Ok(meta) = std::fs::symlink_metadata(parent) {
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                return true;
+            }
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn handle_is_reparse_point(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle as _;
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct ByHandleFileInformation {
+        dwFileAttributes: u32,
+        ftCreationTime: [u32; 2],
+        ftLastAccessTime: [u32; 2],
+        ftLastWriteTime: [u32; 2],
+        dwVolumeSerialNumber: u32,
+        nFileSizeHigh: u32,
+        nFileSizeLow: u32,
+        nNumberOfLinks: u32,
+        nFileIndexHigh: u32,
+        nFileIndexLow: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(
+            hFile: *mut c_void,
+            lpFileInformation: *mut ByHandleFileInformation,
+        ) -> BOOL;
+    }
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    let mut info = unsafe { std::mem::zeroed::<ByHandleFileInformation>() };
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    ok == 0 || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }
 
 /// Check if current process has Administrator privileges (High Integrity token).

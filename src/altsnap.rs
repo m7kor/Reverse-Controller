@@ -748,7 +748,7 @@ pub fn move_window_relative(
     snap_to_edges: bool,
     auto_maximize: bool,
 ) {
-    if (dx == 0 && dy == 0) || root.is_null() {
+    if (dx == 0 && dy == 0) || !window_alive(root) {
         return;
     }
     unsafe {
@@ -1053,7 +1053,7 @@ pub fn resize_window_relative(
     snap_distance: i32,
     snap_to_edges: bool,
 ) {
-    if (dx == 0 && dy == 0) || root.is_null() {
+    if (dx == 0 && dy == 0) || !window_alive(root) {
         return;
     }
     unsafe {
@@ -1826,6 +1826,16 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
 
             if let Ok(mut drag_guard) = ACTIVE_DRAG.lock() {
                 if let Some(mode) = drag_guard.as_mut() {
+                    let target_hwnd = match mode {
+                        MouseDragMode::Move { hwnd, .. } | MouseDragMode::Resize { hwnd, .. } => {
+                            *hwnd as HWND
+                        }
+                    };
+                    if !window_alive(target_hwnd) {
+                        *drag_guard = None;
+                        set_drag_cursor(None);
+                        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+                    }
                     set_drag_cursor(Some(mode));
                     let snap_edges = ALTSNAP_SNAP_EDGES.load(Ordering::Relaxed);
                     let snap_dist = ALTSNAP_SNAP_DIST.load(Ordering::Relaxed);

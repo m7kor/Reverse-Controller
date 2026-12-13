@@ -12,7 +12,7 @@ use std::path::Path;
 
 /// Parse an `.amgp` file and generate a corresponding `Config`.
 pub fn load_amgp_file(path: &Path) -> Result<Config, String> {
-    let text = std::fs::read_to_string(path)
+    let text = crate::storage::read_to_string_bounded(path, 2 * 1024 * 1024)
         .map_err(|e| format!("Failed to read amgp file {}: {e}", path.display()))?;
     parse_amgp_xml(&text)
 }
@@ -30,6 +30,12 @@ pub fn convert_amgp_file(input: &Path, output: &Path) -> Result<(), String> {
 
 /// Convert AntiMicroX XML content to a `Config` struct.
 pub fn parse_amgp_xml(xml: &str) -> Result<Config, String> {
+    const MAX_AMGP_BYTES: usize = 2 * 1024 * 1024;
+    if xml.len() > MAX_AMGP_BYTES {
+        return Err("AntiMicroX profile exceeds maximum supported size (2 MiB)".into());
+    }
+    let cleaned = strip_xml_comments_and_cdata(xml);
+    let xml = cleaned.as_str();
     if !xml.contains("<gamecontroller") {
         return Err("Not a valid AntiMicroX profile (<gamecontroller> root tag missing)".into());
     }
@@ -88,6 +94,53 @@ pub fn parse_amgp_xml(xml: &str) -> Result<Config, String> {
         bindings,
         ..Config::default()
     })
+}
+
+/// Strip XML comments (`<!-- ... -->`) and `<![CDATA[...]]>` wrappers so
+/// commented-out tags never produce phantom bindings.
+fn strip_xml_comments_and_cdata(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while !rest.is_empty() {
+        let next_comment = rest.find("<!--");
+        let next_cdata = rest.find("<![CDATA[");
+        match (next_comment, next_cdata) {
+            (Some(c), Some(d)) if c < d => {
+                out.push_str(&rest[..c]);
+                let after = &rest[c + 4..];
+                if let Some(end) = after.find("-->") {
+                    rest = &after[end + 3..];
+                } else {
+                    break;
+                }
+            }
+            (Some(c), None) => {
+                out.push_str(&rest[..c]);
+                let after = &rest[c + 4..];
+                if let Some(end) = after.find("-->") {
+                    rest = &after[end + 3..];
+                } else {
+                    break;
+                }
+            }
+            (_, Some(d)) => {
+                out.push_str(&rest[..d]);
+                let after = &rest[d + 9..];
+                if let Some(end) = after.find("]]>") {
+                    out.push_str(&after[..end]);
+                    rest = &after[end + 3..];
+                } else {
+                    out.push_str(after);
+                    break;
+                }
+            }
+            (None, None) => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn extract_set(xml: &str, set_idx: u32) -> Option<String> {
@@ -623,5 +676,16 @@ mod audit_regressions {
             cfg.bindings[0].action,
             Action::Key { key: Key::A, .. }
         ));
+    }
+
+    #[test]
+    fn commented_out_buttons_are_ignored() {
+        let xml = r#"<gamecontroller><sets><set index="1">
+            <!-- <button index="1"><slots><slot><code>66</code><mode>keyboard</mode></slot></slots></button> -->
+            <button index="2"><slots><slot><code>65</code><mode>keyboard</mode></slot></slots></button>
+        </set></sets></gamecontroller>"#;
+        let cfg = parse_amgp_xml(xml).unwrap();
+        assert_eq!(cfg.bindings.len(), 1);
+        assert_eq!(cfg.bindings[0].input, Input::B);
     }
 }

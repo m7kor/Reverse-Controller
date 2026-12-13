@@ -177,8 +177,24 @@ mod tests {
             &mut done,
         );
         assert!(done[5]);
+        tutorial_progress(
+            &crate::win32::XINPUT_GAMEPAD {
+                wButtons: 0x0300,
+                ..idle
+            },
+            &mut done,
+        );
+        assert!(done[6], "LB+RB triggers window mode step");
+        tutorial_progress(
+            &crate::win32::XINPUT_GAMEPAD {
+                wButtons: 0x0220,
+                ..idle
+            },
+            &mut done,
+        );
+        assert!(done[7], "Back+RB triggers second layer step");
         tutorial_progress(&idle, &mut done);
-        assert!(done[0] && done[5], "steps stay done");
+        assert!(done[0] && done[5] && done[6] && done[7], "steps stay done");
         assert!(!done[4]);
     }
 
@@ -197,6 +213,33 @@ mod tests {
         assert_eq!(
             merged,
             json!({"enabled": false, "active_profile": "Browser", "mouse": {"speed": 750, "acceleration": 400}})
+        );
+    }
+
+    #[test]
+    fn merge_edits_preserves_deleted_optional_fields() {
+        let original = json!({
+            "enabled": true,
+            "keyboard": { "position": "Custom", "last_position": [100, 200] },
+            "custom_pad_layouts": [{"vendor": 1, "product": 2}]
+        });
+        // `last_position` and `custom_pad_layouts` are omitted when cleared due to skip_serializing_if.
+        let edited = json!({
+            "enabled": true,
+            "keyboard": { "position": "Bottom" }
+        });
+        let current = json!({
+            "enabled": false,
+            "keyboard": { "position": "Custom", "last_position": [100, 200] },
+            "custom_pad_layouts": [{"vendor": 1, "product": 2}]
+        });
+        let merged = merge_edits(&original, &edited, &current);
+        assert_eq!(
+            merged,
+            json!({
+                "enabled": false,
+                "keyboard": { "position": "Bottom" }
+            })
         );
     }
 
@@ -802,6 +845,47 @@ mod page_flash_regressions {
                 app.page, page,
                 "Navigation click must select the intended page"
             );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
+    #[test]
+    fn all_pages_render_cleanly_at_narrow_and_ultrawide_widths() {
+        let dir = std::env::temp_dir().join(format!("cc-gui-widths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.json");
+        let engine = Arc::new(Mutex::new(Engine::new(
+            crate::win32::XInputApi::load().unwrap(),
+            Config::default(),
+        )));
+        let mut app = SettingsApp::new(engine, config_path, None);
+        let ctx = egui::Context::default();
+        ctx.options_mut(|options| options.warn_on_id_clash = true);
+
+        let mut found = Vec::new();
+        for width in [880.0_f32, 2200.0_f32] {
+            for lang in [GuiLang::En, GuiLang::Ar] {
+                app.lang = lang;
+                for page in SettingsPage::ALL {
+                    app.page = page;
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 900.0),
+                        )),
+                        ..Default::default()
+                    };
+                    let output = ctx.run_ui(input, |ui| app.render_settings(ui));
+                    let mut errors = Vec::new();
+                    for clipped in &output.shapes {
+                        diagnostic_text(&clipped.shape, &mut errors);
+                    }
+                    if !errors.is_empty() {
+                        found.push(format!("{width}px/{lang:?}/{page:?}: {errors:?}"));
+                    }
+                }
+            }
         }
         std::fs::remove_dir_all(dir).unwrap();
         assert!(found.is_empty(), "{}", found.join("\n"));

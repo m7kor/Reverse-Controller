@@ -1,5 +1,5 @@
 THIRD-PARTY NOTICES — Reverse Controller
-Cargo.lock SHA256 (LF): 7e6721507a641ceaa67426d3045a7822ed4f36300f7ef46a3257c74e1d5a8111
+Cargo.lock SHA256 (LF): cc50d4f5f543e984082b79d4d2f3ee0b425fd9d885338b5e63635483ac9b275e
 Windows x64 default-feature dependency graph, including build dependencies.
 Dependencies and bundled fonts retain their own licenses. Windows system fonts are not redistributed.
 
@@ -22212,7 +22212,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ==============================================================================
-serde_json 1.0.154
+serde_json 1.0.157
 License expression: MIT OR Apache-2.0
 Source: https://github.com/serde-rs/json
 

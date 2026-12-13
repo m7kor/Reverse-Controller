@@ -1,4 +1,4 @@
-# Input Core vNext — Phases 1–4b
+# Input Core vNext — Phases 1–4c
 
 **Status:** Local development branch. This work starts the Input Core roadmap;
 it does not claim the controller-only desktop milestone is complete.

@@ -558,6 +558,7 @@ fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
         ) -> *mut c_void;
         fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
         fn PostMessageW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
+        fn IsWindow(hwnd: *mut c_void) -> i32;
     }
     #[link(name = "kernel32")]
     extern "system" {
@@ -603,10 +604,18 @@ fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
         previous = hwnd;
         let mut pid = 0;
         if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid == 0 {
+            if unsafe { IsWindow(hwnd) } == 0 {
+                previous = std::ptr::null_mut();
+                continue;
+            }
             return Err("could not identify a running program window".into());
         }
         let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
         if raw.is_null() {
+            if unsafe { IsWindow(hwnd) } == 0 {
+                previous = std::ptr::null_mut();
+                continue;
+            }
             return Err(format!("could not inspect running program process {pid}"));
         }
         let process = ProcessHandle(raw);

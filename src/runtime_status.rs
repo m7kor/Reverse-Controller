@@ -6,7 +6,6 @@
 //! entire config or making the input loop depend on the GUI.
 
 use serde::{Deserialize, Serialize};
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -73,14 +72,32 @@ pub fn path_for_config(config_path: &Path) -> PathBuf {
 }
 
 pub fn publish(path: &Path, status: &RuntimeStatus) -> std::io::Result<()> {
+    use std::io::Write as _;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension(format!("runtime-{}.tmp", std::process::id()));
+    if crate::platform::is_reparse_point_or_missing_dir(path) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusing to publish runtime status through a reparse point",
+        ));
+    }
+    let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temporary = path.with_extension(format!("runtime-{}-{seq}.tmp", std::process::id()));
     let data = serde_json::to_vec(status).map_err(std::io::Error::other)?;
-    std::fs::write(&temporary, &data)?;
-    let from: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
-    let to: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    if let Err(err) = file.write_all(&data) {
+        drop(file);
+        let _ = std::fs::remove_file(&temporary);
+        return Err(err);
+    }
+    drop(file);
+    let from = crate::storage::wide_absolute_path(&temporary)?;
+    let to = crate::storage::wide_absolute_path(path)?;
     // std::fs::rename does not replace an existing file on Windows.
     // MoveFileExW replaces the complete snapshot in one operation, so the GUI
     // never sees a partially written JSON document.
@@ -93,12 +110,9 @@ pub fn publish(path: &Path, status: &RuntimeStatus) -> std::io::Result<()> {
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
     let result = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING) };
     if result == 0 {
-        // Some managed workspaces deny replace-by-rename even though writing
-        // the existing file is allowed. Readers reject an incomplete JSON
-        // snapshot and will retry on the next refresh.
-        let fallback = std::fs::write(path, &data);
+        let err = std::io::Error::last_os_error();
         let _ = std::fs::remove_file(&temporary);
-        fallback
+        Err(err)
     } else {
         Ok(())
     }
@@ -114,7 +128,8 @@ pub fn read_recent(path: &Path) -> Option<RuntimeStatus> {
     {
         return None;
     }
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    let text = crate::storage::read_to_string_bounded(path, 256 * 1024).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 #[cfg(test)]

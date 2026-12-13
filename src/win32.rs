@@ -489,14 +489,15 @@ pub struct XInputApi {
 /// Mirrors the original C# `NativeMethods.GetProcAddress(handle, new IntPtr(ordinal))`.
 /// `MAKEINTRESOURCE(n)` sets the pointer to `n` with the high bits zero, which
 /// `GetProcAddress` interprets as an ordinal lookup rather than a name lookup.
-unsafe fn resolve_ordinal<T: Copy>(dll_name: &str, ordinal: u16) -> Option<T> {
-    let mut name_buf = [0u8; 64];
-    let name_bytes = dll_name.as_bytes();
-    if name_bytes.len() >= name_buf.len() {
-        return None;
+unsafe fn resolve_ordinal<T: Copy>(system_copy_wide: &[u16], ordinal: u16) -> Option<T> {
+    const {
+        assert!(std::mem::size_of::<T>() == std::mem::size_of::<*mut std::ffi::c_void>());
     }
-    name_buf[..name_bytes.len()].copy_from_slice(name_bytes);
-    let hmod = GetModuleHandleA(name_buf.as_ptr());
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(lpModuleName: *const u16) -> *mut std::ffi::c_void;
+    }
+    let hmod = GetModuleHandleW(system_copy_wide.as_ptr());
     if hmod.is_null() {
         return None;
     }
@@ -560,10 +561,17 @@ impl XInputApi {
                 unsafe { lib.get(b"XInputSetState\0").ok().map(|g| *g) };
             let get_battery: Option<FnGetBattery> =
                 unsafe { lib.get(b"XInputGetBatteryInformation\0").ok().map(|g| *g) };
+            use std::os::windows::ffi::OsStrExt;
+            let system_copy_wide: Vec<u16> = system_copy
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
             // Undocumented ordinal exports — best-effort, not all DLLs export
             // these.  xinput1_4.dll and xinput1_3.dll typically do.
-            let get_state_ex: Option<FnGetStateEx> = unsafe { resolve_ordinal(name, 100) };
-            let power_off: Option<FnPowerOff> = unsafe { resolve_ordinal(name, 103) };
+            let get_state_ex: Option<FnGetStateEx> =
+                unsafe { resolve_ordinal(&system_copy_wide, 100) };
+            let power_off: Option<FnPowerOff> = unsafe { resolve_ordinal(&system_copy_wide, 103) };
             if get_state_ex.is_some() {
                 eprintln!("[xinput] ordinal #100 (GetStateEx / Guide button) resolved from {name}");
             }

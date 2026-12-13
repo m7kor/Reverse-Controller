@@ -598,7 +598,7 @@ impl Config {
             config.validate()?;
             return Ok(config);
         }
-        let text = std::fs::read_to_string(path)
+        let text = crate::storage::read_to_string_bounded(path, 4 * 1024 * 1024)
             .map_err(|error| format!("read {}: {error}", path.display()))?;
         let clean_text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         match serde_json::from_str(clean_text) {

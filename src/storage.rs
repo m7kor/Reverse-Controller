@@ -12,6 +12,34 @@ use std::{
 /// appending the filename also works when the destination does not exist yet.
 /// Using the same conversion for source and destination avoids failing in
 /// deeply nested profile, test and installation folders.
+pub(crate) fn read_to_string_bounded(path: &Path, max_bytes: u64) -> io::Result<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "file {} exceeds maximum size ({len} > {max_bytes} bytes)",
+                path.display()
+            ),
+        ));
+    }
+    let mut buf = String::with_capacity((len as usize).min(max_bytes as usize));
+    let mut limited = file.take(max_bytes.saturating_add(1));
+    limited.read_to_string(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "file {} exceeds maximum size ({max_bytes} bytes)",
+                path.display()
+            ),
+        ));
+    }
+    Ok(buf)
+}
+
 pub(crate) fn wide_absolute_path(path: &Path) -> io::Result<Vec<u16>> {
     let filename = path
         .file_name()
@@ -823,6 +851,17 @@ mod transient_share_regressions {
         write_atomic(&path, b"after complete replace").unwrap();
         worker.join().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"after complete replace");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn read_to_string_bounded_rejects_oversized_files() {
+        let dir = std::env::temp_dir().join(format!("cc-bounded-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.txt");
+        std::fs::write(&path, "abcdefghij").unwrap();
+        assert_eq!(read_to_string_bounded(&path, 10).unwrap(), "abcdefghij");
+        assert!(read_to_string_bounded(&path, 9).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

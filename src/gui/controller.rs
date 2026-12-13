@@ -219,76 +219,6 @@ impl SettingsApp {
             },
         );
 
-        let c = &mut self.working.controller;
-        card(
-            ui,
-            lang,
-            &t("Sensitivity", "الحساسية", lang),
-            "",
-            |ui| {
-                row(
-                    ui,
-                    lang,
-                    &t("Left stick dead zone", "منطقة خمول العصا اليسرى", lang),
-                    &t(
-                        "Higher ignores more drift",
-                        "القيمة الأعلى تتجاهل انجرافاً أكثر",
-                        lang,
-                    ),
-                    |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut c.left_stick_dead_zone, 0..=20000)
-                                .custom_formatter(|v, _| stick_pct(v)),
-                        );
-                    },
-                );
-                row(
-                    ui,
-                    lang,
-                    &t("Right stick dead zone", "منطقة خمول العصا اليمنى", lang),
-                    &t(
-                        "Higher ignores more drift",
-                        "القيمة الأعلى تتجاهل انجرافاً أكثر",
-                        lang,
-                    ),
-                    |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut c.right_stick_dead_zone, 0..=20000)
-                                .custom_formatter(|v, _| stick_pct(v)),
-                        );
-                    },
-                );
-                row(
-                    ui,
-                    lang,
-                    &t("Trigger press point", "نقطة ضغط الزناد", lang),
-                    &t(
-                        "How far LT/RT must travel to count as pressed",
-                        "المسافة اللازمة لاعتبار LT/RT مضغوطاً",
-                        lang,
-                    ),
-                    |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut c.trigger_threshold, 5..=250)
-                                .custom_formatter(|v, _| trigger_pct(v)),
-                        );
-                    },
-                );
-                row(
-                    ui,
-                    lang,
-                    &t("Controller slot", "منفذ يد التحكم", lang),
-                    &t(
-                        "Another connected pad is picked automatically",
-                        "يتم اختيار يد أخرى متصلة تلقائياً",
-                        lang,
-                    ),
-                    |ui| {
-                        ui.add(egui::Slider::new(&mut c.controller_index, 0..=3));
-                    },
-                );
-            },
-        );
         card(
             ui,
             lang,
@@ -308,20 +238,17 @@ impl SettingsApp {
                         toggle(ui, &mut self.working.controller.haptic_feedback);
                     },
                 );
-                row(
-                    ui,
-                    lang,
-                    &t("Low battery warning", "تنبيه البطارية المنخفضة", lang),
-                    &t(
-                        "Notify once when a wireless pad runs low",
-                        "تنبيه مرة واحدة عند انخفاض بطارية اليد اللاسلكية",
-                        lang,
-                    ),
-                    |ui| {
-                        toggle(ui, &mut self.working.low_battery_warning);
-                    },
-                );
             },
         );
+        if ui
+            .button(t(
+                "🛠 Dead zones, trigger point & slot in Advance…",
+                "🛠 مناطق الخمول ونقطة الزناد والمنفذ في متقدم…",
+                lang,
+            ))
+            .clicked()
+        {
+            self.page = SettingsPage::Advance;
+        }
     }
 }

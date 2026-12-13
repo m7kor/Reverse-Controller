@@ -440,7 +440,9 @@ impl VKbdApp {
             0.0
         };
         let split_mode = prefs.split_mode;
-        let window_pos = prefs.last_position.filter(|_| prefs.remember_position);
+        let window_pos = prefs.last_position.filter(|_| {
+            prefs.remember_position && prefs.position == crate::config::KeyboardPosition::Custom
+        });
         Self {
             visible,
             nav,
@@ -592,6 +594,11 @@ impl VKbdApp {
                 nav.clear_pending_input();
                 nav.split_mode = self.split_mode;
             }
+        }
+        if !self.dragged_in_session {
+            self.window_pos = prefs.last_position.filter(|_| {
+                prefs.remember_position && prefs.position == crate::config::KeyboardPosition::Custom
+            });
         }
         self.prefs = prefs;
         self.dirty = true;
@@ -1049,24 +1056,6 @@ impl VKbdApp {
     }
 
     fn perform_in_context(&mut self, act: Act) {
-        // Check again immediately before a key: focus may change between frames.
-        #[cfg(not(test))]
-        self.sync_text_focus(platform::focused_text_context());
-        #[cfg(not(test))]
-        {
-            let expected = match act {
-                Act::ClearTyped => Some(self.typed_buffer.as_str()),
-                Act::AcceptPrediction(_) => Some(self.typed_word.as_str()),
-                _ => None,
-            };
-            if let Some(text) = expected {
-                if !platform::can_erase_before_caret(text) {
-                    self.typed_buffer.clear();
-                    self.typed_word.clear();
-                    return;
-                }
-            }
-        }
         let sends_input = matches!(
             act,
             Act::Char(_, _)
@@ -1093,6 +1082,8 @@ impl VKbdApp {
                 | Act::AcceptPrediction(_)
                 | Act::Lang
         );
+        // Restore target foreground BEFORE inspecting text focus so a transient
+        // non-password focus can never leak `public_text = true` into a password field.
         if sends_input {
             let cur = platform::foreground_hwnd();
             let ov = platform::overlay_hwnd();
@@ -1101,6 +1092,31 @@ impl VKbdApp {
                 || (self.typing_target != 0 && cur != self.typing_target)
             {
                 platform::restore_foreground();
+            }
+        }
+        // Check again immediately before a key: if foreground still does not match
+        // our recorded typing target, fail closed (`public_text = false`).
+        #[cfg(not(test))]
+        {
+            let fg = platform::foreground_hwnd();
+            if self.typing_target != 0 && fg != self.typing_target {
+                self.public_text = false;
+                self.typed_buffer.clear();
+                self.typed_word.clear();
+            } else {
+                self.sync_text_focus(platform::focused_text_context());
+            }
+            let expected = match act {
+                Act::ClearTyped => Some(self.typed_buffer.as_str()),
+                Act::AcceptPrediction(_) => Some(self.typed_word.as_str()),
+                _ => None,
+            };
+            if let Some(text) = expected {
+                if !platform::can_erase_before_caret(text) {
+                    self.typed_buffer.clear();
+                    self.typed_word.clear();
+                    return;
+                }
             }
         }
         self.execute_action(act);
@@ -1417,7 +1433,7 @@ impl VKbdApp {
                     self.activate_toolbar_focused();
                 }
             }
-        } else if r == 0 && n.dy < 0 {
+        } else if !self.split_mode && r == 0 && n.dy < 0 {
             self.toolbar_focused = true;
             let max_cols = self.get_toolbar_actions().len();
             if max_cols == 0 {

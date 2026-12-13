@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) const TUTORIAL_STEPS: usize = 6;
+pub(super) const TUTORIAL_STEPS: usize = 8;
 
 /// Tick off tutorial steps from one controller reading. Steps can be done in
 /// any order; once done they stay done.
@@ -14,12 +14,14 @@ pub(super) fn tutorial_progress(
     let left = tilt(pad.sThumbLX, pad.sThumbLY);
     let b = pad.wButtons;
     let hits = [
-        left > 0.6,                             // move the pointer
-        b & 0x1000 != 0,                        // click with A
-        tilt(pad.sThumbRX, pad.sThumbRY) > 0.6, // scroll
-        pad.bLeftTrigger > 128 && left > 0.3,   // precision with LT
-        b & 0x0040 != 0,                        // open the keyboard with L3
-        b & 0x0020 != 0 && b & 0x0080 != 0,     // quick menu: Back + R3
+        left > 0.6,                             // 1. move the pointer
+        b & 0x1000 != 0,                        // 2. click with A
+        tilt(pad.sThumbRX, pad.sThumbRY) > 0.6, // 3. scroll
+        pad.bLeftTrigger > 128 && left > 0.3,   // 4. precision with LT
+        b & 0x0040 != 0,                        // 5. open the keyboard with L3
+        b & 0x0020 != 0 && b & 0x0080 != 0,     // 6. quick menu: Back + R3
+        b & 0x0100 != 0 && b & 0x0200 != 0,     // 7. window mode: LB + RB
+        b & 0x0020 != 0 && (b & 0x020F != 0),   // 8. second layer: Back + D-pad or RB
     ];
     for (d, hit) in done.iter_mut().zip(hits) {
         *d |= hit;
@@ -585,279 +587,19 @@ pub(super) fn blueprint_controller_canvas(
     left_dead_zone: u16,
     right_dead_zone: u16,
 ) -> Option<Input> {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(280.0, 220.0), egui::Sense::click());
+    let canvas_w = ui.available_width().clamp(280.0, 420.0);
+    let canvas_h = (canvas_w * (250.0 / 340.0)).round();
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(canvas_w, canvas_h), egui::Sense::click());
     let painter = ui.painter_at(rect);
     let origin = rect.min;
-    let p = |x: f32, y: f32| origin + egui::vec2(x, y);
+    // Normalized 340x250 design space scaled uniformly to the allocated canvas.
+    let sx = canvas_w / 340.0;
+    let sy = canvas_h / 250.0;
+    let s = sx.min(sy);
+    let pad_vec = egui::vec2((canvas_w - 340.0 * s) * 0.5, (canvas_h - 250.0 * s) * 0.5);
+
     let pad = live.pad;
-    let pressed = |input: Input| {
-        pad.is_some_and(|pad| {
-            is_input_pressed(
-                &pad,
-                input,
-                trigger_threshold,
-                left_dead_zone,
-                right_dead_zone,
-            )
-        })
-    };
-    let glow_rect = |rect: egui::Rect, rounding: egui::CornerRadius, color: egui::Color32| {
-        painter.rect_stroke(
-            rect.expand(3.0),
-            rounding,
-            egui::Stroke::new(3.0_f32, color.gamma_multiply(0.20)),
-            egui::StrokeKind::Inside,
-        );
-    };
-    let glow_circle = |center: egui::Pos2, radius: f32, color: egui::Color32| {
-        painter.circle_stroke(
-            center,
-            radius + 4.0,
-            egui::Stroke::new(3.0_f32, color.gamma_multiply(0.20)),
-        );
-    };
-    let mut hits: Vec<(Input, egui::Rect)> = Vec::new();
-    let mut leaders: Vec<(bool, egui::Pos2)> = Vec::new();
-
-    // Blueprint paper and grid.
-    painter.rect_filled(
-        rect,
-        egui::CornerRadius::same(14),
-        egui::Color32::from_rgb(20, 22, 28),
-    );
-    painter.rect_stroke(
-        rect,
-        egui::CornerRadius::same(14),
-        egui::Stroke::new(1.0_f32, C_CARD_BORDER),
-        egui::StrokeKind::Inside,
-    );
-    for x in (0..280).step_by(20) {
-        painter.line_segment(
-            [p(x as f32, 0.0), p(x as f32, 220.0)],
-            egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(4)),
-        );
-    }
-    for y in (0..220).step_by(20) {
-        painter.line_segment(
-            [p(0.0, y as f32), p(280.0, y as f32)],
-            egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(4)),
-        );
-    }
-
-    let body_fill = egui::Color32::from_rgb(31, 34, 42);
-    let body_stroke = egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(70, 76, 90));
-
-    // Grips and body.
-    let left_grip = egui::Rect::from_min_size(p(48.0, 118.0), egui::vec2(40.0, 88.0));
-    let right_grip = egui::Rect::from_min_size(p(192.0, 118.0), egui::vec2(40.0, 88.0));
-    for grip in [left_grip, right_grip] {
-        painter.rect_filled(
-            grip.translate(egui::vec2(0.0, 5.0)).expand(2.0),
-            egui::CornerRadius::same(22),
-            egui::Color32::from_black_alpha(80),
-        );
-        painter.rect_filled(grip, egui::CornerRadius::same(22), body_fill);
-        painter.rect_stroke(
-            grip,
-            egui::CornerRadius::same(22),
-            body_stroke,
-            egui::StrokeKind::Inside,
-        );
-        painter.line_segment(
-            [
-                grip.center_top() + egui::vec2(0.0, 12.0),
-                grip.center_bottom() - egui::vec2(0.0, 14.0),
-            ],
-            egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(10)),
-        );
-    }
-    let body = egui::Rect::from_min_max(p(38.0, 42.0), p(242.0, 162.0));
-    painter.rect_filled(
-        body.translate(egui::vec2(0.0, 5.0)).expand(3.0),
-        egui::CornerRadius::same(36),
-        egui::Color32::from_black_alpha(90),
-    );
-    painter.rect_filled(body, egui::CornerRadius::same(36), body_fill);
-    painter.rect_stroke(
-        body,
-        egui::CornerRadius::same(36),
-        body_stroke,
-        egui::StrokeKind::Inside,
-    );
-    painter.line_segment(
-        [p(72.0, 48.0), p(208.0, 48.0)],
-        egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(16)),
-    );
-
-    // LT / RT shoulders.
-    for (input, rect, label) in [
-        (
-            Input::LeftTrigger,
-            egui::Rect::from_min_size(p(40.0, 22.0), egui::vec2(50.0, 16.0)),
-            "LT",
-        ),
-        (
-            Input::RightTrigger,
-            egui::Rect::from_min_size(p(190.0, 22.0), egui::vec2(50.0, 16.0)),
-            "RT",
-        ),
-    ] {
-        let on = pressed(input);
-        let color = if on { C_GOOD } else { C_ACCENT };
-        if on {
-            glow_rect(rect, egui::CornerRadius::same(7), C_GOOD);
-        }
-        painter.rect_filled(
-            rect,
-            egui::CornerRadius::same(7),
-            color.gamma_multiply(0.16),
-        );
-        painter.rect_stroke(
-            rect,
-            egui::CornerRadius::same(7),
-            egui::Stroke::new(1.2_f32, color.gamma_multiply(0.7)),
-            egui::StrokeKind::Inside,
-        );
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            label,
-            egui::FontId::proportional(8.5),
-            color,
-        );
-        hits.push((input, rect.expand(3.0)));
-        leaders.push((true, rect.center()));
-    }
-
-    // LB / RB bumpers.
-    for (input, rect, label) in [
-        (
-            Input::LeftShoulder,
-            egui::Rect::from_min_size(p(54.0, 44.0), egui::vec2(46.0, 13.0)),
-            "LB",
-        ),
-        (
-            Input::RightShoulder,
-            egui::Rect::from_min_size(p(180.0, 44.0), egui::vec2(46.0, 13.0)),
-            "RB",
-        ),
-    ] {
-        let on = pressed(input);
-        let color = if on { C_GOOD } else { C_DIM };
-        if on {
-            glow_rect(rect, egui::CornerRadius::same(6), C_GOOD);
-        }
-        painter.rect_filled(
-            rect,
-            egui::CornerRadius::same(6),
-            egui::Color32::from_rgb(38, 42, 51),
-        );
-        painter.rect_stroke(
-            rect,
-            egui::CornerRadius::same(6),
-            egui::Stroke::new(1.0_f32, if on { C_GOOD } else { C_CARD_BORDER }),
-            egui::StrokeKind::Inside,
-        );
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            label,
-            egui::FontId::proportional(7.5),
-            color,
-        );
-        hits.push((input, rect.expand(3.0)));
-        leaders.push((true, rect.center()));
-    }
-
-    // D-pad cross and its four arms.
-    let dpad = p(76.0, 132.0);
-    painter.rect_filled(
-        egui::Rect::from_center_size(dpad, egui::vec2(34.0, 10.0)),
-        egui::CornerRadius::same(3),
-        egui::Color32::from_rgb(38, 42, 51),
-    );
-    painter.rect_filled(
-        egui::Rect::from_center_size(dpad, egui::vec2(10.0, 34.0)),
-        egui::CornerRadius::same(3),
-        egui::Color32::from_rgb(38, 42, 51),
-    );
-    painter.rect_stroke(
-        egui::Rect::from_center_size(dpad, egui::vec2(34.0, 10.0)),
-        egui::CornerRadius::same(3),
-        egui::Stroke::new(1.0_f32, C_CARD_BORDER),
-        egui::StrokeKind::Inside,
-    );
-    painter.rect_stroke(
-        egui::Rect::from_center_size(dpad, egui::vec2(10.0, 34.0)),
-        egui::CornerRadius::same(3),
-        egui::Stroke::new(1.0_f32, C_CARD_BORDER),
-        egui::StrokeKind::Inside,
-    );
-    for (input, offset, glyph) in [
-        (Input::DPadUp, egui::vec2(0.0, -12.0), "▲"),
-        (Input::DPadDown, egui::vec2(0.0, 12.0), "▼"),
-        (Input::DPadLeft, egui::vec2(-12.0, 0.0), "◀"),
-        (Input::DPadRight, egui::vec2(12.0, 0.0), "▶"),
-    ] {
-        let center = dpad + offset;
-        let arm = egui::Rect::from_center_size(center, egui::vec2(10.0, 10.0));
-        let on = pressed(input);
-        if on {
-            glow_rect(arm, egui::CornerRadius::same(2), C_GOOD);
-            painter.rect_filled(
-                arm,
-                egui::CornerRadius::same(2),
-                C_GOOD.gamma_multiply(0.55),
-            );
-        }
-        painter.text(
-            center,
-            egui::Align2::CENTER_CENTER,
-            glyph,
-            egui::FontId::proportional(6.0),
-            if on { C_ON_ACCENT } else { C_DIM },
-        );
-        hits.push((input, arm.expand(4.0)));
-        leaders.push((true, center));
-    }
-
-    // Back / Guide / Start pills between the sticks.
-    for (input, x, label) in [
-        (Input::Back, 113.0, "BK"),
-        (Input::Guide, 133.0, "G"),
-        (Input::Start, 153.0, "ST"),
-    ] {
-        let pill = egui::Rect::from_min_size(p(x, 58.0), egui::vec2(18.0, 10.0));
-        let on = pressed(input);
-        if on {
-            glow_rect(pill, egui::CornerRadius::same(5), C_GOOD);
-        }
-        painter.rect_filled(
-            pill,
-            egui::CornerRadius::same(5),
-            if on {
-                C_GOOD.gamma_multiply(0.30)
-            } else {
-                egui::Color32::from_rgb(38, 42, 51)
-            },
-        );
-        painter.rect_stroke(
-            pill,
-            egui::CornerRadius::same(5),
-            egui::Stroke::new(1.0_f32, if on { C_GOOD } else { C_CARD_BORDER }),
-            egui::StrokeKind::Inside,
-        );
-        painter.text(
-            pill.center(),
-            egui::Align2::CENTER_CENTER,
-            label,
-            egui::FontId::proportional(5.5),
-            if on { C_GOOD } else { C_DIM },
-        );
-        hits.push((input, pill.expand(2.0)));
-    }
-
-    // Left and right sticks, shifted by the live deflection.
     let (left_x, left_y) = pad.map_or((0.0, 0.0), |pad| {
         (
             (pad.sThumbLX as f32 / 32767.0).clamp(-1.0, 1.0),
@@ -870,11 +612,456 @@ pub(super) fn blueprint_controller_canvas(
             (pad.sThumbRY as f32 / 32767.0).clamp(-1.0, 1.0),
         )
     });
+
+    // Subtle interactive Fake-3D parallax tilt from hover or left-stick tilt.
+    let hover_tilt = response
+        .hover_pos()
+        .map(|pos| {
+            let nx = ((pos.x - rect.center().x) / (canvas_w * 0.5)).clamp(-1.0, 1.0);
+            let ny = ((pos.y - rect.center().y) / (canvas_h * 0.5)).clamp(-1.0, 1.0);
+            egui::vec2(nx * 2.2, ny * 1.6)
+        })
+        .unwrap_or_else(|| egui::vec2(left_x * 1.8, -left_y * 1.4));
+
+    let p = |x: f32, y: f32| origin + pad_vec + egui::vec2(x * s, y * s);
+    let pt = |x: f32, y: f32| p(x, y) + hover_tilt * (0.45 * s);
+    let pressed = |input: Input| {
+        pad.is_some_and(|pad| {
+            is_input_pressed(
+                &pad,
+                input,
+                trigger_threshold,
+                left_dead_zone,
+                right_dead_zone,
+            )
+        })
+    };
+    let glow_rect = |r: egui::Rect, rounding: egui::CornerRadius, color: egui::Color32| {
+        painter.rect_stroke(
+            r.expand(3.0 * s),
+            rounding,
+            egui::Stroke::new(3.0 * s, color.gamma_multiply(0.24)),
+            egui::StrokeKind::Inside,
+        );
+    };
+    let glow_circle = |center: egui::Pos2, radius: f32, color: egui::Color32| {
+        painter.circle_stroke(
+            center,
+            radius + 4.0 * s,
+            egui::Stroke::new(3.0 * s, color.gamma_multiply(0.26)),
+        );
+    };
+    let mut hits: Vec<(Input, egui::Rect)> = Vec::new();
+    let mut leaders: Vec<(bool, egui::Pos2)> = Vec::new();
+
+    // Studio stage background + subtle radial pedestal glow.
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(16),
+        egui::Color32::from_rgb(17, 20, 27),
+    );
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(16),
+        egui::Stroke::new(1.0_f32, C_CARD_BORDER),
+        egui::StrokeKind::Inside,
+    );
+    // Perspective studio floor lines.
+    for i in 1..6 {
+        let y = 150.0 + (i as f32) * 18.0;
+        let alpha = 4 + i * 2;
+        painter.line_segment(
+            [p(10.0, y), p(330.0, y)],
+            egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(alpha as u8)),
+        );
+    }
+    for i in -4..=4 {
+        let top_x = 170.0 + (i as f32) * 28.0;
+        let bot_x = 170.0 + (i as f32) * 44.0;
+        painter.line_segment(
+            [p(top_x, 150.0), p(bot_x, 244.0)],
+            egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(7)),
+        );
+    }
+
+    // Soft multi-layered ambient drop shadow on the studio floor.
+    let shadow_center = p(170.0, 156.0);
+    for (rx, ry, alpha) in [(132.0, 68.0, 45u8), (114.0, 56.0, 75), (94.0, 44.0, 110)] {
+        let mut pts = Vec::with_capacity(28);
+        for k in 0..28 {
+            let a = (k as f32 / 28.0) * std::f32::consts::TAU;
+            pts.push(shadow_center + egui::vec2(a.cos() * rx * s, a.sin() * ry * s));
+        }
+        painter.add(egui::Shape::convex_polygon(
+            pts,
+            egui::Color32::from_black_alpha(alpha),
+            egui::Stroke::NONE,
+        ));
+    }
+
+    // Contoured Fake-3D Xbox-style shell polygon generator (perspective foreshortened).
+    let shell_points = |dx: f32, dy: f32, widen: f32| -> Vec<egui::Pos2> {
+        let coords: [(f32, f32); 20] = [
+            (92.0 - widen, 48.0),
+            (132.0, 44.0),
+            (208.0, 44.0),
+            (248.0 + widen, 48.0),
+            (272.0 + widen, 64.0),
+            (292.0 + widen, 114.0),
+            (298.0 + widen, 166.0),
+            (286.0 + widen, 200.0),
+            (260.0, 208.0),
+            (238.0, 194.0),
+            (218.0, 160.0),
+            (196.0, 148.0),
+            (144.0, 148.0),
+            (122.0, 160.0),
+            (102.0, 194.0),
+            (80.0, 208.0),
+            (54.0 - widen, 200.0),
+            (42.0 - widen, 166.0),
+            (48.0 - widen, 114.0),
+            (68.0 - widen, 64.0),
+        ];
+        coords.iter().map(|(x, y)| pt(x + dx, y + dy)).collect()
+    };
+
+    // 1. Deep 3D lower chassis extrusion (thickness wall).
+    painter.add(egui::Shape::closed_line(
+        shell_points(0.0, 12.0, 1.5),
+        egui::Stroke::new(2.0 * s, egui::Color32::from_rgb(10, 12, 16)),
+    ));
+    painter.add(egui::epaint::PathShape::convex_polygon(
+        shell_points(0.0, 11.0, 1.0),
+        egui::Color32::from_rgb(18, 21, 28),
+        egui::Stroke::new(1.2 * s, egui::Color32::from_rgb(44, 50, 62)),
+    ));
+
+    // 2. Mid-bevel housing step.
+    painter.add(egui::epaint::PathShape::convex_polygon(
+        shell_points(0.0, 5.5, 0.5),
+        egui::Color32::from_rgb(27, 31, 40),
+        egui::Stroke::new(1.0 * s, egui::Color32::from_rgb(56, 63, 78)),
+    ));
+
+    // 3. Top sculpted faceplate.
+    painter.add(egui::epaint::PathShape::convex_polygon(
+        shell_points(0.0, 0.0, 0.0),
+        egui::Color32::from_rgb(38, 43, 54),
+        egui::Stroke::new(1.3 * s, egui::Color32::from_rgb(88, 97, 118)),
+    ));
+
+    // Upper-left studio key-light specular rim & grip contour lines.
+    painter.line_segment(
+        [pt(98.0, 49.0), pt(242.0, 49.0)],
+        egui::Stroke::new(1.4 * s, egui::Color32::from_white_alpha(36)),
+    );
+    painter.line_segment(
+        [pt(62.0, 118.0), pt(74.0, 188.0)],
+        egui::Stroke::new(1.2 * s, egui::Color32::from_white_alpha(14)),
+    );
+    painter.line_segment(
+        [pt(278.0, 118.0), pt(266.0, 188.0)],
+        egui::Stroke::new(1.2 * s, egui::Color32::from_black_alpha(65)),
+    );
+
+    // 3D Triggers (LT / RT or L2 / R2 or ZL / ZR) rising behind the top shoulder plane.
+    let style = ControllerStyle::from_live(live);
+    let (lt_lbl, rt_lbl, lb_lbl, rb_lbl, bk_lbl, st_lbl, g_lbl) = match style {
+        ControllerStyle::PlayStation => ("L2", "R2", "L1", "R1", "SH", "OP", "PS"),
+        ControllerStyle::SwitchPro => ("ZL", "ZR", "L", "R", "−", "+", "H"),
+        ControllerStyle::Xbox => ("LT", "RT", "LB", "RB", "BK", "ST", "G"),
+    };
+    let lt_val = pad.map_or(0.0, |p| p.bLeftTrigger as f32 / 255.0);
+    let rt_val = pad.map_or(0.0, |p| p.bRightTrigger as f32 / 255.0);
+    for (input, x0, analog, label) in [
+        (Input::LeftTrigger, 68.0, lt_val, lt_lbl),
+        (Input::RightTrigger, 224.0, rt_val, rt_lbl),
+    ] {
+        let on = pressed(input);
+        let color = if on { C_GOOD } else { C_ACCENT };
+        let press_drop = analog * 3.0 * s;
+        let trig_rect = egui::Rect::from_min_size(
+            pt(x0, 18.0) + egui::vec2(0.0, press_drop),
+            egui::vec2(48.0 * s, 19.0 * s),
+        );
+        // 3D trigger side wall.
+        painter.rect_filled(
+            trig_rect.translate(egui::vec2(0.0, 3.0 * s)),
+            egui::CornerRadius::same(7),
+            egui::Color32::from_rgb(16, 19, 25),
+        );
+        if on {
+            glow_rect(trig_rect, egui::CornerRadius::same(7), C_GOOD);
+        }
+        painter.rect_filled(
+            trig_rect,
+            egui::CornerRadius::same(7),
+            if on {
+                C_GOOD.gamma_multiply(0.28)
+            } else {
+                egui::Color32::from_rgb(30, 35, 46)
+            },
+        );
+        if analog > 0.02 {
+            let fill_w = (trig_rect.width() - 4.0 * s) * analog;
+            let bar = egui::Rect::from_min_size(
+                trig_rect.min + egui::vec2(2.0 * s, trig_rect.height() - 4.5 * s),
+                egui::vec2(fill_w.max(2.0), 2.5 * s),
+            );
+            painter.rect_filled(bar, egui::CornerRadius::same(2), color);
+        }
+        painter.rect_stroke(
+            trig_rect,
+            egui::CornerRadius::same(7),
+            egui::Stroke::new(1.2 * s, color.gamma_multiply(0.75)),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            trig_rect.center() - egui::vec2(0.0, 1.0 * s),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(9.5 * s),
+            color,
+        );
+        hits.push((input, trig_rect.expand(3.0 * s)));
+        leaders.push((input == Input::LeftTrigger, trig_rect.center()));
+    }
+
+    // 3D Bumpers (LB / RB or L1 / R1) along the upper shoulder bevel.
+    for (input, x0, label) in [
+        (Input::LeftShoulder, 66.0, lb_lbl),
+        (Input::RightShoulder, 214.0, rb_lbl),
+    ] {
+        let on = pressed(input);
+        let color = if on { C_GOOD } else { C_TEXT };
+        let drop_y = if on { 2.0 * s } else { 0.0 };
+        let b_rect = egui::Rect::from_min_size(
+            pt(x0, 41.0) + egui::vec2(0.0, drop_y),
+            egui::vec2(60.0 * s, 14.0 * s),
+        );
+        painter.rect_filled(
+            b_rect.translate(egui::vec2(0.0, 2.5 * s)),
+            egui::CornerRadius::same(6),
+            egui::Color32::from_rgb(15, 18, 24),
+        );
+        if on {
+            glow_rect(b_rect, egui::CornerRadius::same(6), C_GOOD);
+        }
+        painter.rect_filled(
+            b_rect,
+            egui::CornerRadius::same(6),
+            if on {
+                C_GOOD.gamma_multiply(0.28)
+            } else {
+                egui::Color32::from_rgb(50, 56, 69)
+            },
+        );
+        painter.rect_stroke(
+            b_rect,
+            egui::CornerRadius::same(6),
+            egui::Stroke::new(
+                1.1 * s,
+                if on {
+                    C_GOOD
+                } else {
+                    egui::Color32::from_rgb(96, 105, 126)
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            b_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(8.5 * s),
+            color,
+        );
+        hits.push((input, b_rect.expand(3.0 * s)));
+        leaders.push((input == Input::LeftShoulder, b_rect.center()));
+    }
+
+    // PlayStation touchpad accent on the center bridge when a Sony pad is active.
+    if style == ControllerStyle::PlayStation {
+        let tp = egui::Rect::from_center_size(pt(170.0, 66.0), egui::vec2(64.0 * s, 28.0 * s));
+        painter.rect_filled(
+            tp,
+            egui::CornerRadius::same(6),
+            egui::Color32::from_rgb(26, 30, 39),
+        );
+        painter.rect_stroke(
+            tp,
+            egui::CornerRadius::same(6),
+            egui::Stroke::new(1.0 * s, C_ACCENT.gamma_multiply(0.35)),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    // Sculpted 3D D-Pad dish + raised cross (upper-left on PlayStation, lower-left on Xbox/Switch).
+    let dpad = if style == ControllerStyle::PlayStation {
+        pt(94.0, 90.0)
+    } else {
+        pt(124.0, 128.0)
+    };
+    painter.circle_filled(dpad, 21.0 * s, egui::Color32::from_rgb(24, 27, 34));
+    painter.circle_stroke(
+        dpad,
+        21.0 * s,
+        egui::Stroke::new(1.0 * s, egui::Color32::from_white_alpha(14)),
+    );
+    // 3D cross extrusion shadow.
+    painter.rect_filled(
+        egui::Rect::from_center_size(
+            dpad + egui::vec2(0.0, 2.5 * s),
+            egui::vec2(34.0 * s, 11.0 * s),
+        ),
+        egui::CornerRadius::same(3),
+        egui::Color32::from_rgb(14, 16, 21),
+    );
+    painter.rect_filled(
+        egui::Rect::from_center_size(
+            dpad + egui::vec2(0.0, 2.5 * s),
+            egui::vec2(11.0 * s, 34.0 * s),
+        ),
+        egui::CornerRadius::same(3),
+        egui::Color32::from_rgb(14, 16, 21),
+    );
+    painter.rect_filled(
+        egui::Rect::from_center_size(dpad, egui::vec2(34.0 * s, 11.0 * s)),
+        egui::CornerRadius::same(3),
+        egui::Color32::from_rgb(48, 54, 67),
+    );
+    painter.rect_filled(
+        egui::Rect::from_center_size(dpad, egui::vec2(11.0 * s, 34.0 * s)),
+        egui::CornerRadius::same(3),
+        egui::Color32::from_rgb(48, 54, 67),
+    );
+    for (input, offset, glyph) in [
+        (Input::DPadUp, egui::vec2(0.0, -11.5 * s), "▲"),
+        (Input::DPadDown, egui::vec2(0.0, 11.5 * s), "▼"),
+        (Input::DPadLeft, egui::vec2(-11.5 * s, 0.0), "◀"),
+        (Input::DPadRight, egui::vec2(11.5 * s, 0.0), "▶"),
+    ] {
+        let center = dpad + offset;
+        let arm = egui::Rect::from_center_size(center, egui::vec2(10.5 * s, 10.5 * s));
+        let on = pressed(input);
+        if on {
+            glow_rect(arm, egui::CornerRadius::same(3), C_GOOD);
+            painter.rect_filled(
+                arm,
+                egui::CornerRadius::same(3),
+                C_GOOD.gamma_multiply(0.55),
+            );
+        }
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            egui::FontId::proportional(6.5 * s),
+            if on { C_ON_ACCENT } else { C_DIM },
+        );
+        hits.push((input, arm.expand(4.0 * s)));
+        leaders.push((true, center));
+    }
+
+    // Center Guide Orb + Back / Start 3D pills.
+    let guide_center = if style == ControllerStyle::PlayStation {
+        pt(170.0, 102.0)
+    } else {
+        pt(170.0, 68.0)
+    };
+    let guide_on = pressed(Input::Guide);
+    if guide_on {
+        glow_circle(guide_center, 11.0 * s, C_GOOD);
+    }
+    painter.circle_filled(
+        guide_center + egui::vec2(0.0, 2.0 * s),
+        11.0 * s,
+        egui::Color32::from_rgb(16, 18, 24),
+    );
+    painter.circle_filled(
+        guide_center,
+        11.0 * s,
+        if guide_on {
+            C_GOOD.gamma_multiply(0.4)
+        } else {
+            egui::Color32::from_rgb(56, 62, 76)
+        },
+    );
+    painter.circle_stroke(
+        guide_center,
+        11.0 * s,
+        egui::Stroke::new(
+            1.3 * s,
+            if guide_on {
+                C_GOOD
+            } else {
+                C_ACCENT.gamma_multiply(0.7)
+            },
+        ),
+    );
+    painter.text(
+        guide_center,
+        egui::Align2::CENTER_CENTER,
+        g_lbl,
+        egui::FontId::proportional(8.0 * s),
+        if guide_on { C_ON_ACCENT } else { C_ACCENT },
+    );
+    hits.push((
+        Input::Guide,
+        egui::Rect::from_center_size(guide_center, egui::vec2(24.0 * s, 24.0 * s)),
+    ));
+
+    for (input, x, label) in [(Input::Back, 142.0, bk_lbl), (Input::Start, 198.0, st_lbl)] {
+        let on = pressed(input);
+        let pill_rect = egui::Rect::from_center_size(
+            pt(x, 86.0) + egui::vec2(0.0, if on { 1.5 * s } else { 0.0 }),
+            egui::vec2(20.0 * s, 11.0 * s),
+        );
+        painter.rect_filled(
+            pill_rect.translate(egui::vec2(0.0, 1.8 * s)),
+            egui::CornerRadius::same(5),
+            egui::Color32::from_rgb(15, 17, 22),
+        );
+        if on {
+            glow_rect(pill_rect, egui::CornerRadius::same(5), C_GOOD);
+        }
+        painter.rect_filled(
+            pill_rect,
+            egui::CornerRadius::same(5),
+            if on {
+                C_GOOD.gamma_multiply(0.32)
+            } else {
+                egui::Color32::from_rgb(46, 51, 63)
+            },
+        );
+        painter.rect_stroke(
+            pill_rect,
+            egui::CornerRadius::same(5),
+            egui::Stroke::new(1.0 * s, if on { C_GOOD } else { C_CARD_BORDER }),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            pill_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(6.5 * s),
+            if on { C_GOOD } else { C_DIM },
+        );
+        hits.push((input, pill_rect.expand(3.0 * s)));
+    }
+
+    // 3D Recessed Left & Right Thumbsticks (symmetrical on PlayStation, offset on Xbox/Switch).
+    let left_stick_pos = if style == ControllerStyle::PlayStation {
+        pt(128.0, 128.0)
+    } else {
+        pt(94.0, 90.0)
+    };
     for (input, thumb, center, dx, dy, label) in [
         (
             Input::LeftStick,
             Input::LeftThumb,
-            p(94.0, 88.0),
+            left_stick_pos,
             left_x,
             left_y,
             "L3",
@@ -882,7 +1069,7 @@ pub(super) fn blueprint_controller_canvas(
         (
             Input::RightStick,
             Input::RightThumb,
-            p(190.0, 132.0),
+            pt(212.0, 128.0),
             right_x,
             right_y,
             "R3",
@@ -890,166 +1077,246 @@ pub(super) fn blueprint_controller_canvas(
     ] {
         let on = pressed(input);
         let thumb_on = pressed(thumb);
+        let well_r = 21.0 * s;
         if on || thumb_on {
-            glow_circle(center, 19.0, C_GOOD);
+            glow_circle(center, well_r, C_GOOD);
         }
-        painter.circle_filled(center, 19.0, egui::Color32::from_rgb(24, 27, 33));
+        // Recessed socket well.
+        painter.circle_filled(center, well_r, egui::Color32::from_rgb(20, 23, 30));
         painter.circle_stroke(
             center,
-            19.0,
+            well_r,
             egui::Stroke::new(
-                1.4_f32,
+                1.5 * s,
                 if on || thumb_on {
                     C_GOOD
                 } else {
-                    C_CARD_BORDER
+                    egui::Color32::from_rgb(66, 73, 89)
                 },
             ),
         );
-        let inner = center + egui::vec2(dx * 6.0, -dy * 6.0);
-        painter.circle_filled(inner, 10.0, egui::Color32::from_rgb(52, 57, 69));
+        // 3D stem + dome shadow.
+        let inner = center + egui::vec2(dx * 8.0 * s, -dy * 8.0 * s);
+        painter.line_segment(
+            [center, inner],
+            egui::Stroke::new(7.0 * s, egui::Color32::from_rgb(14, 16, 21)),
+        );
+        painter.circle_filled(
+            inner + egui::vec2(0.0, 3.0 * s),
+            12.5 * s,
+            egui::Color32::from_rgb(14, 16, 22),
+        );
+        // Outer rubberized dome lip.
+        painter.circle_filled(inner, 12.5 * s, egui::Color32::from_rgb(56, 62, 76));
         painter.circle_stroke(
             inner,
-            10.0,
+            12.5 * s,
             egui::Stroke::new(
-                1.2_f32,
+                1.3 * s,
                 if on {
                     C_ACCENT
                 } else {
-                    egui::Color32::from_rgb(85, 92, 108)
+                    egui::Color32::from_rgb(104, 113, 134)
                 },
             ),
         );
-        painter.circle_filled(inner, 2.5, if on { C_ACCENT } else { C_DIM });
+        // Concave inner dish + specular dot.
+        painter.circle_filled(inner, 8.2 * s, egui::Color32::from_rgb(36, 40, 50));
+        painter.circle_filled(
+            inner - egui::vec2(3.5 * s, 3.5 * s),
+            2.2 * s,
+            egui::Color32::from_white_alpha(38),
+        );
+        painter.circle_filled(inner, 2.5 * s, if on { C_ACCENT } else { C_DIM });
         painter.text(
-            center + egui::vec2(0.0, 28.0),
+            center + egui::vec2(0.0, 29.0 * s),
             egui::Align2::CENTER_CENTER,
             label,
-            egui::FontId::proportional(6.5),
+            egui::FontId::proportional(7.5 * s),
             if thumb_on { C_GOOD } else { C_DIM },
         );
         hits.push((
             input,
-            egui::Rect::from_center_size(center, egui::vec2(40.0, 40.0)),
+            egui::Rect::from_center_size(center, egui::vec2(44.0 * s, 44.0 * s)),
         ));
-        let thumb_badge =
-            egui::Rect::from_center_size(center + egui::vec2(0.0, 28.0), egui::vec2(18.0, 10.0));
-        hits.push((thumb, thumb_badge.expand(2.0)));
+        let thumb_badge = egui::Rect::from_center_size(
+            center + egui::vec2(0.0, 29.0 * s),
+            egui::vec2(20.0 * s, 11.0 * s),
+        );
+        hits.push((thumb, thumb_badge.expand(2.0 * s)));
         leaders.push((
             input == Input::LeftStick,
             center
                 - egui::vec2(
                     if input == Input::LeftStick {
-                        19.0
+                        well_r
                     } else {
-                        -19.0
+                        -well_r
                     },
                     0.0,
                 ),
         ));
     }
 
-    // ABXY cluster.
-    for (input, offset, label, color) in [
-        (
-            Input::Y,
-            egui::vec2(0.0, -20.0),
-            "Y",
-            egui::Color32::from_rgb(241, 196, 15),
-        ),
-        (Input::A, egui::vec2(0.0, 20.0), "A", C_GOOD),
-        (Input::X, egui::vec2(-20.0, 0.0), "X", C_INFO),
-        (Input::B, egui::vec2(20.0, 0.0), "B", C_BAD),
-    ] {
-        let center = p(202.0, 78.0) + offset;
+    // 3D Glossy Face Dome Buttons (ABXY / PlayStation △○✕□ / Switch BAYX).
+    let face_buttons = match style {
+        ControllerStyle::PlayStation => [
+            (
+                Input::Y,
+                egui::vec2(0.0, -21.0 * s),
+                "△",
+                egui::Color32::from_rgb(74, 222, 128),
+            ),
+            (
+                Input::A,
+                egui::vec2(0.0, 21.0 * s),
+                "✕",
+                egui::Color32::from_rgb(96, 165, 250),
+            ),
+            (
+                Input::X,
+                egui::vec2(-21.0 * s, 0.0),
+                "□",
+                egui::Color32::from_rgb(232, 121, 249),
+            ),
+            (
+                Input::B,
+                egui::vec2(21.0 * s, 0.0),
+                "○",
+                egui::Color32::from_rgb(248, 113, 113),
+            ),
+        ],
+        ControllerStyle::SwitchPro => [
+            (
+                Input::Y,
+                egui::vec2(0.0, -21.0 * s),
+                "X",
+                egui::Color32::from_rgb(241, 196, 15),
+            ),
+            (Input::A, egui::vec2(0.0, 21.0 * s), "B", C_INFO),
+            (Input::X, egui::vec2(-21.0 * s, 0.0), "Y", C_GOOD),
+            (Input::B, egui::vec2(21.0 * s, 0.0), "A", C_BAD),
+        ],
+        ControllerStyle::Xbox => [
+            (
+                Input::Y,
+                egui::vec2(0.0, -21.0 * s),
+                "Y",
+                egui::Color32::from_rgb(241, 196, 15),
+            ),
+            (Input::A, egui::vec2(0.0, 21.0 * s), "A", C_GOOD),
+            (Input::X, egui::vec2(-21.0 * s, 0.0), "X", C_INFO),
+            (Input::B, egui::vec2(21.0 * s, 0.0), "B", C_BAD),
+        ],
+    };
+    for (input, offset, label, color) in face_buttons {
         let on = pressed(input);
+        let base_center = pt(246.0, 90.0) + offset;
+        let center = base_center + egui::vec2(0.0, if on { 1.8 * s } else { 0.0 });
+        let btn_r = 9.8 * s;
+        // 3D extruded skirt.
+        painter.circle_filled(
+            base_center + egui::vec2(0.0, 2.5 * s),
+            btn_r,
+            egui::Color32::from_rgb(15, 17, 23),
+        );
         if on {
-            glow_circle(center, 9.0, C_GOOD);
+            glow_circle(center, btn_r, C_GOOD);
         }
         painter.circle_filled(
             center,
-            9.0,
-            color.gamma_multiply(if on { 1.0 } else { 0.72 }),
+            btn_r,
+            color.gamma_multiply(if on { 1.0 } else { 0.78 }),
         );
         painter.circle_stroke(
             center,
-            9.0,
+            btn_r,
             egui::Stroke::new(
-                1.2_f32,
+                1.2 * s,
                 if on {
                     C_GOOD
                 } else {
-                    color.gamma_multiply(0.9)
+                    color.gamma_multiply(0.95)
                 },
             ),
+        );
+        // Specular dome highlight.
+        painter.circle_filled(
+            center - egui::vec2(2.8 * s, 3.0 * s),
+            2.6 * s,
+            egui::Color32::from_white_alpha(72),
         );
         painter.text(
             center,
             egui::Align2::CENTER_CENTER,
             label,
-            egui::FontId::proportional(9.0),
+            egui::FontId::proportional(9.5 * s),
             C_ON_ACCENT,
         );
         hits.push((
             input,
-            egui::Rect::from_center_size(center, egui::vec2(22.0, 22.0)),
+            egui::Rect::from_center_size(base_center, egui::vec2(23.0 * s, 23.0 * s)),
         ));
         leaders.push((false, center));
     }
 
-    // Leader lines and their little blueprint dots.
-    let spine_color = egui::Color32::from_white_alpha(16);
+    // Leader lines and their blueprint spine dots.
+    let spine_color = egui::Color32::from_white_alpha(18);
+    let left_spine_x = rect.min.x + 8.0 * s;
+    let right_spine_x = rect.max.x - 8.0 * s;
     painter.line_segment(
-        [p(6.0, 24.0), p(6.0, 198.0)],
+        [
+            egui::pos2(left_spine_x, rect.min.y + 22.0 * s),
+            egui::pos2(left_spine_x, rect.max.y - 26.0 * s),
+        ],
         egui::Stroke::new(1.0_f32, spine_color),
     );
     painter.line_segment(
-        [p(274.0, 24.0), p(274.0, 198.0)],
+        [
+            egui::pos2(right_spine_x, rect.min.y + 22.0 * s),
+            egui::pos2(right_spine_x, rect.max.y - 26.0 * s),
+        ],
         egui::Stroke::new(1.0_f32, spine_color),
     );
     for (left, target) in leaders {
-        let start = if left {
-            p(6.0, target.y - origin.y)
-        } else {
-            p(274.0, target.y - origin.y)
-        };
+        let start = egui::pos2(if left { left_spine_x } else { right_spine_x }, target.y);
         painter.line_segment(
             [start, target],
-            egui::Stroke::new(1.0_f32, C_ACCENT.gamma_multiply(0.18)),
+            egui::Stroke::new(1.0_f32, C_ACCENT.gamma_multiply(0.20)),
         );
-        painter.circle_filled(start, 1.8, C_ACCENT.gamma_multiply(0.45));
+        painter.circle_filled(start, 2.0 * s, C_ACCENT.gamma_multiply(0.50));
     }
 
     // Hover highlight and a readable label at the bottom.
     let hovered = response.hover_pos().and_then(|pos| {
         hits.iter()
             .rev()
-            .find(|(_, rect)| rect.contains(pos))
+            .find(|(_, r)| r.contains(pos))
             .map(|(input, _)| *input)
     });
     if let Some(input) = hovered {
-        if let Some((_, rect)) = hits.iter().rev().find(|(i, _)| *i == input) {
+        if let Some((_, r)) = hits.iter().rev().find(|(i, _)| *i == input) {
             painter.rect_stroke(
-                *rect,
-                egui::CornerRadius::same(5),
-                egui::Stroke::new(1.0_f32, C_TEXT.gamma_multiply(0.7)),
+                *r,
+                egui::CornerRadius::same(6),
+                egui::Stroke::new(1.1_f32, C_TEXT.gamma_multiply(0.75)),
                 egui::StrokeKind::Inside,
             );
         }
         let label_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.center().x, rect.bottom() - 14.0),
-            egui::vec2(160.0, 17.0),
+            egui::pos2(rect.center().x, rect.bottom() - 15.0 * s),
+            egui::vec2(175.0 * s, 19.0 * s),
         );
         painter.rect_filled(
             label_rect,
-            egui::CornerRadius::same(8),
-            egui::Color32::from_black_alpha(190),
+            egui::CornerRadius::same(9),
+            egui::Color32::from_black_alpha(200),
         );
         painter.text(
             label_rect.center(),
             egui::Align2::CENTER_CENTER,
             format_input(input, lang),
-            egui::FontId::proportional(9.5),
+            egui::FontId::proportional(10.0 * s),
             C_TEXT,
         );
     }
@@ -1058,7 +1325,7 @@ pub(super) fn blueprint_controller_canvas(
         response.interact_pointer_pos().and_then(|pos| {
             hits.iter()
                 .rev()
-                .find(|(_, rect)| rect.contains(pos))
+                .find(|(_, r)| r.contains(pos))
                 .map(|(input, _)| *input)
         })
     } else {
@@ -1091,16 +1358,27 @@ pub(super) fn window_mode_diagram(ui: &mut egui::Ui, lang: GuiLang, live: &Live)
 
     painter.rect_filled(
         rect,
-        egui::CornerRadius::same(14),
-        egui::Color32::from_rgb(20, 22, 28),
+        egui::CornerRadius::same(16),
+        egui::Color32::from_rgb(17, 20, 27),
     );
     painter.rect_stroke(
         rect,
-        egui::CornerRadius::same(14),
+        egui::CornerRadius::same(16),
         egui::Stroke::new(1.0_f32, C_CARD_BORDER),
         egui::StrokeKind::Inside,
     );
-    for x in (0..(width as i32)).step_by(20) {
+    for i in 1..6 {
+        let y = 155.0 + (i as f32) * 18.0;
+        let alpha = 4 + i * 2;
+        painter.line_segment(
+            [
+                rect.min + egui::vec2(10.0, y),
+                egui::pos2(rect.max.x - 10.0, rect.min.y + y),
+            ],
+            egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(alpha as u8)),
+        );
+    }
+    for x in (0..(width as i32)).step_by(24) {
         painter.line_segment(
             [
                 rect.min + egui::vec2(x as f32, 0.0),

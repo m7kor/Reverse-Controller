@@ -1310,40 +1310,33 @@ impl Engine {
         self.last_trace = std::time::Instant::now();
         let idx = self.config.controller.controller_index;
         let fs = crate::platform::is_fullscreen_cached();
-        let rc = self.xinput.state_rc(idx);
-        let state = self.xinput.get_state(idx);
-        match state {
-            Some(s) => {
-                let g = s.Gamepad;
-                (g.wButtons, g.sThumbLX, g.sThumbLY)
-            }
-            None => {
-                // rc 0 = success, 1167 = ERROR_DEVICE_NOT_CONNECTED.
-                println!(
-                    "[pad] slot {idx} via {}: rc={rc} ({}) enabled={} fullscreen={} -> input blocked",
-                    self.xinput.dll_name,
-                    if rc == 1167 { "device not connected" } else { "see XInput docs" },
-                    self.config.enabled,
-                    fs
-                );
-                return;
+        let (source_label, g) = if let Some(injected) = self.injected {
+            ("injected", injected)
+        } else {
+            let rc = self.xinput.state_rc(idx);
+            match self.xinput.get_state(idx) {
+                Some(s) => (self.xinput.dll_name, s.Gamepad),
+                None => {
+                    // rc 0 = success, 1167 = ERROR_DEVICE_NOT_CONNECTED.
+                    println!(
+                        "[pad] slot {idx} via {}: rc={rc} ({}) enabled={} fullscreen={} -> input blocked",
+                        self.xinput.dll_name,
+                        if rc == 1167 { "device not connected" } else { "see XInput docs" },
+                        self.config.enabled,
+                        fs
+                    );
+                    return;
+                }
             }
         };
         let dz = self.config.controller.left_stick_dead_zone;
         let dz2 = self.config.controller.right_stick_dead_zone;
-        // The match above already succeeded, so this cannot be None.
-        let g = self
-            .xinput
-            .get_state(idx)
-            .map(|s| s.Gamepad)
-            .unwrap_or_default();
         let mag = ((g.sThumbLX as f32).powi(2) + (g.sThumbLY as f32).powi(2)).sqrt();
         let rmag = ((g.sThumbRX as f32).powi(2) + (g.sThumbRY as f32).powi(2)).sqrt();
         println!(
-            "[pad] slot {idx} via {}: enabled={} fullscreen={fs} buttons=0x{:04X} \
+            "[pad] slot {idx} via {source_label}: enabled={} fullscreen={fs} buttons=0x{:04X} \
              L=({},{}) magL={mag:.0}/dz={dz}  R=({},{}) magR={rmag:.0}/dz={dz2} \
              binds L={} R={}",
-            self.xinput.dll_name,
             self.config.enabled,
             g.wButtons,
             g.sThumbLX,
