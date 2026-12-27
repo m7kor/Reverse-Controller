@@ -286,7 +286,7 @@ fn d_one() -> f32 {
     1.0
 }
 fn d_default_hotkey() -> String {
-    "Ctrl+K".to_string()
+    String::new()
 }
 
 /// Parse a `"Ctrl+Shift+K"`-style chord into (modifier flags, virtual key).
@@ -326,6 +326,9 @@ pub fn parse_hotkey(text: &str) -> Option<(u32, u32)> {
             }
             _ => return None,
         }
+    }
+    if mods == 0 {
+        return None;
     }
     key.map(|vk| (mods, vk))
 }
@@ -485,9 +488,7 @@ pub struct Config {
     /// Automatically switch profiles when a matching process gains focus.
     #[serde(default = "d_true")]
     pub auto_profile_switch: bool,
-    /// System-wide hotkey that toggles input on and off. Empty means "off".
-    ///
-    /// The default is Ctrl+K, which nothing else in the Windows shell claims.
+    /// System-wide hotkey that toggles input on and off. Empty means "off" (default).
     #[serde(default = "d_default_hotkey")]
     pub toggle_hotkey: String,
     /// Minimalist floating OSD / HUD overlay for volume, battery, profiles, and snapping.
@@ -651,7 +652,10 @@ impl Config {
 
     pub fn validate(&self) -> Result<(), String> {
         if !self.toggle_hotkey.trim().is_empty() && parse_hotkey(&self.toggle_hotkey).is_none() {
-            return Err("toggle_hotkey must be empty or a valid chord such as Ctrl+K".into());
+            return Err(
+                "toggle_hotkey must be empty or a chord with Ctrl, Alt, Shift, or Win (such as Ctrl+Alt+F8)"
+                    .into(),
+            );
         }
         let m = &self.mouse;
         for (name, value, max) in [
@@ -1403,12 +1407,18 @@ mod tests {
     }
 
     #[test]
-    fn the_default_hotkey_is_usable() {
+    fn hotkeys_without_a_modifier_are_rejected() {
+        assert_eq!(parse_hotkey("K"), None, "bare letter");
+        assert_eq!(parse_hotkey("k"), None, "bare lowercase letter");
+        assert_eq!(parse_hotkey("1"), None, "bare digit");
+        assert_eq!(parse_hotkey("F1"), None, "bare function key");
+    }
+
+    #[test]
+    fn the_default_hotkey_is_disabled() {
         let cfg = Config::default();
-        assert_eq!(
-            parse_hotkey(&cfg.toggle_hotkey),
-            Some((crate::platform::MOD_CONTROL, 'K' as u32))
-        );
+        assert!(cfg.toggle_hotkey.is_empty());
+        assert_eq!(parse_hotkey(&cfg.toggle_hotkey), None);
     }
 
     #[test]

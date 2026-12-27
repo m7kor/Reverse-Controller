@@ -108,9 +108,8 @@ pub fn take_hotkey() -> bool {
     HOTKEY_FIRED.swap(false, std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Register the global hotkey chord to watch for.
-static HOTKEY: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(pack_hotkey(MOD_CONTROL, 'K' as u32));
+/// Register the global hotkey chord to watch for (0 = disabled).
+static HOTKEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Pack a chord into the single u64 the atomics can hold.
 pub const fn pack_hotkey(mods: u32, vk: u32) -> u64 {
@@ -186,9 +185,19 @@ pub fn set_hotkey(chord: Option<(u32, u32)>) {
                     *reg = true;
                     log_debug(&format!("[hotkey] Registered chord vk={want_vk:#x} mods={win_mods:#x} via RegisterHotKey"));
                 } else {
-                    log_debug(&format!(
+                    let msg = format!(
                         "[hotkey] RegisterHotKey failed for vk={want_vk:#x} mods={win_mods:#x}"
-                    ));
+                    );
+                    log_debug(&msg);
+                    eprintln!("{msg}");
+                    crate::osd::show_info(
+                        "⚠",
+                        &crate::osd::tr("Shortcut unavailable", "الاختصار غير متاح"),
+                        &crate::osd::tr(
+                            "Another app may already use this hotkey",
+                            "قد يكون برنامج آخر يستخدم هذا الاختصار",
+                        ),
+                    );
                 }
             }
         };

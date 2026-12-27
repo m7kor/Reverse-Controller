@@ -812,15 +812,15 @@ impl SettingsApp {
                         lang,
                     ),
                     &t(
-                        "For example Ctrl+K or Ctrl+Alt+F8; empty turns it off",
-                        "مثل Ctrl+K أو Ctrl+Alt+F8؛ اتركه فارغاً لإيقافه",
+                        "For example Ctrl+Alt+F8 (must include Ctrl, Alt, Shift, or Win); empty turns it off",
+                        "مثل Ctrl+Alt+F8 (يجب تضمين Ctrl أو Alt أو Shift أو Win)؛ اتركه فارغاً لإيقافه",
                         lang,
                     ),
                     |ui| {
                         if ui
                             .add(
                                 egui::TextEdit::singleline(&mut self.hotkey_text)
-                                    .hint_text("Ctrl+K")
+                                    .hint_text("Ctrl+Alt+F8")
                                     .desired_width(140.0),
                             )
                             .changed()
