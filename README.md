@@ -64,14 +64,16 @@ The EXE and portable ZIP run the same program. There is no separate MSI or setup
 2. Run it. It offers to install for everyone on the PC: Windows asks for administrator approval once, then the app lives in `%ProgramFiles%\Reverse Controller`, appears in the Start menu, and can be removed from **Settings → Apps → Installed apps**. Installing there is deliberate: the elevated logon task only ever points at a folder normal users cannot write to.
 3. Choose **No** to run it as a portable copy instead (you won't be asked again). A portable copy still works without automatic elevation; "Start with Windows" uses a normal per-user entry in that case. Use **Restart as administrator** from the tray (or `--elevate`) only if you need to control elevated windows.
 
+Release builds also restrict DLL loading to System32 via `/DEPENDENTLOADFLAG:0x800` and `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, and delegate safe links, files, and folders opened from an elevated process to `explorer.exe`.
+
 > **Security note:** Settings (`config.json` and `profiles/`) live in `%APPDATA%` (user-writable) even when the installed copy runs elevated. Avoid leaving untrusted software running under your account, and review any `Win+R` / `Win+X` / `Win+Pause` shortcuts flagged by `--doctor` or startup logs. Code signing requires an owner-provided Authenticode certificate; release CI attests build provenance for both the ZIP and standalone EXE.
 4. On the first start, Settings opens on **Getting started**: a one-minute tutorial that ticks off each step as you do it on the controller.
 
-A downloaded copy can offer to update an installed copy when its version differs (one administrator prompt). If you previously chose portable mode, use Settings → General or `--install` to install/update explicitly. Quit the app from the tray before replacing a portable EXE. Uninstall through Windows Installed apps or `--uninstall [--quiet]`; user settings are kept.
+A downloaded copy can offer to update an installed copy only when its semantic version (including prerelease tags) is strictly newer than the installed copy (one administrator prompt). If you previously chose portable mode, use Settings → General or `--install` to install/update explicitly. Quit the app from the tray before replacing a portable EXE. Uninstall through Windows Installed apps or `--uninstall [--quiet]` (which only suppresses prompts when `--quiet` is explicitly passed); user settings are kept.
 
 **Portable means no installation, not no writes.** Settings, profiles, learned words and logs still use the app's existing data directory inside `%APPDATA%`. The choice to skip installation is remembered there in `portable.flag`. Portable startup uses a per-user Run entry; installed startup uses an elevated logon task pointing at the protected Program Files copy.
 
-A normal manual launch requests administrator rights to control elevated windows. `ReverseController.exe --no-elevate` skips automatic elevation; it does not skip the install offer. Windows features and installed drivers remain necessary. No Steam, .NET runtime or speech model download is required.
+A normal **installed** launch requests administrator rights to control elevated windows. **Portable** copies do not auto-elevate; choose **Restart as administrator** from the tray or pass `--elevate` when you need elevated window control. `ReverseController.exe --no-elevate` skips automatic elevation; it does not skip the install offer. Elevation under a different administrator account than the signed-in session user is detected via SID comparison and refuses to write config or logon tasks to the wrong account. Windows features and installed drivers remain necessary. No Steam, .NET runtime or speech model download is required.
 
 ### Verify a download
 
@@ -172,7 +174,7 @@ While both bumpers are held the pad controls the window under the pointer. Nothi
 | **D-pad ← / →** | Snap to the left / right half |
 | **D-pad ↑ / ↓** | Maximize / minimize |
 
-Release either bumper to leave the layer; an in-progress move or resize stops where the window is. **Back** puts a window that is being handled back where it was picked up.
+Release the bumpers to leave the layer; an in-progress move or resize stops where the window is. Rolled-up, opacity-adjusted, and app-pinned windows are restored on normal exit and panic recovery. **Back** puts a window that is being handled back where it was picked up. Both `LB + RB` and `Back + Start` use a short `65 ms` chord gate so staggered presses never fire single-button bindings while quick single taps still run on release.
 
 ### 3. Task switcher assist
 
@@ -216,23 +218,23 @@ Opens with **L3**, from the tray, or automatically when you click a text box wit
 
 ## ⚙️ Settings
 
-Left-click the tray icon (or run `ReverseController.exe --settings`). The window has a page per topic and works fully in **English or العربية** — switch from the sidebar or the General page.
+Left-click the tray icon (or run `ReverseController.exe --settings`). The window features a modern **Obsidian + Warm Amber** theme with a grouped 9-page sidebar, live status & profile switcher, segmented language switcher, and full **English / العربية (RTL)** support with logical-order Arabic wrapping.
 
-| Page | Highlights |
-| :--- | :--- |
-| **Home** | Live status, profile, battery, conflict warnings, and what every button does right now |
-| **Pointer** | Presets (Precision / Balanced / Large display / Fast), speed, acceleration, sniper, fine movement, stick curve, scrolling |
-| **Getting started** | A guided tutorial: move, click, scroll, aim, type, quick menu — each step ticks off when you do it |
-| **Controller** | Supported controllers, live button/trigger/stick monitor, **button-mapping wizard** for any non-Xbox pad, 4-second drift calibration, dead zones, trigger press point, vibration, low-battery warning |
-| **Keyboard** | Position, size, remembered spot, caret avoidance, auto-open, split by default, sound effects, word learning |
-| **Buttons** | Exploded controller blueprint with live presses and stick positions, per-control **Action Studio** (press-to-bind recorder, searchable shortcut library, stick roles), one-click left-handed swap, add/remove second-layer shortcuts, conflict warnings |
-| **Profiles** | Activate, duplicate, delete (with confirmation), create from current buttons with program rules, import `.amgp` |
-| **Windows** | Enable window control, snapping, transparency and optional physical mouse/keyboard compatibility |
-| **General** | Language, start with Windows, install/uninstall, fullscreen pause and its exception list, notifications, desktop-control toggle shortcut, tutorial, diagnostics |
+| Group | Page | Highlights |
+| :--- | :--- | :--- |
+| **Start** | **Getting started** | Interactive 8-step walkthrough with synced controller glyphs, numbered completion orbs, progress bar, and quick controls summary |
+| **Controls** | **Buttons** | Fake 3D controller blueprint with live presses and stick positions, presets (`DesktopDefault`, `MediaSofa`, `Browsing`), per-control **Action Studio** (press-to-bind recorder, searchable 80+ shortcut library, stick roles, `Action::Modifier` protection, `LB + RB` tip), one-click left-handed swap, second-layer editor (`Start` stays editable when modifier is rebound to `L3`), and header conflict warnings |
+| **Controls** | **Pointer** | Presets (Precision / Balanced / Large display / Fast), speed, acceleration, sniper, fine movement (`precision_enabled`, `precision_zone`, `precision_speed`), live stick curve, scrolling |
+| **Controls** | **Windows** | Window control (`LB + RB`), snapping, transparency, auto-maximize, presets, and optional physical mouse/keyboard compatibility |
+| **Controls** | **Controller** | Supported controllers, live button/trigger/stick monitor, **button-mapping wizard** for any non-Xbox pad, 4-second drift calibration, dead zones, trigger press point, vibration, low-battery warning |
+| **Controls** | **Keyboard** | Position, size, remembered spot, caret avoidance, auto-open, split by default, sound effects, word learning |
+| **System** | **Profiles** | Activate, duplicate, delete (with confirmation), create from current buttons with program rules, import `.amgp` |
+| **System** | **General** | Language, start with Windows, install/uninstall, fullscreen pause and its exception list, license & privacy summary |
+| **System** | **Advance** | Searchable, collapsible power-user controls: fine-tuning, OSD notifications, global toggle shortcut (off by default, validated modifier chord such as `Ctrl+Alt+F8`), tutorial reset, diagnostics report, config folder, reload, and factory reset |
 
-Edits are saved with **Save changes** (or Ctrl+S); closing with unsaved changes asks first. The background app picks up saved changes immediately, including a new desktop-control toggle shortcut. **About** shows version and privacy information.
+Edits are saved with **Save changes** (or `Ctrl+S`); invalid toggle shortcuts block saving with a clear bilingual error. Closing with unsaved changes asks first, and the background engine picks up saved changes immediately.
 
-The **tray icon** uses the golden gamepad artwork. A green badge means active, blue means paused for fullscreen, and red means desktop control is off. Disabled/disconnected states desaturate the artwork; the tooltip shows mode, profile and battery.
+The **tray icon** uses the golden gamepad artwork. A green badge means active, blue means paused for fullscreen, and red means desktop control is off. Disabled/disconnected states desaturate the artwork; the tooltip shows mode, profile and battery. **Restart as administrator** preserves your original CLI flags and uses `--wait-instance` so handoff waits cleanly for the previous instance lock.
 
 ---
 
@@ -244,14 +246,15 @@ A profile is a saved set of buttons. Give it program names (e.g. `vlc.exe, chrom
 
 ## 🩺 Troubleshooting
 
-Run **Diagnostics report** from the tray menu or Settings → General (or `ReverseController.exe --doctor`). It checks the settings file, button conflicts, every profile, XInput and connected controllers, administrator rights, monitors and whether a fullscreen pause is active, then saves `diagnostics.txt` next to your settings.
+Run **Diagnostics report** from the tray menu or Settings → **Advance** (or `ReverseController.exe --doctor`). It checks the settings file, button conflicts, risky elevated shortcuts (`Win+R` / `Win+X` / `Win+Pause`), every profile, XInput and connected controllers, administrator rights, `TokenUIAccess`, monitors, and fullscreen pause state, then saves `diagnostics.txt` (UTF-8 BOM) next to your settings with a privacy reminder before sharing.
 
 | Symptom | Fix |
 | :--- | :--- |
 | Nothing moves | Press **Back + Start**; check the tray tooltip and the report |
-| Paused in a browser or player | Add the program on General → *Keep control in these fullscreen programs* |
-| Pointer drifts | Controller page → *Measure stick drift* → use the suggestion → Save |
-| Can't click an admin window | Tray → *Restart as Administrator* |
+| Paused in a browser or player | Add the program on **General** → *Keep control in these fullscreen programs* |
+| Pointer drifts | **Controller** page → *Measure stick drift* → use the suggestion → Save |
+| Can't click an admin window | Tray → *Restart as administrator* (or `--elevate`) |
+| Need a keyboard toggle shortcut | **Advance** → set a modifier chord like `Ctrl+Alt+F8` (empty keeps it off) |
 
 ---
 
@@ -285,26 +288,28 @@ cargo build --locked --release --target x86_64-pc-windows-msvc --no-default-feat
 
 There is no `voice` Cargo feature. Voice Typing (`Win+H`) and Emoji Panel (`Win+.`) are shortcuts to Windows features, not a bundled offline speech engine or emoji browser.
 
-The same test and strict-Clippy gate runs on Windows in `.github/workflows/ci.yml` for pushes, pull requests and manual dispatches. This workflow checks the source; it does not publish releases. The
-compiler version is pinned in `rust-toolchain.toml`, so a local build and
-a CI build use the same one.
+The same test and strict-Clippy gate runs on Windows in `.github/workflows/ci.yml` for pushes, pull requests and manual dispatches. Tagged pushes (`v*`) trigger `.github/workflows/package.yml`, which builds, runs `check.ps1`, runs dependency advisory checks, packages the ZIP/EXE, and attests build provenance for both `dist/*.zip` and `dist/**/*.exe`. The compiler version is pinned in `rust-toolchain.toml`, so local and CI builds match.
 
 **Command-line options**
 
 | Option | Purpose |
 | :--- | :--- |
-| `--settings --no-elevate` | Open the settings window without automatic elevation |
-| `--install` / `--uninstall [--quiet]` | Install/update for the machine, or remove the installed copy while keeping settings |
 | `--config <path>` | Use another settings file |
-| `--doctor` | Write the diagnostics report |
-| `--status` | Print controller slots and battery |
-| `--validate-config` | Check a settings file without starting |
-| `--write-default` / `--print-default` | Write or print the default settings |
-| `--convert <in.amgp> [out.json]` | Convert an AntiMicroX profile |
-| `--no-elevate` | Don't ask for administrator rights at start |
-| `--trace-pad`, `--inject-pad lx,ly,rx,ry[,buttons]` | Input diagnostics without/with a controller |
+| `--write-default` / `--print-default` | Write or print the default settings (`exit 1` on write failure) |
+| `--status` | Print XInput controller slots and battery |
+| `--validate-config` | Validate a settings file without starting input |
+| `--doctor` | Write the diagnostics report (`diagnostics.txt`) next to `config.json` |
+| `--import-amgp <path>` | Merge buttons and present stick settings from an `.amgp` file (atomic backup, preserves `disable_in_fullscreen`, refuses unreadable config, prints skipped items) |
+| `--convert <in> [out]` | Convert an `.amgp` profile to a native JSON profile |
+| `--settings` / `--page <name>` | Open the standalone Settings window (optionally on a specific page) |
+| `--no-elevate` / `--elevate` | Start without automatic elevation, or request elevation via UAC and relaunch |
+| `--autostart` / `--install-task` | Quiet logon startup mode, or register/update the Windows logon task and exit |
+| `--wait-instance` | Wait longer for an existing instance to release its lock (used by elevated relaunch) |
+| `--trace-pad` / `--inject-pad <s>` | Controller diagnostics (`lx,ly,rx,ry[,buttons]`) |
+| `--install` / `--uninstall [--quiet]` | Install per-machine to Program Files, or remove while keeping settings |
+| `--help` | Show CLI usage |
 
-A normal launch asks for administrator rights at start (so it can control elevated windows); use `--no-elevate` to skip. With **Start with Windows** enabled, sign-in needs no prompt: one elevated Scheduled Task starts the installed copy from Program Files.
+An installed launch asks for administrator rights at start (so it can control elevated windows); portable copies do not auto-elevate. Use `--no-elevate` to skip or `--elevate` to elevate explicitly. With **Start with Windows** enabled, installed sign-in uses one elevated Scheduled Task pointing at the protected Program Files copy.
 
 ### Data and diagnostics
 
@@ -332,7 +337,7 @@ The default folder is the app's existing data directory inside `%APPDATA%`:
 
 ### Project layout and images
 
-`src/engine.rs` owns input and mode state, while `src/engine/` divides pointer, keyboard, window, [digital input planning and dispatch](docs/INPUT_CORE_VNEXT.md), and recovery. `src/gui.rs` owns settings state; `src/gui/` divides pages, widgets, and the action catalog. `src/platform/` contains native overlay and registry integration; `src/vkeyboard/` contains the keyboard. Read the [source architecture guide](docs/ARCHITECTURE.md) for module boundaries and ownership rules. `scripts/check.ps1` is the verification gate. Historical design/review documents live in `docs/` and may describe older versions.
+`src/engine.rs` owns input and mode state, while `src/engine/` divides pointer, keyboard, window, [digital input planning and dispatch](docs/INPUT_CORE_VNEXT.md), and recovery. `src/gui.rs` owns settings state; `src/gui/` divides `theme.rs`, pages, widgets, blueprint, and the action catalog. `src/altsnap.rs` and `src/altsnap/actions.rs` own window dragging/resizing/actions. `src/platform.rs` and `src/platform/` separate core OS helpers from GUI-only `overlay.rs` and `registry.rs`; `src/vkeyboard/` contains the keyboard. There are no file-level `#![allow(dead_code)]` attributes anywhere in `src/`. Read the [source architecture guide](docs/ARCHITECTURE.md) for module boundaries and ownership rules. `scripts/check.ps1` is the verification gate. Historical design/review documents live in `docs/` and may describe older versions.
 
 `assets/icon-source.png` is the golden controller artwork prepared from the supplied reference, with transparent exterior corners. `assets/make_icon.py` encodes ten ICO sizes (16–256 px), a 256 px PNG and the 32 px tray asset. The EXE, settings window and tray share this identity. Run `python assets/make_icon.py` with Pillow installed to regenerate the encoded assets. The image above is the application icon; no application screenshots are currently tracked.
 
