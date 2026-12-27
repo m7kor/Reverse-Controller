@@ -218,21 +218,30 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
         drop(file);
         let from = wide_absolute_path(&temporary)?;
         let to = wide_absolute_path(path)?;
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
-        }
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
         // Indexers/AV can briefly hold a just-written file without delete
         // sharing. Bound retries; an actual permission failure still returns.
         for attempt in 0..=10 {
-            if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0x1 | 0x8) } != 0 {
-                return Ok(());
+            match unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), flags) } {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    let code = err.code().0 as u32;
+                    let raw = if code & 0xFFFF_0000 == 0x8007_0000 {
+                        (code & 0xFFFF) as i32
+                    } else {
+                        code as i32
+                    };
+                    let error = io::Error::from_raw_os_error(raw);
+                    if attempt == 10 || !matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
+                        return Err(error);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
             }
-            let error = io::Error::last_os_error();
-            if attempt == 10 || !matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
-                return Err(error);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         unreachable!()
     })();
@@ -362,12 +371,21 @@ pub fn replace_file_set_with_metadata(
         for (i, (target, _)) in files.iter().enumerate() {
             let from = wide_absolute_path(&recovery.join(format!("{i}.new")))?;
             let to = wide_absolute_path(target)?;
-            #[link(name = "kernel32")]
-            extern "system" {
-                fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
-            }
-            if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 1 | 8) } == 0 {
-                return Err(io::Error::last_os_error());
+            use windows::core::PCWSTR;
+            use windows::Win32::Storage::FileSystem::{
+                MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+            };
+            let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+            if let Err(err) =
+                unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), flags) }
+            {
+                let code = err.code().0 as u32;
+                let raw = if code & 0xFFFF_0000 == 0x8007_0000 {
+                    (code & 0xFFFF) as i32
+                } else {
+                    code as i32
+                };
+                return Err(io::Error::from_raw_os_error(raw));
             }
             applied += 1;
         }

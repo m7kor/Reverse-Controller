@@ -432,7 +432,6 @@ impl LearningFileGuard {
                 name: *const u16,
             ) -> *mut std::ffi::c_void;
             fn WaitForSingleObject(handle: *mut std::ffi::c_void, timeout: u32) -> u32;
-            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
         }
         // Stable across separately launched processes, unlike HashMap's
         // randomly seeded hasher. Do not expose the directory or typed words
@@ -452,7 +451,10 @@ impl LearningFileGuard {
         // 0 = signalled, 0x80 = abandoned (the former writer crashed).
         let result = unsafe { WaitForSingleObject(handle, 5000) };
         if result != 0 && result != 0x80 {
-            unsafe { CloseHandle(handle) };
+            use windows::Win32::Foundation::{CloseHandle, HANDLE};
+            unsafe {
+                let _ = CloseHandle(HANDLE(handle));
+            }
             return Err(std::io::Error::other(format!(
                 "learned-word file lock unavailable: wait result {result:#x}"
             )));
@@ -463,14 +465,14 @@ impl LearningFileGuard {
 
 impl Drop for LearningFileGuard {
     fn drop(&mut self) {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
         #[link(name = "kernel32")]
         extern "system" {
             fn ReleaseMutex(handle: *mut std::ffi::c_void) -> i32;
-            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
         }
         unsafe {
             ReleaseMutex(self.0);
-            CloseHandle(self.0);
+            let _ = CloseHandle(HANDLE(self.0));
         }
     }
 }

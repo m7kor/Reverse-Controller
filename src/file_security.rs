@@ -46,7 +46,11 @@ extern "system" {
 extern "system" {
     fn LocalFree(ptr: Ptr) -> Ptr;
     fn GetCurrentProcess() -> Ptr;
-    fn CloseHandle(handle: Ptr) -> i32;
+}
+
+unsafe fn close_handle(handle: Ptr) {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    let _ = CloseHandle(HANDLE(handle));
 }
 
 unsafe fn sid_text(sid: Ptr) -> Option<String> {
@@ -115,7 +119,7 @@ unsafe fn token_user_sid(token: Ptr) -> Option<String> {
     impl Drop for Token {
         fn drop(&mut self) {
             unsafe {
-                CloseHandle(self.0);
+                close_handle(self.0);
             }
         }
     }
@@ -163,7 +167,7 @@ pub fn session_user_sid() -> Option<String> {
         impl Drop for Proc {
             fn drop(&mut self) {
                 unsafe {
-                    CloseHandle(self.0);
+                    close_handle(self.0);
                 }
             }
         }
@@ -206,7 +210,7 @@ pub fn has_ui_access() -> bool {
         let mut value = 0u32;
         let mut needed = 0;
         let ok = GetTokenInformation(token, 26, &mut value as *mut u32 as Ptr, 4, &mut needed);
-        CloseHandle(token);
+        close_handle(token);
         ok != 0 && value != 0
     }
 }

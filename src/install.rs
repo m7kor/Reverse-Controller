@@ -571,7 +571,6 @@ fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
     #[link(name = "kernel32")]
     extern "system" {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
-        fn CloseHandle(handle: *mut c_void) -> i32;
         fn QueryFullProcessImageNameW(
             handle: *mut c_void,
             flags: u32,
@@ -588,7 +587,10 @@ fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
     struct ProcessHandle(*mut c_void);
     impl Drop for ProcessHandle {
         fn drop(&mut self) {
-            unsafe { CloseHandle(self.0) };
+            use windows::Win32::Foundation::{CloseHandle, HANDLE};
+            unsafe {
+                let _ = CloseHandle(HANDLE(self.0));
+            }
         }
     }
 
@@ -869,14 +871,17 @@ fn is_running_program(path: &Path) -> bool {
 /// This is the system's own way of removing something that is in use: the
 /// request is recorded and carried out before the user logs on.
 fn schedule_removal_on_restart(path: &Path) -> std::io::Result<()> {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
-    }
-    const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 0x0000_0004;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
     let wide = crate::storage::wide_absolute_path(path)?;
-    let ok = unsafe { MoveFileExW(wide.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
-    if ok != 0 {
+    let ok = unsafe {
+        MoveFileExW(
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            MOVEFILE_DELAY_UNTIL_REBOOT,
+        )
+    };
+    if ok.is_ok() {
         crate::platform::log_debug(&format!(
             "[install] {} will be removed at the next restart",
             path.display()

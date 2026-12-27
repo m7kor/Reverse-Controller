@@ -101,16 +101,23 @@ pub fn publish(path: &Path, status: &RuntimeStatus) -> std::io::Result<()> {
     // std::fs::rename does not replace an existing file on Windows.
     // MoveFileExW replaces the complete snapshot in one operation, so the GUI
     // never sees a partially written JSON document.
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
-    }
-    // No write-through: this snapshot is disposable and rewritten constantly,
-    // so forcing it to the disk would only wear the drive.
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
-    let result = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING) };
-    if result == 0 {
-        let err = std::io::Error::last_os_error();
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
+    let result = unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING,
+        )
+    };
+    if let Err(err) = result {
+        let code = err.code().0 as u32;
+        let raw = if code & 0xFFFF_0000 == 0x8007_0000 {
+            (code & 0xFFFF) as i32
+        } else {
+            code as i32
+        };
+        let err = std::io::Error::from_raw_os_error(raw);
         let _ = std::fs::remove_file(&temporary);
         Err(err)
     } else {
