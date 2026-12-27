@@ -580,6 +580,31 @@ mod tests {
     }
 
     #[test]
+    fn action_studio_refuses_to_open_for_modifier_bindings() {
+        let dir = std::env::temp_dir().join(format!("cc-modifier-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let cfg = Config::default();
+        cfg.save(&path).unwrap();
+        let mut app = SettingsApp::new(
+            Arc::new(Mutex::new(Engine::new(
+                crate::win32::XInputApi::load().unwrap(),
+                cfg,
+            ))),
+            path,
+            None,
+        );
+        app.open_action_studio(Input::Back, None);
+        assert_eq!(
+            app.editing_binding, None,
+            "Action Studio must never open for Action::Modifier bindings"
+        );
+        app.open_action_studio(Input::A, None);
+        assert_eq!(app.editing_binding, Some((Input::A, None)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn second_layer_bindings_use_the_back_modifier() {
         assert_eq!(layer_modifier(ButtonsLayerTab::Base), None);
         assert_eq!(

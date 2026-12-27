@@ -155,6 +155,11 @@ impl SettingsApp {
 
     /// Open Action Studio on one control, starting from a clean search.
     pub(super) fn open_action_studio(&mut self, input: Input, modifier: Option<Modifier>) {
+        if self.working.bindings.iter().any(|b| {
+            b.input == input && b.modifier == modifier && matches!(b.action, Action::Modifier(_))
+        }) {
+            return;
+        }
         self.editing_binding = Some((input, modifier));
         self.action_search.clear();
         self.action_group_filter = None;
@@ -188,6 +193,10 @@ impl SettingsApp {
         };
         let lang = self.lang;
         let current = self.working.bindings[index].action.clone();
+        if matches!(current, Action::Modifier(_)) {
+            self.editing_binding = None;
+            return;
+        }
         let prefix = if modifier.is_some() {
             modifier_prefix(&self.working.bindings)
         } else {
