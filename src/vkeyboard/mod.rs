@@ -346,7 +346,8 @@ fn reposition_delta(rx: f32, ry: f32, deadzone: f32, dt: f32) -> (f32, f32) {
     crate::stick::delta((rx, ry), deadzone, SPEED, dt as f64)
 }
 
-type CachedTextFocus = Option<(usize, Option<platform::TextFocus>)>;
+const FOCUS_CACHE_MAX_AGE: Duration = Duration::from_millis(250);
+type CachedTextFocus = Option<(usize, Instant, Option<platform::TextFocus>)>;
 
 pub struct VKbdApp {
     visible: Arc<AtomicBool>,
@@ -469,7 +470,7 @@ impl VKbdApp {
                         let hwnd_after = platform::foreground_hwnd();
                         if let Ok(mut g) = cache_tx.lock() {
                             if hwnd_before != 0 && hwnd_before == hwnd_after {
-                                *g = Some((hwnd_after, ctx));
+                                *g = Some((hwnd_after, Instant::now(), ctx));
                             } else {
                                 *g = None;
                             }
@@ -546,8 +547,8 @@ impl VKbdApp {
             return None;
         }
         let guard = self.focus_cache.try_lock().ok()?;
-        let (cached_hwnd, ref focus) = *guard.as_ref()?;
-        if cached_hwnd == fg {
+        let (cached_hwnd, updated_at, ref focus) = *guard.as_ref()?;
+        if cached_hwnd == fg && updated_at.elapsed() <= FOCUS_CACHE_MAX_AGE {
             focus.clone()
         } else {
             None

@@ -596,34 +596,80 @@ impl Default for Config {
 
 impl Config {
     pub fn try_load(path: &std::path::Path) -> Result<Config, String> {
+        let config = Self::parse_file(path)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Load a configuration for startup, sanitizing legacy out-of-range or
+    /// modifierless-hotkey values instead of discarding the user's whole file.
+    pub fn try_load_sanitized(path: &std::path::Path) -> Result<(Config, Vec<String>), String> {
+        let mut config = Self::parse_file(path)?;
+        let notes = config.sanitize_legacy();
+        config.validate()?;
+        Ok((config, notes))
+    }
+
+    fn parse_file(path: &std::path::Path) -> Result<Config, String> {
         if path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("amgp"))
         {
-            let config = crate::amgp::load_amgp_file(path)?;
-            config.validate()?;
-            return Ok(config);
+            return crate::amgp::load_amgp_file(path);
         }
         let text = crate::storage::read_to_string_bounded(path, 4 * 1024 * 1024)
             .map_err(|error| format!("read {}: {error}", path.display()))?;
         let clean_text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         match serde_json::from_str(clean_text) {
-            Ok(config) => {
-                let config: Config = config;
-                config.validate()?;
-                Ok(config)
-            }
+            Ok(config) => Ok(config),
             Err(error) => {
                 // Older imports can contain the original XML under a .json name.
                 if text.contains("<gamecontroller") {
                     if let Ok(config) = crate::amgp::parse_amgp_xml(&text) {
-                        config.validate()?;
                         return Ok(config);
                     }
                 }
                 Err(format!("parse {}: {error}", path.display()))
             }
         }
+    }
+
+    /// Sanitize values from older versions that are rejected by newer strict
+    /// validation rules, keeping all other user preferences and bindings intact.
+    pub fn sanitize_legacy(&mut self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if !self.toggle_hotkey.trim().is_empty() && parse_hotkey(&self.toggle_hotkey).is_none() {
+            notes.push(format!(
+                "cleared invalid legacy toggle_hotkey {:?}",
+                self.toggle_hotkey
+            ));
+            self.toggle_hotkey.clear();
+        }
+        let clamped_snap = self.altsnap.snap_distance.clamp(0, 200);
+        if clamped_snap != self.altsnap.snap_distance {
+            notes.push(format!(
+                "clamped altsnap.snap_distance from {} to {clamped_snap}",
+                self.altsnap.snap_distance
+            ));
+            self.altsnap.snap_distance = clamped_snap;
+        }
+        let clamped_step = self.altsnap.transparency_step.clamp(1, 100);
+        if clamped_step != self.altsnap.transparency_step {
+            notes.push(format!(
+                "clamped altsnap.transparency_step from {} to {clamped_step}",
+                self.altsnap.transparency_step
+            ));
+            self.altsnap.transparency_step = clamped_step;
+        }
+        let clamped_trigger = self.controller.trigger_threshold.clamp(1, 255);
+        if clamped_trigger != self.controller.trigger_threshold {
+            notes.push(format!(
+                "clamped controller.trigger_threshold from {} to {clamped_trigger}",
+                self.controller.trigger_threshold
+            ));
+            self.controller.trigger_threshold = clamped_trigger;
+        }
+        notes
     }
 
     /// Load a configuration, never silently discarding a damaged file.
@@ -841,10 +887,17 @@ pub fn load_resilient(path: &std::path::Path) -> (Config, LoadOutcome) {
     if !path.exists() {
         return (Config::default(), LoadOutcome::Fresh);
     }
-    match Config::try_load(path) {
-        Ok(config) => {
-            let _ = std::fs::read(path)
-                .and_then(|data| crate::storage::write_atomic(&backup_path(path), &data));
+    match Config::try_load_sanitized(path) {
+        Ok((config, notes)) => {
+            for note in &notes {
+                let msg = format!("[config] {note}");
+                crate::platform::log_debug(&msg);
+                eprintln!("{msg}");
+            }
+            if notes.is_empty() {
+                let _ = std::fs::read(path)
+                    .and_then(|data| crate::storage::write_atomic(&backup_path(path), &data));
+            }
             (config, LoadOutcome::Loaded)
         }
         Err(_) => {
@@ -852,7 +905,9 @@ pub fn load_resilient(path: &std::path::Path) -> (Config, LoadOutcome) {
                 Ok(copy) => copy,
                 Err(error) => {
                     return (
-                        Config::try_load(&backup_path(path)).unwrap_or_default(),
+                        Config::try_load_sanitized(&backup_path(path))
+                            .map(|(c, _)| c)
+                            .unwrap_or_default(),
                         LoadOutcome::RecoveryDeferred {
                             original: path.to_path_buf(),
                             error: error.to_string(),
@@ -861,8 +916,13 @@ pub fn load_resilient(path: &std::path::Path) -> (Config, LoadOutcome) {
                 }
             };
             let backup = backup_path(path);
-            match Config::try_load(&backup) {
-                Ok(config) => {
+            match Config::try_load_sanitized(&backup) {
+                Ok((config, notes)) => {
+                    for note in &notes {
+                        let msg = format!("[config] (backup) {note}");
+                        crate::platform::log_debug(&msg);
+                        eprintln!("{msg}");
+                    }
                     if let Err(error) = config.save(path) {
                         return (
                             config,
@@ -1209,6 +1269,36 @@ mod tests {
         let found = risky_elevated_combos(&bindings);
         assert_eq!(found.len(), 1);
         assert!(found[0].contains("Win+R"));
+    }
+
+    #[test]
+    fn load_resilient_sanitizes_legacy_values_instead_of_discarding_config() {
+        let dir = std::env::temp_dir().join(format!("cc-sanitize-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut raw = Config {
+            osd_enabled: false,
+            toggle_hotkey: "F1".into(),
+            ..Config::default()
+        };
+        raw.altsnap.snap_distance = 500;
+        raw.altsnap.transparency_step = 0;
+        raw.controller.trigger_threshold = 0;
+        std::fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+
+        let (loaded, outcome) = load_resilient(&path);
+        assert!(matches!(outcome, LoadOutcome::Loaded));
+        assert!(
+            !loaded.osd_enabled,
+            "unrelated user preference must be preserved"
+        );
+        assert!(loaded.toggle_hotkey.is_empty());
+        assert_eq!(loaded.altsnap.snap_distance, 200);
+        assert_eq!(loaded.altsnap.transparency_step, 1);
+        assert_eq!(loaded.controller.trigger_threshold, 1);
+        assert!(loaded.validate().is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -131,8 +131,14 @@ fn should_auto_elevate(
     is_cli_helper: bool,
     from_autostart: bool,
     installed: bool,
+    can_elevate_same_user: bool,
 ) -> bool {
-    !elevated && !no_elevate && !is_cli_helper && !from_autostart && installed
+    !elevated
+        && !no_elevate
+        && !is_cli_helper
+        && !from_autostart
+        && installed
+        && can_elevate_same_user
 }
 
 fn main() {
@@ -522,13 +528,22 @@ fn main() {
         is_cli_helper,
         from_autostart,
         install::running_installed(),
+        platform::can_elevate_same_user(),
     ) {
         println!("[main] Elevating installed copy to run as Administrator...");
         if let Ok(()) = platform::relaunch_elevated(&args) {
             return;
         }
     } else if !elevated && !no_elevate && !is_cli_helper && !from_autostart {
-        platform::log_debug("[main] skipping automatic elevation for uninstalled portable copy");
+        if install::running_installed() {
+            platform::log_debug(
+                "[main] skipping automatic elevation for standard (non-admin) user account",
+            );
+        } else {
+            platform::log_debug(
+                "[main] skipping automatic elevation for uninstalled portable copy",
+            );
+        }
     }
 
     // Ensure Windows built-in XAML/UWP gamepad navigation hijacking is disabled
@@ -740,12 +755,20 @@ fn main() {
     if elevated {
         let risky = config::risky_elevated_combos(&config.bindings);
         if !risky.is_empty() {
+            let summary = risky.join(", ");
             let msg = format!(
-                "[main] WARNING: elevated process loaded risky system shortcuts from config.json: {}",
-                risky.join(", ")
+                "[main] WARNING: elevated process loaded risky system shortcuts from config.json: {summary}"
             );
             platform::log_debug(&msg);
             eprintln!("{msg}");
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                osd::show_info(
+                    "⚠",
+                    &osd::tr("Risky elevated shortcuts", "اختصارات حساسة بصلاحيات مسؤول"),
+                    &summary,
+                );
+            });
         }
     }
     match &load_outcome {
@@ -1443,13 +1466,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn portable_copies_do_not_auto_elevate() {
-        assert!(should_auto_elevate(false, false, false, false, true));
-        assert!(!should_auto_elevate(false, false, false, false, false));
-        assert!(!should_auto_elevate(true, false, false, false, true));
-        assert!(!should_auto_elevate(false, true, false, false, true));
-        assert!(!should_auto_elevate(false, false, true, false, true));
-        assert!(!should_auto_elevate(false, false, false, true, true));
+    fn portable_and_non_admin_copies_do_not_auto_elevate() {
+        assert!(should_auto_elevate(false, false, false, false, true, true));
+        assert!(!should_auto_elevate(
+            false, false, false, false, true, false
+        ));
+        assert!(!should_auto_elevate(
+            false, false, false, false, false, true
+        ));
+        assert!(!should_auto_elevate(true, false, false, false, true, true));
+        assert!(!should_auto_elevate(false, true, false, false, true, true));
+        assert!(!should_auto_elevate(false, false, true, false, true, true));
+        assert!(!should_auto_elevate(false, false, false, true, true, true));
     }
 
     #[test]

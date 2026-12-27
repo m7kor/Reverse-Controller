@@ -423,11 +423,78 @@ mod tests {
     }
 
     #[test]
-    fn dead_hook_detection_requires_cursor_movement_and_elapsed_silence() {
-        assert!(!hook_appears_dead(false, 5000));
-        assert!(!hook_appears_dead(true, 1000));
-        assert!(hook_appears_dead(true, 1500));
-        assert!(hook_appears_dead(true, 3000));
+    fn dead_hook_detection_ignores_normal_stop_and_catches_frozen_callback() {
+        let mut last_cb = 1000;
+        let mut silent_since = None;
+
+        // Normal move: callback fired during the same poll window.
+        assert!(!update_dead_hook_state(
+            1000,
+            1020,
+            true,
+            1025,
+            &mut last_cb,
+            &mut silent_since
+        ));
+        assert_eq!(last_cb, 1020);
+        assert_eq!(silent_since, None);
+
+        // User stops moving mouse for 10 seconds: must NEVER trigger reinstall.
+        assert!(!update_dead_hook_state(
+            1020,
+            1020,
+            false,
+            11_025,
+            &mut last_cb,
+            &mut silent_since
+        ));
+        assert_eq!(silent_since, None);
+
+        // Race case: cursor seen right before callback timestamp updated; next poll clears it.
+        assert!(!update_dead_hook_state(
+            1020,
+            1020,
+            true,
+            11_050,
+            &mut last_cb,
+            &mut silent_since
+        ));
+        assert_eq!(silent_since, Some(11_050));
+        assert!(!update_dead_hook_state(
+            1020,
+            11_051,
+            false,
+            11_100,
+            &mut last_cb,
+            &mut silent_since
+        ));
+        assert_eq!(silent_since, None);
+
+        // Truly dead hook: cursor moves with frozen callback timestamp across 1500ms.
+        assert!(!update_dead_hook_state(
+            11_051,
+            11_051,
+            true,
+            12_000,
+            &mut last_cb,
+            &mut silent_since
+        ));
+        assert!(!update_dead_hook_state(
+            11_051,
+            11_051,
+            false,
+            13_499,
+            &mut last_cb,
+            &mut silent_since
+        ));
+        assert!(update_dead_hook_state(
+            11_051,
+            11_051,
+            false,
+            13_500,
+            &mut last_cb,
+            &mut silent_since
+        ));
     }
 
     #[test]

@@ -2551,6 +2551,54 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// True when the current non-elevated process holds a filtered UAC token
+/// (`TokenElevationTypeLimited`), meaning the signed-in user itself is a
+/// member of Administrators and can approve UAC without a second admin account.
+pub fn can_elevate_same_user() -> bool {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(
+            process_handle: HANDLE,
+            desired_access: DWORD,
+            token_handle: *mut HANDLE,
+        ) -> BOOL;
+        fn GetTokenInformation(
+            token_handle: HANDLE,
+            token_information_class: u32,
+            token_information: *mut c_void,
+            token_information_length: DWORD,
+            return_length: *mut DWORD,
+        ) -> BOOL;
+        fn CloseHandle(handle: HANDLE) -> BOOL;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> HANDLE;
+    }
+
+    const TOKEN_QUERY: DWORD = 0x0008;
+    const TOKEN_ELEVATION_TYPE: u32 = 18;
+    const TOKEN_ELEVATION_TYPE_LIMITED: DWORD = 3;
+
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation_type: DWORD = 0;
+        let mut return_length: DWORD = 0;
+        let success = GetTokenInformation(
+            token,
+            TOKEN_ELEVATION_TYPE,
+            &mut elevation_type as *mut _ as *mut c_void,
+            std::mem::size_of::<DWORD>() as DWORD,
+            &mut return_length,
+        );
+        CloseHandle(token);
+        success != 0 && elevation_type == TOKEN_ELEVATION_TYPE_LIMITED
+    }
+}
+
 /// Trim process working set to free unused physical memory back to Windows.
 pub fn trim_working_set() {
     unsafe {

@@ -225,11 +225,32 @@ fn queue_cycle_transparency(hwnd: HWND, step_percent: u8) {
     let _ = tx.try_send((hwnd as usize, step_percent));
 }
 
-/// Heuristic for detecting silent WH_MOUSE_LL removal by Windows: the physical
-/// pointer moved while the hook callback timestamp remained frozen.
-fn hook_appears_dead(cursor_moved: bool, silent_ms: u64) -> bool {
-    const DEAD_HOOK_SILENCE_MS: u64 = 1500;
-    cursor_moved && silent_ms >= DEAD_HOOK_SILENCE_MS
+const DEAD_HOOK_SILENCE_MS: u64 = 1500;
+
+/// Pure state update for detecting silent `WH_MOUSE_LL` removal by Windows.
+///
+/// Only flags the hook as dead when the physical cursor moves between polls
+/// with **no** hook callback recorded across that same poll window (`cb_before`
+/// and `cb_after` both equal to `last_seen_cb`) and silence persists for at
+/// least `DEAD_HOOK_SILENCE_MS`. Moving the mouse normally and then stopping
+/// advances `cb_ms`, clearing `silent_move_since` so idle stops never reinstall.
+fn update_dead_hook_state(
+    cb_before: u64,
+    cb_after: u64,
+    moved_this_tick: bool,
+    now_ms: u64,
+    last_seen_cb: &mut u64,
+    silent_move_since: &mut Option<u64>,
+) -> bool {
+    if cb_before != *last_seen_cb || cb_after != *last_seen_cb {
+        *last_seen_cb = cb_after;
+        *silent_move_since = None;
+        return false;
+    }
+    if moved_this_tick {
+        silent_move_since.get_or_insert(now_ms);
+    }
+    silent_move_since.is_some_and(|since| now_ms.saturating_sub(since) >= DEAD_HOOK_SILENCE_MS)
 }
 
 pub static ALTSNAP_ENABLED: AtomicBool = AtomicBool::new(true);
@@ -1867,7 +1888,7 @@ pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::confi
                 let mut next_hook_retry = std::time::Instant::now();
                 let mut last_cursor: Option<(i32, i32)> = None;
                 let mut last_seen_cb: u64 = GetTickCount64();
-                let mut cursor_moved_while_silent = false;
+                let mut silent_move_since: Option<u64> = None;
 
                 while running.load(Ordering::Relaxed) {
                     let wanted = hook_wanted(
@@ -1878,29 +1899,29 @@ pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::confi
                     let retry_ready = std::time::Instant::now() >= next_hook_retry;
                     if wanted && !hook.is_null() {
                         let now_ms = GetTickCount64();
-                        let cb_ms = LAST_HOOK_CALLBACK_MS.load(Ordering::Relaxed);
-                        if cb_ms != last_seen_cb {
-                            last_seen_cb = cb_ms;
-                            cursor_moved_while_silent = false;
-                        }
+                        let cb_before = LAST_HOOK_CALLBACK_MS.load(Ordering::Relaxed);
+                        let mut moved_this_tick = false;
                         let mut cur = POINT::default();
                         if GetCursorPos(&mut cur) != 0 {
                             let pos = (cur.x, cur.y);
-                            if last_cursor.is_some_and(|prev| prev != pos) {
-                                cursor_moved_while_silent = true;
-                            }
+                            moved_this_tick = last_cursor.is_some_and(|prev| prev != pos);
                             last_cursor = Some(pos);
                         }
-                        if hook_appears_dead(
-                            cursor_moved_while_silent,
-                            now_ms.saturating_sub(last_seen_cb),
+                        let cb_after = LAST_HOOK_CALLBACK_MS.load(Ordering::Relaxed);
+                        if update_dead_hook_state(
+                            cb_before,
+                            cb_after,
+                            moved_this_tick,
+                            now_ms,
+                            &mut last_seen_cb,
+                            &mut silent_move_since,
                         ) {
                             crate::platform::log_debug(
                                 "[altsnap] WH_MOUSE_LL appears silently removed; reinstalling",
                             );
                             let _ = UnhookWindowsHookEx(hook);
                             hook = std::ptr::null_mut();
-                            cursor_moved_while_silent = false;
+                            silent_move_since = None;
                             last_seen_cb = now_ms;
                             LAST_HOOK_CALLBACK_MS.store(now_ms, Ordering::Relaxed);
                         }
@@ -1909,7 +1930,7 @@ pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::confi
                         let now_ms = GetTickCount64();
                         LAST_HOOK_CALLBACK_MS.store(now_ms, Ordering::Relaxed);
                         last_seen_cb = now_ms;
-                        cursor_moved_while_silent = false;
+                        silent_move_since = None;
                         hook = SetWindowsHookExW(WH_MOUSE_LL, altsnap_mouse_proc, hmod, 0);
                         if hook.is_null() {
                             let err = GetLastError();
