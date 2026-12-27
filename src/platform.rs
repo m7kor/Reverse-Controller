@@ -2553,11 +2553,6 @@ pub fn is_elevated() -> bool {
             return_length: *mut DWORD,
         ) -> BOOL;
     }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentProcess() -> HANDLE;
-    }
-
     const TOKEN_QUERY: DWORD = 0x0008;
     const TOKEN_ELEVATION: u32 = 20;
 
@@ -2568,7 +2563,7 @@ pub fn is_elevated() -> bool {
 
     unsafe {
         let mut token: HANDLE = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+        if OpenProcessToken(crate::win32::get_current_process(), TOKEN_QUERY, &mut token) == 0 {
             return false;
         }
         let mut elevation = TokenElevation {
@@ -2606,18 +2601,13 @@ pub fn can_elevate_same_user() -> bool {
             return_length: *mut DWORD,
         ) -> BOOL;
     }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentProcess() -> HANDLE;
-    }
-
     const TOKEN_QUERY: DWORD = 0x0008;
     const TOKEN_ELEVATION_TYPE: u32 = 18;
     const TOKEN_ELEVATION_TYPE_LIMITED: DWORD = 3;
 
     unsafe {
         let mut token: HANDLE = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+        if OpenProcessToken(crate::win32::get_current_process(), TOKEN_QUERY, &mut token) == 0 {
             return false;
         }
         let mut elevation_type: DWORD = 0;
@@ -2639,14 +2629,13 @@ pub fn trim_working_set() {
     unsafe {
         #[link(name = "kernel32")]
         extern "system" {
-            fn GetCurrentProcess() -> HANDLE;
             fn SetProcessWorkingSetSize(
                 hProcess: HANDLE,
                 dwMinimumWorkingSetSize: usize,
                 dwMaximumWorkingSetSize: usize,
             ) -> BOOL;
         }
-        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        SetProcessWorkingSetSize(crate::win32::get_current_process(), usize::MAX, usize::MAX);
     }
 }
 

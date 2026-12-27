@@ -45,7 +45,6 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn LocalFree(ptr: Ptr) -> Ptr;
-    fn GetCurrentProcess() -> Ptr;
 }
 
 unsafe fn close_handle(handle: Ptr) {
@@ -107,7 +106,7 @@ pub fn account_sid(name: &str) -> Option<String> {
 pub fn current_user_sid() -> Option<String> {
     unsafe {
         let mut token = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), 8, &mut token) == 0 {
+        if OpenProcessToken(crate::win32::get_current_process(), 8, &mut token) == 0 {
             return None;
         }
         token_user_sid(token)
@@ -203,7 +202,7 @@ fn privileged(sid: &str, installer: Option<&str>) -> bool {
 pub fn has_ui_access() -> bool {
     unsafe {
         let mut token = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), 8, &mut token) == 0 {
+        if OpenProcessToken(crate::win32::get_current_process(), 8, &mut token) == 0 {
             return false;
         }
         let mut value = 0u32;
