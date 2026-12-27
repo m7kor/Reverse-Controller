@@ -167,6 +167,12 @@ fn main() {
         }
     }
     let elevated = platform::is_elevated();
+    let elevated_wrong_user = elevated && file_security::is_different_user_than_session();
+    if elevated_wrong_user {
+        let msg = "[main] WARNING: running elevated under a different account than the signed-in session user; skipping user-scoped config migration, saves, and autostart updates";
+        platform::log_debug(msg);
+        eprintln!("{msg}");
+    }
     platform::log_debug(&format!(
         "[main] Starting Reverse Controller PID={} elevated={elevated}",
         std::process::id()
@@ -388,6 +394,10 @@ fn main() {
                 }
             }
             "--install-task" => {
+                if elevated_wrong_user {
+                    eprintln!("[main] refusing to update logon entries while elevated under a different account than the signed-in session user");
+                    return;
+                }
                 if let Ok(exe) = std::env::current_exe() {
                     match platform::sync_autostart(
                         true,
@@ -559,10 +569,12 @@ fn main() {
     // releases until data migration has completed. Only the process that
     // actually owns that lock may snapshot legacy user data, so an older
     // instance cannot keep writing into the source while we migrate it.
-    if let Err(error) = config::migrate_legacy_user_data() {
-        platform::log_debug(&format!(
-            "[main] user settings migration deferred; originals retained: {error}"
-        ));
+    if !elevated_wrong_user {
+        if let Err(error) = config::migrate_legacy_user_data() {
+            platform::log_debug(&format!(
+                "[main] user settings migration deferred; originals retained: {error}"
+            ));
+        }
     }
     if !args.iter().any(|arg| arg == "--config") {
         config_path = default_config_path();
@@ -1110,7 +1122,8 @@ fn main() {
                 }
             }
             let desired = watch_engine.lock().ok().map(|e| e.config().autostart);
-            if let Some(desired) = desired.filter(|_| !watch_is_diagnostic) {
+            if let Some(desired) = desired.filter(|_| !watch_is_diagnostic && !elevated_wrong_user)
+            {
                 if attempted_autostart != Some(desired) {
                     attempted_autostart = Some(desired);
                     next_autostart_retry = Instant::now();
@@ -1243,7 +1256,8 @@ fn main() {
     // the controller, the keyboard position). Everything else stays exactly as
     // saved, so an auto-switched game profile or a scanned controller slot can
     // never overwrite the user's settings.
-    if !matches!(load_outcome, config::LoadOutcome::RecoveryDeferred { .. }) {
+    if !elevated_wrong_user && !matches!(load_outcome, config::LoadOutcome::RecoveryDeferred { .. })
+    {
         if let Ok(e) = engine.lock() {
             #[cfg(feature = "gui")]
             let keyboard_position = vkeyboard::last_position();

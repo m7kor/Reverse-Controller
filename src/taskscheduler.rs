@@ -138,6 +138,12 @@ pub fn exists() -> bool {
 /// Removing a task needs administrator rights, and a task that is not there
 /// is not a problem, so both are reported as success.
 pub fn remove() -> Result<(), String> {
+    if crate::file_security::is_different_user_than_session() {
+        return Err(
+            "cannot remove a logon task while running under a different administrator account than the signed-in session user"
+                .into(),
+        );
+    }
     let _apartment = Apartment::start()?;
     unsafe {
         let (_service, folder) = service_and_folder()?;
@@ -156,6 +162,12 @@ pub fn remove() -> Result<(), String> {
 /// user, and runs for as long as the user is signed in. The program to run
 /// is given as a path, not as a command line.
 pub fn install(exe_path: &str) -> Result<(), String> {
+    if crate::file_security::is_different_user_than_session() {
+        return Err(
+            "cannot register a logon task while running under a different administrator account than the signed-in session user"
+                .into(),
+        );
+    }
     let _apartment = Apartment::start()?;
     unsafe {
         let (service, folder) = service_and_folder()?;

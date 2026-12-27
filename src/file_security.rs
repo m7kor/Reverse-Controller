@@ -106,23 +106,89 @@ pub fn current_user_sid() -> Option<String> {
         if OpenProcessToken(GetCurrentProcess(), 8, &mut token) == 0 {
             return None;
         }
-        struct Token(Ptr);
-        impl Drop for Token {
+        token_user_sid(token)
+    }
+}
+
+unsafe fn token_user_sid(token: Ptr) -> Option<String> {
+    struct Token(Ptr);
+    impl Drop for Token {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+    let _guard = Token(token);
+    let mut needed = 0;
+    GetTokenInformation(token, 1, std::ptr::null_mut(), 0, &mut needed);
+    if needed == 0 {
+        return None;
+    }
+    let mut data = vec![0usize; (needed as usize).div_ceil(std::mem::size_of::<usize>())];
+    if GetTokenInformation(token, 1, data.as_mut_ptr() as Ptr, needed, &mut needed) == 0 {
+        return None;
+    }
+    sid_text(*(data.as_ptr() as *const Ptr))
+}
+
+/// SID of the interactive desktop session owner (from Explorer's shell window).
+/// Returns `None` if no shell window is available.
+pub fn session_user_sid() -> Option<String> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetShellWindow() -> Ptr;
+        fn GetWindowThreadProcessId(hwnd: Ptr, pid: *mut u32) -> u32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Ptr;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const TOKEN_QUERY: u32 = 0x0008;
+    unsafe {
+        let shell = GetShellWindow();
+        if shell.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        if GetWindowThreadProcessId(shell, &mut pid) == 0 || pid == 0 {
+            return None;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        struct Proc(Ptr);
+        impl Drop for Proc {
             fn drop(&mut self) {
                 unsafe {
                     CloseHandle(self.0);
                 }
             }
         }
-        let _guard = Token(token);
-        let mut needed = 0;
-        GetTokenInformation(token, 1, std::ptr::null_mut(), 0, &mut needed);
-        let mut data = vec![0usize; (needed as usize).div_ceil(std::mem::size_of::<usize>())];
-        if GetTokenInformation(token, 1, data.as_mut_ptr() as Ptr, needed, &mut needed) == 0 {
+        let _proc = Proc(process);
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
             return None;
         }
-        sid_text(*(data.as_ptr() as *const Ptr))
+        token_user_sid(token)
     }
+}
+
+/// True only when both SIDs are known and belong to different accounts
+/// (for example, a standard user elevated with another administrator's password).
+pub fn sids_mismatch(current: Option<&str>, session: Option<&str>) -> bool {
+    match (current, session) {
+        (Some(c), Some(s)) => !c.eq_ignore_ascii_case(s),
+        _ => false,
+    }
+}
+
+/// True when this process runs under a different account than the signed-in
+/// desktop session user.
+pub fn is_different_user_than_session() -> bool {
+    sids_mismatch(current_user_sid().as_deref(), session_user_sid().as_deref())
 }
 
 fn privileged(sid: &str, installer: Option<&str>) -> bool {
@@ -296,6 +362,25 @@ pub fn protect_install_path(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mismatched_process_and_session_sids_are_detected() {
+        assert!(!sids_mismatch(
+            Some("S-1-5-21-1-1001"),
+            Some("S-1-5-21-1-1001")
+        ));
+        assert!(!sids_mismatch(
+            Some("S-1-5-21-1-1001"),
+            Some("s-1-5-21-1-1001")
+        ));
+        assert!(sids_mismatch(
+            Some("S-1-5-21-1-500"),
+            Some("S-1-5-21-1-1001")
+        ));
+        assert!(!sids_mismatch(Some("S-1-5-21-1-500"), None));
+        assert!(!sids_mismatch(None, Some("S-1-5-21-1-1001")));
+        assert!(!sids_mismatch(None, None));
+    }
+
     #[test]
     fn ordinary_users_and_missing_paths_are_not_elevation_targets() {
         assert!(!privileged("S-1-5-21-1-2-3-1001", None));
