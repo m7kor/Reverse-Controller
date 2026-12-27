@@ -2150,4 +2150,63 @@ mod auto_reload_regressions {
             .iter()
             .all(|d| !(d.def.input == Input::Start && d.is_down)));
     }
+
+    #[test]
+    fn l3_modifier_allows_l3_plus_start_while_back_plus_start_still_toggles() {
+        let mut cfg = Config {
+            disable_in_fullscreen: false,
+            ..Config::default()
+        };
+        cfg.controller.haptic_feedback = false;
+        for b in &mut cfg.bindings {
+            if b.input == Input::Back && b.modifier.is_none() {
+                b.action = Action::DoNothing;
+            }
+            if b.input == Input::LeftThumb && b.modifier.is_none() {
+                b.action = Action::Modifier(Modifier::Back);
+            }
+            if b.input == Input::Start && b.modifier == Some(Modifier::Back) {
+                b.action = Action::DoNothing;
+            }
+        }
+        let mut e = Engine::new(w32::XInputApi::load().unwrap(), cfg);
+
+        // Hold L3 (so double-buffered modifier activates), then hold Start past the chord window.
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_LEFT_THUMB,
+            ..Default::default()
+        }));
+        e.update(0.0, 0.008);
+        e.update(0.008, 0.008);
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_LEFT_THUMB | B_START,
+            ..Default::default()
+        }));
+        for i in 0..10 {
+            e.update(0.016 + i as f64 * 0.010, 0.010);
+        }
+        assert!(
+            e.is_enabled(),
+            "L3 + Start must not trigger the Back + Start toggle chord"
+        );
+        assert!(
+            e.digital.iter().any(|d| d.def.input == Input::Start
+                && d.def.modifier == Some(Modifier::Back)
+                && d.is_down),
+            "L3 + Start must activate the second-layer Start binding"
+        );
+
+        // Release, then verify Back + Start still toggles desktop control OFF.
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
+        e.update(0.200, 0.008);
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_BACK | B_START,
+            ..Default::default()
+        }));
+        e.update(0.220, 0.008);
+        assert!(
+            !e.is_enabled(),
+            "Back + Start must remain reserved even when modifier is rebound to L3"
+        );
+    }
 }

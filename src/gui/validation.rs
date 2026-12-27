@@ -915,4 +915,136 @@ mod page_flash_regressions {
         std::fs::remove_dir_all(dir).unwrap();
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
+
+    #[test]
+    fn commit_blocks_save_while_hotkey_error_is_active() {
+        let dir = std::env::temp_dir().join(format!("cc-gui-hotkey-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.json");
+        let engine = Arc::new(Mutex::new(Engine::new(
+            crate::win32::XInputApi::load().unwrap(),
+            Config::default(),
+        )));
+        let mut app = SettingsApp::new(engine, config_path.clone(), None);
+        app.working.osd_enabled = false;
+        app.hotkey_text = "K".into();
+        app.hotkey_error = true;
+        assert!(
+            !app.commit(),
+            "commit must refuse to save while toggle hotkey input is invalid"
+        );
+        assert!(app.status_error);
+        assert!(
+            !config_path.exists(),
+            "blocked commit must not write config.json"
+        );
+
+        app.hotkey_text = "Ctrl+Alt+F8".into();
+        app.hotkey_error = false;
+        app.working.toggle_hotkey = "Ctrl+Alt+F8".into();
+        assert!(app.commit(), "valid hotkey must allow saving");
+        let saved = Config::try_load(&config_path).unwrap();
+        assert_eq!(saved.toggle_hotkey, "Ctrl+Alt+F8");
+        assert!(!saved.osd_enabled);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn action_studio_lb_and_rb_show_window_mode_note_in_both_languages() {
+        let dir = std::env::temp_dir().join(format!("cc-gui-lbrb-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.json");
+        let engine = Arc::new(Mutex::new(Engine::new(
+            crate::win32::XInputApi::load().unwrap(),
+            Config::default(),
+        )));
+        let mut app = SettingsApp::new(engine, config_path, None);
+        app.working.altsnap.enabled = true;
+        app.page = SettingsPage::Buttons;
+        app.open_action_studio(Input::LeftShoulder, None);
+
+        let ctx = egui::Context::default();
+        for lang in [GuiLang::En, GuiLang::Ar] {
+            app.lang = lang;
+            let mut texts = Vec::new();
+            let mut errors = Vec::new();
+            // egui::Window sizes itself on frame 1 and paints on frame 2.
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 760.0),
+                    )),
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    app.action_studio(ui.ctx());
+                });
+                texts.clear();
+                errors.clear();
+                for clipped in &output.shapes {
+                    diagnostic_text(&clipped.shape, &mut errors);
+                    if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                        texts.push(t.galley.text().to_string());
+                    }
+                }
+            }
+            assert!(errors.is_empty(), "{lang:?}: {errors:?}");
+            assert!(
+                texts.join(" ").contains("LB + RB"),
+                "expected LB + RB note in Action Studio for {lang:?}; saw {texts:?}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rebinding_modifier_to_l3_renders_start_option_on_second_layer() {
+        let dir = std::env::temp_dir().join(format!("cc-gui-l3-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.json");
+        let mut cfg = Config::default();
+        for b in &mut cfg.bindings {
+            if b.input == Input::Back && b.modifier.is_none() {
+                b.action = Action::DoNothing;
+            }
+            if b.input == Input::LeftThumb && b.modifier.is_none() {
+                b.action = Action::Modifier(Modifier::Back);
+            }
+        }
+        cfg.bindings.push(PadBindingDef {
+            input: Input::Start,
+            modifier: Some(Modifier::Back),
+            action: Action::DoNothing,
+        });
+        let engine = Arc::new(Mutex::new(Engine::new(
+            crate::win32::XInputApi::load().unwrap(),
+            cfg,
+        )));
+        let mut app = SettingsApp::new(engine, config_path, None);
+        app.page = SettingsPage::Buttons;
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| app.page_buttons_compact(ui));
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                texts.push(t.galley.text().to_string());
+            }
+        }
+        assert!(
+            texts.iter().any(|s| s.contains("L3 + Start")),
+            "expected L3 + Start row when modifier is rebound to L3; saw {texts:?}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
