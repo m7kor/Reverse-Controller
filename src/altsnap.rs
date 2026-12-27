@@ -136,8 +136,6 @@ extern "system" {
         lpEnumFunc: unsafe extern "system" fn(HWND, LPARAM) -> BOOL,
         lParam: LPARAM,
     ) -> BOOL;
-    fn SetCursor(hCursor: *mut c_void) -> *mut c_void;
-    fn LoadCursorW(hInstance: *mut c_void, lpCursorName: usize) -> *mut c_void;
     fn IsWindow(hWnd: HWND) -> BOOL;
     fn PeekMessageW(lpMsg: *mut MSG, hWnd: HWND, min: u32, max: u32, remove: u32) -> BOOL;
     fn SetTimer(hWnd: HWND, id: usize, elapsed: u32, callback: *mut c_void) -> usize;
@@ -324,35 +322,6 @@ unsafe extern "system" fn enum_snap_windows(w: HWND, lparam: LPARAM) -> BOOL {
         }
     }
     1
-}
-
-/// The cursor shape currently shown, so it is only set when it changes.
-///
-/// The hook runs on every mouse move. Loading and setting the cursor each
-/// time is thousands of pointless calls a second, and every one of them
-/// makes the cursor redraw.
-static DRAG_CURSOR: AtomicU32 = AtomicU32::new(0);
-
-fn set_drag_cursor(mode: Option<&MouseDragMode>) {
-    let id = match mode {
-        Some(MouseDragMode::Move { .. }) => 32646, // IDC_SIZEALL
-        Some(MouseDragMode::Resize { quadrant, .. }) => match quadrant {
-            ResizeQuadrant::TopLeft | ResizeQuadrant::BottomRight => 32642, // IDC_SIZENWSE
-            ResizeQuadrant::TopRight | ResizeQuadrant::BottomLeft => 32643, // IDC_SIZENESW
-            ResizeQuadrant::Left | ResizeQuadrant::Right => 32644,          // IDC_SIZEWE
-            ResizeQuadrant::Top | ResizeQuadrant::Bottom => 32645,          // IDC_SIZENS
-        },
-        None => 32512, // IDC_ARROW
-    };
-    if DRAG_CURSOR.swap(id, Ordering::Relaxed) == id {
-        return; // already showing this one
-    }
-    unsafe {
-        let cur = LoadCursorW(std::ptr::null_mut(), id as usize);
-        if !cur.is_null() {
-            SetCursor(cur);
-        }
-    }
 }
 
 static ACTIVE_DRAG: Mutex<Option<MouseDragMode>> = Mutex::new(None);
@@ -1815,7 +1784,6 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                     last_pos: (win_x, win_y),
                     other_windows: snap_targets,
                 };
-                set_drag_cursor(Some(&mode));
                 if let Ok(mut drag) = ACTIVE_DRAG.lock() {
                     *drag = Some(mode);
                     IS_DRAGGING.store(true, Ordering::Relaxed);
@@ -1853,7 +1821,6 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                         last_rect: (rect.left, rect.top, w, h),
                         was_zoomed,
                     };
-                    set_drag_cursor(Some(&mode));
                     if let Ok(mut drag) = ACTIVE_DRAG.lock() {
                         *drag = Some(mode);
                         IS_DRAGGING.store(true, Ordering::Relaxed);
@@ -1936,7 +1903,6 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                     false
                 };
                 if cancelled {
-                    set_drag_cursor(None);
                     return 1;
                 }
             }
@@ -1950,10 +1916,8 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                     };
                     if !window_alive(target_hwnd) {
                         *drag_guard = None;
-                        set_drag_cursor(None);
                         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
                     }
-                    set_drag_cursor(Some(mode));
                     let snap_edges = ALTSNAP_SNAP_EDGES.load(Ordering::Relaxed);
                     let snap_dist = ALTSNAP_SNAP_DIST.load(Ordering::Relaxed);
 
@@ -2141,7 +2105,6 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                 ..
             }) = was_dragging
             {
-                set_drag_cursor(None);
                 IS_DRAGGING.store(false, Ordering::Relaxed);
                 if ALTSNAP_AUTO_MAXIMIZE.load(Ordering::Relaxed) {
                     let wa_x = work_area.0;
@@ -2189,7 +2152,6 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
             };
 
             if was_resizing {
-                set_drag_cursor(None);
                 IS_DRAGGING.store(false, Ordering::Relaxed);
                 return 1;
             }
@@ -2215,9 +2177,7 @@ fn hook_wanted(enabled: bool, allow_physical: bool, desktop_active: bool) -> boo
 /// drag into the next hook registration, and never hold a drag cursor after
 /// the hook has stopped. The last requested window rectangle is retained.
 fn abandon_physical_drag() {
-    if take_physical_drag() {
-        set_drag_cursor(None);
-    }
+    let _ = take_physical_drag();
 }
 
 fn take_physical_drag() -> bool {
