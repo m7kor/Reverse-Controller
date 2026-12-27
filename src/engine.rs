@@ -824,7 +824,7 @@ fn desktop_shortcuts_allowed(fullscreen: bool, buttons: u16, awaiting_neutral: &
 }
 
 /// Trigger a brief tactile rumble pulse from any thread (keyboard, voice, radial menu).
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn trigger_haptic(left: u16, right: u16, duration_secs: f64) {
     if let Ok(mut lock) = PENDING_RUMBLE.lock() {
         *lock = Some((left, right, duration_secs));
@@ -927,7 +927,7 @@ impl Engine {
     }
 
     /// Provide the shared virtual-keyboard visibility flag (set by main).
-    #[allow(dead_code)]
+    #[cfg(any(feature = "gui", test))]
     pub fn set_vk_handle(&mut self, flag: Arc<AtomicBool>) {
         self.vk_visible = Some(flag);
     }
@@ -947,7 +947,7 @@ impl Engine {
     }
 
     /// Provide the shared keyboard-navigation feed (set by main).
-    #[allow(dead_code)]
+    #[cfg(any(feature = "gui", test))]
     pub fn set_vk_nav(&mut self, nav: Arc<Mutex<VkNav>>) {
         self.vk_nav = Some(nav);
     }
@@ -1249,14 +1249,6 @@ impl Engine {
         self.xinput
             .battery(self.config.controller.controller_index)
             .map(|b| (b.BatteryType, b.BatteryLevel))
-    }
-
-    /// Read raw gamepad state for the settings visualizer. Its controller slot
-    /// comes from the background process snapshot, which may have auto-scanned
-    /// to another slot since this process started.
-    #[allow(dead_code)]
-    pub fn gamepad_state_for(&self, index: u32) -> Option<w32::XINPUT_GAMEPAD> {
-        self.xinput.get_state(index).map(|s| s.Gamepad)
     }
 
     /// Live state of whichever controller is connected — XInput first, else a
@@ -2052,10 +2044,6 @@ impl Engine {
         }
     }
 }
-
-// Referenced so `Key` import is used even if defaults change.
-#[allow(dead_code)]
-fn _unused(_: Key) {}
 
 #[derive(Default)]
 struct KeyboardStickChord {

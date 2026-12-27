@@ -291,15 +291,6 @@ impl Key {
                 | Pause
         )
     }
-
-    #[allow(dead_code)] // used by the virtual-keyboard / chatpad layers
-    pub fn is_modifier(self) -> bool {
-        use Key::*;
-        matches!(
-            self,
-            LShift | RShift | LControl | RControl | LMenu | RMenu | LWin | RWin
-        )
-    }
 }
 
 /// How many times each VK was injected down and not yet released.
@@ -651,7 +642,7 @@ impl KeyPresser {
 
     /// A single tap (down then up) — used for combos' final key and for
     /// one-shot commands.
-    #[allow(dead_code)] // used by the virtual-keyboard / chatpad layers
+    #[cfg_attr(not(any(feature = "gui", test)), allow(dead_code))]
     pub fn tap(&mut self, key: Key) {
         self.tap_repeated(key, 1);
     }
@@ -747,7 +738,7 @@ impl KeyPresser {
     /// Inject a single character via `KEYEVENTF_UNICODE` (layout-independent).
     /// Used by the on-screen virtual keyboard for letters, digits, punctuation
     /// and non-Latin scripts such as Arabic.
-    #[allow(dead_code)]
+    #[cfg_attr(not(any(feature = "gui", test)), allow(dead_code))]
     pub fn send_char(&self, c: char) -> bool {
         let mut buf = [0u16; 2];
         let units = c.encode_utf16(&mut buf).len();
@@ -757,7 +748,7 @@ impl KeyPresser {
     /// Inject a string as one serialized SendInput batch (layout-independent
     /// Unicode). Partial acceptance cannot be undone, so never auto-retype
     /// the suffix: callers must decide if they want to retry explicitly.
-    #[allow(dead_code)]
+    #[cfg_attr(not(any(feature = "gui", test)), allow(dead_code))]
     pub fn send_str(&self, s: &str) -> bool {
         let wide: Vec<u16> = s.encode_utf16().collect();
         self.send_unicode_units(&wide)

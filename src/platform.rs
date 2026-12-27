@@ -116,11 +116,6 @@ pub const fn pack_hotkey(mods: u32, vk: u32) -> u64 {
     ((mods as u64) << 32) | vk as u64
 }
 
-/// Start listening for `mods` + `vk` system-wide.
-pub fn hotkey_watch_start(mods: u32, vk: u32) {
-    set_hotkey(Some((mods, vk)));
-}
-
 /// Map internal modifier flags to Win32 RegisterHotKey modifiers.
 fn to_register_hotkey_modifiers(mods: u32) -> u32 {
     let mut out = 0x4000; // MOD_NOREPEAT
@@ -301,10 +296,6 @@ pub fn last_click_within_ms(ms: u64) -> bool {
     now.saturating_sub(last) <= ms
 }
 
-pub fn clear_last_click() {
-    LAST_LCLICK_TIME.store(0, std::sync::atomic::Ordering::SeqCst);
-}
-
 static CONTROLLER_LBUTTON_DOWN: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 /// When the click in progress started, in milliseconds.
@@ -411,10 +402,6 @@ fn classify_pending_click() {
             CLICK_IN_TEXT.store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
-}
-
-pub fn reset_last_click_was_controller() {
-    LAST_CLICK_WAS_CONTROLLER.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 pub fn is_physical_mouse_button_down() -> bool {
@@ -1029,63 +1016,6 @@ const GA_ROOT: u32 = 2;
 const GA_PARENT: u32 = 1;
 const SW_RESTORE: i32 = 9;
 
-/// Native smooth window move / drag under cursor (AltSnap replacement).
-///
-/// Displaces the top-level window under the pointer by `(dx, dy)` and keeps the
-/// mouse cursor pinned relative to the window geometry.
-pub fn move_window_at_cursor(dx: i32, dy: i32) {
-    if dx == 0 && dy == 0 {
-        return;
-    }
-    unsafe {
-        let mut pt = POINT { x: 0, y: 0 };
-        if GetCursorPos(&mut pt) == 0 {
-            return;
-        }
-        let under = WindowFromPoint(pt);
-        if under.is_null() {
-            return;
-        }
-        let root = GetAncestor(under, GA_ROOT);
-        if root.is_null() {
-            return;
-        }
-        let ov = overlay_hwnd() as HWND;
-        if !ov.is_null() && (root == ov || under == ov) {
-            return;
-        }
-        // Exclude system elements (Desktop, Shell, Taskbar)
-        let mut buf = [0u16; 64];
-        let len = GetClassNameW(root, buf.as_mut_ptr(), 64);
-        if len > 0 {
-            let class = String::from_utf16_lossy(&buf[..len as usize]);
-            if class == "Progman" || class == "WorkerW" || class == "Shell_TrayWnd" {
-                return;
-            }
-        }
-        if IsZoomed(root) != 0 {
-            ShowWindowAsync(root, SW_RESTORE);
-        }
-        let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(root, &mut rect) != 0 {
-            let width = rect.right - rect.left;
-            let height = rect.bottom - rect.top;
-            SetWindowPos(
-                root,
-                std::ptr::null_mut(),
-                rect.left + dx,
-                rect.top + dy,
-                width,
-                height,
-                // Asynchronous: the window belongs to another program, and a
-                // synchronous move would wait for it, freezing input if it hangs.
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-            );
-            crate::win32::set_cursor_pos(pt.x + dx, pt.y + dy);
-        }
-    }
-}
-
 /// Give a window the app icon embedded in the executable (title bar and
 /// taskbar). Does nothing when the build has no icon resource.
 pub fn set_app_icon(hwnd: HWND) {
@@ -1617,13 +1547,6 @@ pub fn overlay_hwnd() -> usize {
     0
 }
 
-/// Record the overlay's real handle so focus bookkeeping can skip it.
-pub fn note_overlay(hwnd: usize) {
-    if is_our_overlay_window(hwnd as HWND) {
-        OVERLAY_HWND.store(hwnd, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 /// Update the tracked typing target window.
 pub fn set_foreground_target(hwnd: usize) {
     if hwnd != 0 && hwnd != overlay_hwnd() {
@@ -1654,35 +1577,6 @@ pub fn restore_foreground() {
                 AttachThreadInput(cur_thread, fg_thread, 1);
             }
             SetForegroundWindow(h as HWND);
-            if cur_thread != 0 && fg_thread != 0 && cur_thread != fg_thread {
-                AttachThreadInput(cur_thread, fg_thread, 0);
-            }
-        }
-    }
-}
-
-/// Explicitly set foreground window to a specific HWND if valid.
-pub fn set_foreground_window_force(hwnd: usize) {
-    if hwnd == 0 {
-        return;
-    }
-    unsafe {
-        let cur = GetForegroundWindow();
-        let cur_usize = cur as usize;
-        if cur_usize == hwnd {
-            return;
-        }
-        if IsWindow(hwnd as HWND) != 0 {
-            let cur_thread = GetCurrentThreadId();
-            let fg_thread = if !cur.is_null() {
-                GetWindowThreadProcessId(cur, std::ptr::null_mut())
-            } else {
-                0
-            };
-            if cur_thread != 0 && fg_thread != 0 && cur_thread != fg_thread {
-                AttachThreadInput(cur_thread, fg_thread, 1);
-            }
-            SetForegroundWindow(hwnd as HWND);
             if cur_thread != 0 && fg_thread != 0 && cur_thread != fg_thread {
                 AttachThreadInput(cur_thread, fg_thread, 0);
             }
@@ -1880,54 +1774,6 @@ pub fn caret_screen_pos() -> Option<(i32, i32)> {
     }
 }
 
-/// Read Unicode text currently stored in the Windows clipboard.
-#[allow(dead_code)] // Available to explicit clipboard tools; the keyboard pastes without reading it.
-pub fn get_clipboard_text() -> Option<String> {
-    #[link(name = "user32")]
-    extern "system" {
-        fn OpenClipboard(hWndNewOwner: *mut c_void) -> BOOL;
-        fn CloseClipboard() -> BOOL;
-        fn GetClipboardData(uFormat: u32) -> *mut c_void;
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GlobalLock(hMem: *mut c_void) -> *mut c_void;
-        fn GlobalUnlock(hMem: *mut c_void) -> BOOL;
-        fn GlobalSize(hMem: *mut c_void) -> usize;
-    }
-    const CF_UNICODETEXT: u32 = 13;
-    const MAX_CLIPBOARD_UNITS: usize = 8 * 1024 * 1024;
-    unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return None;
-        }
-        let hmem = GetClipboardData(CF_UNICODETEXT);
-        if hmem.is_null() {
-            CloseClipboard();
-            return None;
-        }
-        let max_units = (GlobalSize(hmem) / std::mem::size_of::<u16>()).min(MAX_CLIPBOARD_UNITS);
-        if max_units == 0 {
-            CloseClipboard();
-            return None;
-        }
-        let ptr = GlobalLock(hmem) as *const u16;
-        if ptr.is_null() {
-            CloseClipboard();
-            return None;
-        }
-        let mut len = 0;
-        while len < max_units && *ptr.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(ptr, len);
-        let s = String::from_utf16_lossy(slice);
-        GlobalUnlock(hmem);
-        CloseClipboard();
-        Some(s)
-    }
-}
-
 #[link(name = "kernel32")]
 extern "system" {
     fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
@@ -2023,53 +1869,6 @@ pub fn foreground_process_name() -> Option<String> {
             Some(name)
         }
     }
-}
-
-/// Returns the screen rectangle (left, top, right, bottom) of the foreground window.
-pub fn foreground_window_rect() -> Option<(i32, i32, i32, i32)> {
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_null() {
-            return None;
-        }
-        let mut rc: RECT = std::mem::zeroed();
-        if GetWindowRect(hwnd, &mut rc) == 0 {
-            return None;
-        }
-        Some((rc.left, rc.top, rc.right, rc.bottom))
-    }
-}
-
-/// Check if the foreground window is a system shell flyout (Windows 11 Start Menu,
-/// SearchHost, ShellExperienceHost, TextInputHost) which DWM renders in a higher Z-band.
-pub fn is_system_shell_foreground() -> bool {
-    if let Some(exe) = foreground_process_name() {
-        let exe_lower = exe.to_lowercase();
-        if exe_lower == "startmenuexperiencehost.exe"
-            || exe_lower == "searchhost.exe"
-            || exe_lower == "shellexperiencehost.exe"
-            || exe_lower == "textinputhost.exe"
-        {
-            return true;
-        }
-    }
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        if !hwnd.is_null() {
-            let mut buf = [0u16; 128];
-            let len = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-            if len > 0 {
-                let class_name = String::from_utf16_lossy(&buf[..len as usize]);
-                if class_name == "Windows.UI.Core.CoreWindow"
-                    || class_name == "Xaml_WindowedPopupClass"
-                    || class_name == "TopLevelWindowForOverflowXamlIsland"
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
 }
 
 /// [`foreground_process_name`], cached for ~250ms so the 125Hz loop can ask

@@ -36,14 +36,6 @@ pub enum Input {
 }
 
 impl Input {
-    #[allow(dead_code)] // used by tooling / future per-input filtering
-    pub fn is_button(self) -> bool {
-        !self.is_trigger() && !self.is_stick()
-    }
-    #[allow(dead_code)]
-    pub fn is_trigger(self) -> bool {
-        matches!(self, Input::LeftTrigger | Input::RightTrigger)
-    }
     pub fn is_stick(self) -> bool {
         matches!(self, Input::LeftStick | Input::RightStick)
     }

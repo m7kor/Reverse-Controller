@@ -128,7 +128,7 @@ pub fn exists_checked() -> Result<bool, String> {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn exists() -> bool {
     exists_checked().unwrap_or(false)
 }

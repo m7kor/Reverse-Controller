@@ -698,7 +698,7 @@ pub fn layout_px(rows: &[Vec<KDef>]) -> (f32, f32) {
     (w, h)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn widths(rows: &[Vec<KDef>]) -> Vec<f32> {
     rows.iter()
         .map(|r| r.iter().map(|k| k.w).sum::<f32>())

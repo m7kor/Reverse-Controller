@@ -15,11 +15,12 @@ pub mod radial;
 pub mod render;
 pub mod toolbar;
 
-#[allow(unused_imports)]
+#[cfg(test)]
+pub use layout::{align_rows, intern, layout_units, row_px, UNIT};
 pub use layout::{
-    align_rows, build_layout, ch_str, intern, key_px_w, layout_px, layout_units, repeatable,
-    resolve_char, row_px, shown_alt, shown_label, trailing_word, Act, Glyph, KDef, Lang, Layer,
-    ShiftState, CHROME_H, GAP, KEY_H, PAD, ROUNDING, ROW_GAP, TOOLBAR_H, UNIT,
+    build_layout, key_px_w, layout_px, repeatable, resolve_char, shown_alt, shown_label,
+    trailing_word, Act, KDef, Lang, Layer, ShiftState, CHROME_H, GAP, KEY_H, PAD, ROW_GAP,
+    TOOLBAR_H,
 };
 pub use nav::*;
 pub use radial::*;
