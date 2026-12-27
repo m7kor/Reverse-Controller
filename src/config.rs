@@ -498,10 +498,12 @@ pub struct Config {
     /// Minimalist floating OSD / HUD overlay for volume, battery, profiles, and snapping.
     #[serde(default = "d_true")]
     pub osd_enabled: bool,
-    /// Opt-in: allow privileged system-shell chords (`Win+R`, `Win+X`,
-    /// `Win+Pause`) to fire while running as Administrator. Blocked by default
-    /// so an untrusted process editing user-writable `config.json` cannot
-    /// launch elevated shell dialogs.
+    /// Deprecated legacy field kept only for backwards-compatible JSON loading.
+    /// Ignored while elevated: privileged shell-shortcut opt-in is controlled
+    /// exclusively by the admin-only HKLM policy
+    /// (`HKLM\SOFTWARE\ReverseController\AllowRiskyElevatedCombos = 1`) or
+    /// the `--allow-risky-elevated-combos` CLI flag so a standard user cannot
+    /// bypass blocking by editing `config.json`.
     #[serde(default)]
     pub allow_risky_elevated_combos: bool,
     /// Keep the on-screen keyboard geometry between sessions.
@@ -811,26 +813,46 @@ impl Config {
     }
 }
 
-/// Identify privileged system-shell chords (`Win+R`, `Win+X`, `Win+Pause`).
+/// Identify privileged system-shell / launcher / task-manager chords that can
+/// spawn elevated processes or system-admin dialogs when injected from a
+/// high-integrity process. Ordinary desktop navigation (`Win+D`, `Win+Tab`,
+/// `Win+Arrows`, `Alt+Tab`) stays allowed.
 pub fn risky_elevated_combo_label(keys: &[crate::keys::Key]) -> Option<&'static str> {
     use crate::keys::Key;
-    if !keys.iter().any(|k| matches!(k, Key::LWin | Key::RWin)) {
-        return None;
+    let has_win = keys.iter().any(|k| matches!(k, Key::LWin | Key::RWin));
+    if has_win {
+        if keys.contains(&Key::R) {
+            return Some("Win+R");
+        } else if keys.contains(&Key::X) {
+            return Some("Win+X");
+        } else if keys.contains(&Key::Pause) {
+            return Some("Win+Pause");
+        } else if keys.contains(&Key::E) {
+            return Some("Win+E");
+        } else if keys.contains(&Key::S) {
+            return Some("Win+S");
+        } else if keys.contains(&Key::Q) {
+            return Some("Win+Q");
+        } else if keys.contains(&Key::I) {
+            return Some("Win+I");
+        } else if keys.contains(&Key::U) {
+            return Some("Win+U");
+        }
     }
-    if keys.contains(&Key::R) {
-        Some("Win+R")
-    } else if keys.contains(&Key::X) {
-        Some("Win+X")
-    } else if keys.contains(&Key::Pause) {
-        Some("Win+Pause")
-    } else {
-        None
+    let has_ctrl = keys
+        .iter()
+        .any(|k| matches!(k, Key::LControl | Key::RControl));
+    let has_shift = keys.iter().any(|k| matches!(k, Key::LShift | Key::RShift));
+    if has_ctrl && has_shift && keys.contains(&Key::Escape) {
+        return Some("Ctrl+Shift+Esc");
     }
+    None
 }
 
 /// Return bindings that trigger privileged system shell chords (`Win+R`,
-/// `Win+X`, `Win+Pause`) — useful for auditing user-writable configs when
-/// the engine runs elevated.
+/// `Win+X`, `Win+Pause`, `Win+E`, `Win+S`, `Win+Q`, `Win+I`, `Win+U`,
+/// `Ctrl+Shift+Esc`) — useful for auditing user-writable configs when the
+/// engine runs elevated.
 pub fn risky_elevated_combos(bindings: &[PadBindingDef]) -> Vec<String> {
     use crate::actions::Action;
     let mut found = Vec::new();
@@ -912,6 +934,34 @@ pub fn load_resilient(path: &std::path::Path) -> (Config, LoadOutcome) {
             if notes.is_empty() {
                 let _ = std::fs::read(path)
                     .and_then(|data| crate::storage::write_atomic(&backup_path(path), &data));
+            } else {
+                // Keep one untouched copy of the legacy file, then persist the
+                // sanitized config so GUI saves, the config watcher, and exit
+                // saves all see a strictly valid file.
+                let legacy_copy = {
+                    let mut name = path.file_name().unwrap_or_default().to_os_string();
+                    name.push(".legacy.bak");
+                    path.with_file_name(name)
+                };
+                if !legacy_copy.exists() {
+                    let _ = std::fs::read(path)
+                        .and_then(|data| crate::storage::write_atomic(&legacy_copy, &data));
+                }
+                match config.save(path) {
+                    Ok(()) => {
+                        let _ = std::fs::read(path).and_then(|data| {
+                            crate::storage::write_atomic(&backup_path(path), &data)
+                        });
+                    }
+                    Err(error) => {
+                        let msg = format!(
+                            "[config] could not persist sanitized legacy config to {}: {error}",
+                            path.display()
+                        );
+                        crate::platform::log_debug(&msg);
+                        eprintln!("{msg}");
+                    }
+                }
             }
             (config, LoadOutcome::Loaded)
         }
@@ -1262,28 +1312,42 @@ mod tests {
     }
 
     #[test]
-    fn risky_elevated_combos_flags_win_r_and_win_x() {
+    fn risky_elevated_combos_flags_shell_and_launcher_chords() {
+        use crate::actions::Action;
+        use crate::bindings::Input;
+        use crate::keys::Key;
         let bindings = vec![
             PadBindingDef {
-                input: crate::bindings::Input::A,
+                input: Input::A,
                 modifier: None,
-                action: crate::actions::Action::Combo(vec![
-                    crate::keys::Key::LWin,
-                    crate::keys::Key::R,
-                ]),
+                action: Action::Combo(vec![Key::LWin, Key::R]),
             },
             PadBindingDef {
-                input: crate::bindings::Input::B,
+                input: Input::X,
                 modifier: None,
-                action: crate::actions::Action::Combo(vec![
-                    crate::keys::Key::LWin,
-                    crate::keys::Key::D,
-                ]),
+                action: Action::Combo(vec![Key::LWin, Key::E]),
+            },
+            PadBindingDef {
+                input: Input::Y,
+                modifier: None,
+                action: Action::Combo(vec![Key::LControl, Key::LShift, Key::Escape]),
+            },
+            PadBindingDef {
+                input: Input::B,
+                modifier: None,
+                action: Action::Combo(vec![Key::LWin, Key::D]),
+            },
+            PadBindingDef {
+                input: Input::Back,
+                modifier: None,
+                action: Action::Combo(vec![Key::LWin, Key::Left]),
             },
         ];
         let found = risky_elevated_combos(&bindings);
-        assert_eq!(found.len(), 1);
+        assert_eq!(found.len(), 3);
         assert!(found[0].contains("Win+R"));
+        assert!(found[1].contains("Win+E"));
+        assert!(found[2].contains("Ctrl+Shift+Esc"));
     }
 
     #[test]
@@ -1313,6 +1377,18 @@ mod tests {
         assert_eq!(loaded.altsnap.transparency_step, 1);
         assert_eq!(loaded.controller.trigger_threshold, 1);
         assert!(loaded.validate().is_ok());
+        assert!(
+            Config::try_load(&path).is_ok(),
+            "load_resilient must persist the sanitized config so strict saves succeed"
+        );
+        let legacy_bak = dir.join("config.json.legacy.bak");
+        assert!(
+            legacy_bak.exists(),
+            "original legacy config must be preserved before rewriting"
+        );
+        let legacy_raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&legacy_bak).unwrap()).unwrap();
+        assert_eq!(legacy_raw["toggle_hotkey"], "F1");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

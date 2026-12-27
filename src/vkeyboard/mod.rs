@@ -346,7 +346,8 @@ fn reposition_delta(rx: f32, ry: f32, deadzone: f32, dt: f32) -> (f32, f32) {
     crate::stick::delta((rx, ry), deadzone, SPEED, dt as f64)
 }
 
-const FOCUS_CACHE_MAX_AGE: Duration = Duration::from_millis(250);
+const FOCUS_CACHE_MAX_AGE: Duration = Duration::from_millis(100);
+const TOP_REASSERT_INTERVAL: Duration = Duration::from_millis(500);
 type CachedTextFocus = Option<(usize, Instant, Option<platform::TextFocus>)>;
 
 pub struct VKbdApp {
@@ -408,6 +409,8 @@ pub struct VKbdApp {
     last_mouse_down_pos: Option<egui::Pos2>,
     grid_nav_active: bool,
     last_placed_pos: Option<(i32, i32)>,
+    last_topmost_reassert: Option<Instant>,
+    last_fg_for_top: usize,
     running: Arc<AtomicBool>,
 }
 
@@ -538,7 +541,24 @@ impl VKbdApp {
             last_mouse_down_pos: None,
             grid_nav_active: false,
             last_placed_pos: None,
+            last_topmost_reassert: None,
+            last_fg_for_top: 0,
             running,
+        }
+    }
+
+    fn maybe_bring_to_top(&mut self, force: bool) {
+        let fg = platform::foreground_hwnd();
+        let fg_changed = fg != 0 && fg != platform::overlay_hwnd() && fg != self.last_fg_for_top;
+        let due = self
+            .last_topmost_reassert
+            .is_none_or(|t| t.elapsed() >= TOP_REASSERT_INTERVAL);
+        if force || fg_changed || due {
+            platform::bring_to_top(WINDOW_TITLE);
+            self.last_topmost_reassert = Some(Instant::now());
+            if fg != 0 && fg != platform::overlay_hwnd() {
+                self.last_fg_for_top = fg;
+            }
         }
     }
 
@@ -2038,11 +2058,12 @@ impl eframe::App for VKbdApp {
             } else if reconcile_native_visibility(&self.visible, true) {
                 self.shown = true;
                 self.hints = self.prefs.show_hints_on_open;
+                self.maybe_bring_to_top(true);
             }
         }
 
         if self.shown && self.mode == OverlayMode::Keyboard {
-            platform::bring_to_top(WINDOW_TITLE);
+            self.maybe_bring_to_top(false);
         }
 
         let now = Instant::now();

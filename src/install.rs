@@ -1107,11 +1107,31 @@ pub fn offer_on_launch() -> bool {
     }
 }
 
-/// Ask Windows to run `--install` elevated; the elevated copy installs and
-/// starts the installed program. Returns true when this process should exit.
+/// Ask Windows to run `--install --no-launch` elevated, wait for it to
+/// finish, and then launch the installed copy from THIS process so a standard
+/// user who typed another administrator's password in UAC gets the app running
+/// under their own signed-in Windows account instead of the admin account.
 fn elevate_install() -> bool {
-    match crate::platform::relaunch_elevated(&["--install".to_string()]) {
-        Ok(()) => true,
+    let args = vec!["--install".to_string(), "--no-launch".to_string()];
+    match crate::platform::relaunch_elevated_and_wait(&args) {
+        Ok(0) => {
+            if let Some(path) = installed_exe().filter(|p| p.exists()) {
+                if let Err(error) = launch(&path) {
+                    message(
+                        &format!("Reverse Controller was installed, but could not be started automatically ({error}). Please open it from the Start menu."),
+                        &format!("تم تثبيت Reverse Controller، لكن تعذّر تشغيله تلقائياً ({error}). يُرجى فتحه من قائمة ابدأ."),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                }
+            }
+            true
+        }
+        Ok(code) => {
+            crate::platform::log_debug(&format!(
+                "[install] elevated installer exited with code {code}"
+            ));
+            true
+        }
         Err(error) => {
             message(
                 &format!("Reverse Controller was not installed: administrator approval was not granted ({error})."),
@@ -1123,10 +1143,16 @@ fn elevate_install() -> bool {
     }
 }
 
-/// `--install`: install without asking, then start the installed copy.
-pub fn install_command() {
+/// `--install [--no-launch]`: install without asking, then start the
+/// installed copy unless `--no-launch` was passed or this elevated process
+/// belongs to a different account than the signed-in desktop user.
+pub fn install_command(no_launch: bool) {
     if !crate::platform::is_elevated() {
-        if let Err(error) = crate::platform::relaunch_elevated(&["--install".to_string()]) {
+        let mut args = vec!["--install".to_string()];
+        if no_launch {
+            args.push("--no-launch".to_string());
+        }
+        if let Err(error) = crate::platform::relaunch_elevated(&args) {
             eprintln!("Could not request administrator approval: {error}");
             std::process::exit(1);
         }
@@ -1135,6 +1161,17 @@ pub fn install_command() {
     match install() {
         Ok(path) => {
             println!("Installed to {}", path.display());
+            if no_launch {
+                return;
+            }
+            if crate::file_security::is_different_user_than_session() {
+                message(
+                    "Reverse Controller has been installed successfully.\n\nBecause this installer ran under a different administrator account, it was not started automatically. Please open Reverse Controller from the Start menu as your normal signed-in user.",
+                    "تم تثبيت Reverse Controller بنجاح.\n\nلأن المثبّت عمل بحساب مسؤول مختلف، لم يُشغّل البرنامج تلقائياً. يُرجى فتح Reverse Controller من قائمة ابدأ من حسابك العادي.",
+                    MB_OK | MB_ICONINFORMATION,
+                );
+                return;
+            }
             if let Err(error) = launch(&path) {
                 eprintln!(
                     "Installation finished but the application could not be started: {error}"

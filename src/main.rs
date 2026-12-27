@@ -94,6 +94,7 @@ fn print_usage() {
          --page <name>     Open Settings on a specific page\n  \
          --no-elevate      Start without requesting administrator elevation\n  \
          --elevate         Request administrator elevation via UAC and relaunch\n  \
+         --allow-risky-elevated-combos Allow shell shortcuts while elevated (ignores config.json)\n  \
          --autostart       Quiet startup mode used by Windows logon entries\n  \
          --install-task    Register or update the Windows logon task and exit\n  \
          --wait-instance   Wait longer for an existing instance to release its lock\n  \
@@ -187,6 +188,7 @@ fn parse_cli_args(args: &[String], elevated_wrong_user: bool) -> Option<CliOptio
     let mut from_autostart = false;
     let mut wait_for_instance = false;
     let mut install_now = false;
+    let mut no_launch = false;
     let mut uninstall_now = false;
     let mut quiet = false;
     let mut inject_pad: Option<(i16, i16, i16, i16, u16)> = None;
@@ -376,6 +378,10 @@ fn parse_cli_args(args: &[String], elevated_wrong_user: bool) -> Option<CliOptio
                 }
             }
             "--install" => install_now = true,
+            "--no-launch" => no_launch = true,
+            "--allow-risky-elevated-combos" => {
+                platform::set_allow_risky_elevated_combos_cli(true);
+            }
             "--uninstall" => uninstall_now = true,
             "--quiet" => quiet = true,
             "--no-elevate" => no_elevate = true,
@@ -421,7 +427,7 @@ fn parse_cli_args(args: &[String], elevated_wrong_user: bool) -> Option<CliOptio
         return None;
     }
     if install_now {
-        install::install_command();
+        install::install_command(no_launch);
         return None;
     }
 
@@ -833,9 +839,9 @@ fn main() {
         let risky = config::risky_elevated_combos(&config.bindings);
         if !risky.is_empty() {
             let summary = risky.join(", ");
-            let (log_prefix, osd_en, osd_ar) = if config.allow_risky_elevated_combos {
+            let (log_prefix, osd_en, osd_ar) = if platform::elevated_risky_combos_allowed() {
                 (
-                    "ALLOWED risky system shortcuts",
+                    "ALLOWED risky system shortcuts (admin policy/CLI)",
                     "Risky elevated shortcuts allowed",
                     "اختصارات النظام الحساسة مفعّلة",
                 )
@@ -1423,13 +1429,18 @@ fn spawn_config_watcher(
         let mut last_autostart: Option<bool> = None;
         let mut attempted_autostart: Option<bool> = None;
         let mut next_autostart_retry = Instant::now();
-        let mut previous_disk = Config::try_load(&watch_path).unwrap_or_default();
+        let mut previous_disk = Config::try_load_sanitized(&watch_path)
+            .map(|(c, _)| c)
+            .unwrap_or_default();
         while watch_running.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(400));
             if let Ok(m) = std::fs::metadata(&watch_path).and_then(|m| m.modified()) {
                 if Some(m) != last_mod {
-                    match Config::try_load(&watch_path) {
-                        Ok(fresh) => {
+                    match Config::try_load_sanitized(&watch_path) {
+                        Ok((fresh, notes)) => {
+                            for note in &notes {
+                                platform::log_debug(&format!("[main] {note}"));
+                            }
                             if let Ok(mut e) = watch_engine.lock() {
                                 e.apply_disk_config(fresh.clone(), &previous_disk);
                                 previous_disk = fresh;
@@ -1497,7 +1508,12 @@ fn save_runtime_changes_on_exit(engine: &Arc<Mutex<Engine>>, config_path: &std::
             keyboard_position,
         };
         let saved = if config_path.exists() {
-            Config::try_load(config_path).map(|disk| changes.apply_to(disk))
+            Config::try_load_sanitized(config_path).map(|(disk, notes)| {
+                for note in &notes {
+                    platform::log_debug(&format!("[main] {note}"));
+                }
+                changes.apply_to(disk)
+            })
         } else {
             Ok(changes.apply_to(e.config().clone()))
         };

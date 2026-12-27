@@ -1965,9 +1965,9 @@ mod auto_reload_regressions {
         let both = B_LEFT_SHOULDER | B_RIGHT_SHOULDER;
         let mut gate = ChordGate::new(both);
 
-        // Staggered chord: LB then RB inside the 65 ms window.
+        // Staggered chord: LB then RB inside the 110 ms window.
         assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.008, true), 0);
-        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.020, true), 0);
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.080, true), 0);
         assert_eq!(gate.filter(both, 0.008, true), both);
 
         // Quick tap: LB pressed and released before the window ends must emit a one-frame pulse.
@@ -1977,10 +1977,10 @@ mod auto_reload_regressions {
         assert_eq!(gate.filter(0, 0.008, true), B_LEFT_SHOULDER);
         assert_eq!(gate.filter(0, 0.008, true), 0);
 
-        // Hold past the 65 ms window: passes through and stays held.
+        // Hold past the 110 ms window: passes through and stays held.
         assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.008, true), 0);
-        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.040, true), 0);
-        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.030, true), B_LEFT_SHOULDER);
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.060, true), 0);
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.055, true), B_LEFT_SHOULDER);
         assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.008, true), B_LEFT_SHOULDER);
     }
 
@@ -2173,7 +2173,7 @@ mod auto_reload_regressions {
         });
         let mut e = Engine::new(w32::XInputApi::load().unwrap(), cfg);
 
-        // Hold L3 (so double-buffered modifier activates), then hold Start past the chord window.
+        // Hold L3 (so double-buffered modifier activates), then hold Start past the 110 ms chord window.
         e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
             wButtons: B_LEFT_THUMB,
             ..Default::default()
@@ -2184,7 +2184,7 @@ mod auto_reload_regressions {
             wButtons: B_LEFT_THUMB | B_START,
             ..Default::default()
         }));
-        for i in 0..10 {
+        for i in 0..14 {
             e.update(0.016 + i as f64 * 0.010, 0.010);
         }
         assert!(
@@ -2216,14 +2216,14 @@ mod auto_reload_regressions {
     fn chord_gate_timing_boundary_matrix() {
         let both = B_LEFT_SHOULDER | B_RIGHT_SHOULDER;
         let mut gate = ChordGate::new(both);
-        // Just before 65ms: still absorbed.
+        // Just before 110ms: still absorbed.
         assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.001, true), 0);
-        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.063, true), 0);
-        // Reaching 65ms: passes through cleanly and remains held.
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.108, true), 0);
+        // Reaching 110ms: passes through cleanly and remains held.
         assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.002, true), B_LEFT_SHOULDER);
         assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.010, true), B_LEFT_SHOULDER);
 
-        // Staggered LB then RB at 50ms enters Window Mode with zero stray LB,
+        // Staggered LB then RB at 85ms enters Window Mode with zero stray LB,
         // and releasing LB while RB stays held exits Window Mode cleanly with
         // RB suppressed until neutral.
         let mut cfg = Config {
@@ -2243,7 +2243,7 @@ mod auto_reload_regressions {
             wButtons: B_LEFT_SHOULDER,
             ..Default::default()
         }));
-        e.update(0.0, 0.050);
+        e.update(0.0, 0.085);
         assert!(!e.window_layer);
         assert!(e
             .digital

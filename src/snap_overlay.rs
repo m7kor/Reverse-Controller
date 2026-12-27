@@ -34,9 +34,7 @@ const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 
 const LWA_COLORKEY: u32 = 0x0000_0001;
-const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_SHOWWINDOW: u32 = 0x0040;
-const HWND_TOPMOST: HWND = -1isize as HWND;
 const SW_HIDE: i32 = 0;
 const SW_SHOWNOACTIVATE: i32 = 4;
 
@@ -73,7 +71,6 @@ use crate::tray::{
 #[link(name = "user32")]
 extern "system" {
     fn SetLayeredWindowAttributes(hwnd: HWND, crKey: u32, bAlpha: u8, dwFlags: u32) -> i32;
-    fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     fn ShowWindow(hwnd: HWND, cmd: i32) -> i32;
     fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: i32) -> i32;
     fn BeginPaint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC;
@@ -171,14 +168,14 @@ unsafe fn apply(hwnd: HWND, value: Option<Outline>) {
         Some(outline) => {
             let (x, y, w, h) = outline.rect;
             *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(outline);
-            SetWindowPos(
+            crate::win32::set_window_pos(
                 hwnd,
-                HWND_TOPMOST,
+                crate::win32::HWND_TOPMOST,
                 x,
                 y,
                 w.max(1),
                 h.max(1),
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                crate::win32::SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
             // Erase the whole client: a resized layered window would
             // otherwise keep the old frame's pixels inside the new one.

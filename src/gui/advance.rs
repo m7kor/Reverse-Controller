@@ -803,22 +803,28 @@ impl SettingsApp {
                         toggle(ui, &mut self.working.osd_enabled);
                     },
                 );
+                let allowed_by_admin = crate::platform::elevated_risky_combos_allowed();
                 row(
                     ui,
                     lang,
                     &t(
-                        "Allow system shell shortcuts while elevated",
-                        "السماح باختصارات النظام الحساسة بصلاحيات المسؤول",
+                        "Elevated shell shortcut protection",
+                        "حماية اختصارات النظام بصلاحيات المسؤول",
                         lang,
                     ),
                     &t_wrapped(
-                        "Blocks Win+R, Win+X, and Win+Pause when running as Administrator unless enabled here",
-                        "يحجب Win+R وWin+X وWin+Pause عند التشغيل كمسؤول ما لم يُفعّل هذا الخيار",
+                        "Blocks Win+R/X/E/S/Q/I/U/Pause and Ctrl+Shift+Esc while elevated. Controlled only by HKLM\\SOFTWARE\\ReverseController\\AllowRiskyElevatedCombos=1 or --allow-risky-elevated-combos (config.json is ignored).",
+                        "يحجب Win+R/X/E/S/Q/I/U/Pause وCtrl+Shift+Esc أثناء التشغيل كمسؤول. يُتحكم فيه فقط عبر HKLM\\SOFTWARE\\ReverseController\\AllowRiskyElevatedCombos=1 أو خيار --allow-risky-elevated-combos (يُتجاهل config.json).",
                         lang,
                         50,
                     ),
                     |ui| {
-                        toggle(ui, &mut self.working.allow_risky_elevated_combos);
+                        let (label, color) = if allowed_by_admin {
+                            (t("Allowed (policy)", "مسموح (سياسة)", lang), C_WARN)
+                        } else {
+                            (t("Blocked", "محجوب", lang), C_GOOD)
+                        };
+                        ui.colored_label(color, label);
                     },
                 );
                 row(

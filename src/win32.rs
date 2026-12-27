@@ -808,6 +808,61 @@ pub fn retry_pending_tap_releases() {
     pending.retain(|&(vk, scan)| send_inputs(&[key_input(vk, scan, KEYEVENTF_KEYUP)]) != 1);
 }
 
+pub const SWP_NOSIZE: u32 = 0x0001;
+pub const SWP_NOZORDER: u32 = 0x0004;
+pub const SWP_NOACTIVATE: u32 = 0x0010;
+pub const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
+pub const HWND_TOPMOST: *mut std::ffi::c_void = -1isize as *mut std::ffi::c_void;
+
+/// Shared `user32::SetWindowPos` wrapper to avoid repeating raw extern blocks.
+pub fn set_window_pos(
+    hwnd: *mut std::ffi::c_void,
+    insert_after: *mut std::ffi::c_void,
+    x: i32,
+    y: i32,
+    cx: i32,
+    cy: i32,
+    flags: u32,
+) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hWnd: *mut std::ffi::c_void,
+            hWndInsertAfter: *mut std::ffi::c_void,
+            X: i32,
+            Y: i32,
+            cx: i32,
+            cy: i32,
+            uFlags: u32,
+        ) -> i32;
+    }
+    unsafe { SetWindowPos(hwnd, insert_after, x, y, cx, cy, flags) != 0 }
+}
+
+pub fn is_window(hwnd: *mut std::ffi::c_void) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsWindow(hWnd: *mut std::ffi::c_void) -> i32;
+    }
+    unsafe { IsWindow(hwnd) != 0 }
+}
+
+pub fn is_iconic(hwnd: *mut std::ffi::c_void) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsIconic(hWnd: *mut std::ffi::c_void) -> i32;
+    }
+    unsafe { IsIconic(hwnd) != 0 }
+}
+
+pub fn is_zoomed(hwnd: *mut std::ffi::c_void) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsZoomed(hWnd: *mut std::ffi::c_void) -> i32;
+    }
+    unsafe { IsZoomed(hwnd) != 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

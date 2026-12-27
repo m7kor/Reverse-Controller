@@ -44,9 +44,7 @@ const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 
 const LWA_ALPHA: u32 = 0x0000_0002;
-const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_SHOWWINDOW: u32 = 0x0040;
-const HWND_TOPMOST: HWND = -1isize as HWND;
 
 const SW_HIDE: i32 = 0;
 
@@ -94,7 +92,6 @@ pub struct GUID {
 #[link(name = "user32")]
 extern "system" {
     fn SetLayeredWindowAttributes(hwnd: HWND, crKey: u32, bAlpha: u8, dwFlags: u32) -> i32;
-    fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     fn ShowWindow(hwnd: HWND, cmd: i32) -> i32;
     fn SetWindowRgn(hwnd: HWND, rgn: HRGN, redraw: i32) -> i32;
     fn SetTimer(hwnd: HWND, id: usize, elapse: u32, timer_fn: *mut c_void) -> usize;
@@ -677,14 +674,14 @@ unsafe extern "system" fn osd_wnd_proc(
                     let x = wx + (ww - width) / 2;
                     let y = wy + (38.0 * scale).round() as i32;
 
-                    SetWindowPos(
+                    crate::win32::set_window_pos(
                         hwnd,
-                        HWND_TOPMOST,
+                        crate::win32::HWND_TOPMOST,
                         x,
                         y,
                         width,
                         height,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        crate::win32::SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                     // The rounded corners follow the window size, so the mask
                     // has to be rebuilt whenever that changes.

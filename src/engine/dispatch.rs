@@ -98,7 +98,7 @@ pub(super) fn on_pressed(
             if BLOCK_RISKY_ELEVATED.load(Ordering::Relaxed) {
                 if let Some(label) = crate::config::risky_elevated_combo_label(keys) {
                     crate::platform::log_debug(&format!(
-                        "[dispatch] blocked risky elevated combo {label} (allow_risky_elevated_combos=false)"
+                        "[dispatch] blocked risky elevated combo {label} (no admin HKLM policy or --allow-risky-elevated-combos)"
                     ));
                     crate::osd::show_info(
                         "🛡",
@@ -107,8 +107,8 @@ pub(super) fn on_pressed(
                             &format!("تم حجب {label} بصلاحيات المسؤول"),
                         ),
                         &crate::osd::tr(
-                            "Enable in Advance settings if intentional",
-                            "فعّله من الإعدادات المتقدمة إن كان مقصوداً",
+                            "Admin policy / CLI opt-in required",
+                            "يتطلب سياسة مسؤول أو خيار التشغيل",
                         ),
                     );
                     accepted = false;

@@ -955,7 +955,7 @@ impl Engine {
     /// (Re)build the runtime binding tables from `self.config.bindings`.
     fn rebuild_bindings(&mut self) {
         dispatch::set_block_risky_elevated(
-            crate::platform::is_elevated() && !self.config.allow_risky_elevated_combos,
+            crate::platform::is_elevated() && !crate::platform::elevated_risky_combos_allowed(),
         );
         let mut bindings = if self.config.bindings.is_empty() {
             default_profile()
@@ -2068,7 +2068,7 @@ struct ChordGate {
 }
 
 impl ChordGate {
-    const WINDOW_SECS: f64 = 0.065;
+    const WINDOW_SECS: f64 = 0.110;
 
     fn new(members: u16) -> Self {
         Self {

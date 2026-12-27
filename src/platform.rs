@@ -2499,6 +2499,59 @@ pub(crate) fn handle_is_reparse_point(file: &std::fs::File) -> bool {
     ok == 0 || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }
 
+static ALLOW_RISKY_ELEVATED_CLI: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Record an explicit `--allow-risky-elevated-combos` CLI opt-in passed when
+/// launching this process.
+pub fn set_allow_risky_elevated_combos_cli(allow: bool) {
+    ALLOW_RISKY_ELEVATED_CLI.store(allow, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Check the admin-protected machine policy
+/// `HKLM\SOFTWARE\ReverseController\AllowRiskyElevatedCombos` (REG_DWORD = 1).
+/// Unlike `%APPDATA%\...\config.json`, a standard non-elevated user cannot
+/// modify `HKLM\SOFTWARE`.
+pub fn elevated_risky_combos_policy_allowed() -> bool {
+    const HKEY_LOCAL_MACHINE: *mut c_void = 0x8000_0002u32 as usize as *mut c_void;
+    const RRF_RT_REG_DWORD: DWORD = 0x0000_0010;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: *mut c_void,
+            sub_key: *const u16,
+            value: *const u16,
+            flags: DWORD,
+            value_type: *mut DWORD,
+            data: *mut c_void,
+            data_len: *mut DWORD,
+        ) -> i32;
+    }
+    let sub: Vec<u16> = "SOFTWARE\\ReverseController\0".encode_utf16().collect();
+    let name: Vec<u16> = "AllowRiskyElevatedCombos\0".encode_utf16().collect();
+    let mut data: u32 = 0;
+    let mut len: DWORD = std::mem::size_of::<u32>() as DWORD;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            sub.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            &mut data as *mut _ as *mut c_void,
+            &mut len,
+        )
+    };
+    rc == 0 && data == 1
+}
+
+/// Effective opt-in for privileged system-shell shortcuts while elevated.
+/// Deliberately ignores user-writable `config.json`.
+pub fn elevated_risky_combos_allowed() -> bool {
+    ALLOW_RISKY_ELEVATED_CLI.load(std::sync::atomic::Ordering::Relaxed)
+        || elevated_risky_combos_policy_allowed()
+}
+
 /// Check if current process has Administrator privileges (High Integrity token).
 pub fn is_elevated() -> bool {
     #[link(name = "advapi32")]
@@ -2641,6 +2694,97 @@ pub fn relaunch_elevated(args: &[String]) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("ShellExecute runas returned error code {:?}", res))
+    }
+}
+
+/// Relaunch this process elevated via UAC and wait for it to exit, returning
+/// its exit code. Used by the installer so a standard user who approves UAC
+/// with another administrator's password can launch the installed program
+/// from their own signed-in account after the elevated install finishes.
+pub fn relaunch_elevated_and_wait(args: &[String]) -> Result<u32, String> {
+    const SEE_MASK_NOCLOSEPROCESS: DWORD = 0x0000_0040;
+    const INFINITE: DWORD = 0xFFFF_FFFF;
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct SHELLEXECUTEINFOW {
+        cbSize: DWORD,
+        fMask: DWORD,
+        hwnd: HWND,
+        lpVerb: *const u16,
+        lpFile: *const u16,
+        lpParameters: *const u16,
+        lpDirectory: *const u16,
+        nShow: i32,
+        hInstApp: *mut c_void,
+        lpIDList: *mut c_void,
+        lpClass: *const u16,
+        hkeyClass: *mut c_void,
+        dwHotKey: DWORD,
+        hIcon: *mut c_void,
+        hProcess: HANDLE,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteExW(info: *mut SHELLEXECUTEINFOW) -> BOOL;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WaitForSingleObject(handle: HANDLE, ms: DWORD) -> DWORD;
+        fn GetExitCodeProcess(handle: HANDLE, exit_code: *mut DWORD) -> BOOL;
+        fn CloseHandle(handle: HANDLE) -> BOOL;
+    }
+
+    let exe = std::env::current_exe().map_err(|e| format!("{e}"))?;
+    let exe_wide: Vec<u16> = exe
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let op_wide: Vec<u16> = "runas\0".encode_utf16().collect();
+    let params = join_command_line(args);
+    let params_wide: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
+
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as DWORD,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        hwnd: std::ptr::null_mut(),
+        lpVerb: op_wide.as_ptr(),
+        lpFile: exe_wide.as_ptr(),
+        lpParameters: params_wide.as_ptr(),
+        lpDirectory: std::ptr::null(),
+        nShow: 1, // SW_SHOWNORMAL
+        hInstApp: std::ptr::null_mut(),
+        lpIDList: std::ptr::null_mut(),
+        lpClass: std::ptr::null(),
+        hkeyClass: std::ptr::null_mut(),
+        dwHotKey: 0,
+        hIcon: std::ptr::null_mut(),
+        hProcess: std::ptr::null_mut(),
+    };
+
+    unsafe {
+        if ShellExecuteExW(&mut info) == 0 {
+            return Err(format!(
+                "ShellExecuteExW runas failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if info.hProcess.is_null() {
+            return Err("elevated installer process handle was null".to_string());
+        }
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut exit_code: DWORD = 1;
+        let ok = GetExitCodeProcess(info.hProcess, &mut exit_code);
+        CloseHandle(info.hProcess);
+        if ok == 0 {
+            return Err(format!(
+                "could not read installer exit code: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(exit_code)
     }
 }
 

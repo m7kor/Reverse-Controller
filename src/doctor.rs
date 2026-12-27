@@ -112,10 +112,10 @@ fn check_config(b: &mut Builder, path: &Path, loaded: Result<Config, String>) ->
     }
     let risky = crate::config::risky_elevated_combos(&config.bindings);
     if !risky.is_empty() {
-        let mode = if config.allow_risky_elevated_combos {
-            "ALLOWED by allow_risky_elevated_combos=true"
+        let mode = if crate::platform::elevated_risky_combos_allowed() {
+            "ALLOWED by admin HKLM policy or --allow-risky-elevated-combos"
         } else {
-            "blocked while elevated (opt in under Advance)"
+            "blocked while elevated (config.json ignored; requires admin HKLM policy or CLI flag)"
         };
         b.warn(format!(
             "System-shell shortcuts in writable config.json ({mode}): {}",

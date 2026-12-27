@@ -618,7 +618,11 @@ impl SettingsApp {
     /// background app wrote) without saving the rest of the pending edits.
     fn persist_now(&mut self, edit: impl Fn(&mut Config)) -> Result<(), String> {
         let mut latest = if self.config_path.exists() {
-            Config::try_load(&self.config_path)?
+            let (cfg, notes) = Config::try_load_sanitized(&self.config_path)?;
+            for note in &notes {
+                crate::platform::log_debug(&format!("[gui] {note}"));
+            }
+            cfg
         } else {
             Config::default()
         };
@@ -691,8 +695,13 @@ impl SettingsApp {
             return false;
         }
         let latest = if self.config_path.exists() {
-            match Config::try_load(&self.config_path) {
-                Ok(config) => config,
+            match Config::try_load_sanitized(&self.config_path) {
+                Ok((config, notes)) => {
+                    for note in &notes {
+                        crate::platform::log_debug(&format!("[gui] {note}"));
+                    }
+                    config
+                }
                 Err(error) => {
                     self.fail("Save stopped", "توقف الحفظ", error);
                     return false;

@@ -83,30 +83,17 @@ impl Engine {
     /// gesture. Unlike letting the stick go, this does not snap.
     pub(super) fn cancel_window_gesture(&mut self) -> bool {
         fn restore(hwnd: usize, rect: (i32, i32, i32, i32)) {
-            unsafe {
-                #[link(name = "user32")]
-                extern "system" {
-                    fn SetWindowPos(
-                        hWnd: *mut std::ffi::c_void,
-                        after: *mut std::ffi::c_void,
-                        x: i32,
-                        y: i32,
-                        cx: i32,
-                        cy: i32,
-                        flags: u32,
-                    ) -> i32;
-                }
-                SetWindowPos(
-                    hwnd as _,
-                    std::ptr::null_mut(),
-                    rect.0,
-                    rect.1,
-                    rect.2.max(1),
-                    rect.3.max(1),
-                    0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */
-                        | 0x4000, /* SWP_ASYNCWINDOWPOS */
-                );
-            }
+            crate::win32::set_window_pos(
+                hwnd as _,
+                std::ptr::null_mut(),
+                rect.0,
+                rect.1,
+                rect.2.max(1),
+                rect.3.max(1),
+                crate::win32::SWP_NOZORDER
+                    | crate::win32::SWP_NOACTIVATE
+                    | crate::win32::SWP_ASYNCWINDOWPOS,
+            );
         }
 
         /// A window that was maximized when it was picked up has nothing to
@@ -403,17 +390,12 @@ impl Engine {
 
     /// Is this still a window that can be moved or resized?
     pub(super) fn window_is_live(hwnd: usize) -> bool {
-        unsafe {
-            #[link(name = "user32")]
-            extern "system" {
-                fn IsWindow(hWnd: *mut std::ffi::c_void) -> i32;
-                fn IsIconic(hWnd: *mut std::ffi::c_void) -> i32;
-                fn IsZoomed(hWnd: *mut std::ffi::c_void) -> i32;
-            }
-            // A window that became maximized mid-gesture would ignore the
-            // move/resize requests and keep the sync loop waiting forever.
-            IsWindow(hwnd as _) != 0 && IsIconic(hwnd as _) == 0 && IsZoomed(hwnd as _) == 0
-        }
+        let ptr = hwnd as *mut std::ffi::c_void;
+        // A window that became maximized mid-gesture would ignore the
+        // move/resize requests and keep the sync loop waiting forever.
+        crate::win32::is_window(ptr)
+            && !crate::win32::is_iconic(ptr)
+            && !crate::win32::is_zoomed(ptr)
     }
 
     /// Where the magnet puts a window edge, if it is holding.
@@ -572,7 +554,6 @@ impl Engine {
                     #[link(name = "user32")]
                     extern "system" {
                         fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
-                        fn IsZoomed(hWnd: *mut std::ffi::c_void) -> i32;
                         fn ShowWindowAsync(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
                         fn GetWindowRect(
                             hWnd: *mut std::ffi::c_void,
@@ -582,18 +563,9 @@ impl Engine {
                             hWnd: *mut std::ffi::c_void,
                             lpwndpl: *mut crate::altsnap::WINDOWPLACEMENT,
                         ) -> i32;
-                        fn SetWindowPos(
-                            hWnd: *mut std::ffi::c_void,
-                            hWndInsertAfter: *mut std::ffi::c_void,
-                            X: i32,
-                            Y: i32,
-                            cx: i32,
-                            cy: i32,
-                            uFlags: u32,
-                        ) -> i32;
                     }
                     SetForegroundWindow(hwnd);
-                    let zoomed = IsZoomed(hwnd) != 0;
+                    let zoomed = crate::win32::is_zoomed(hwnd);
                     let (win_x, win_y, win_w, win_h) = if zoomed {
                         let mut wp: crate::altsnap::WINDOWPLACEMENT = std::mem::zeroed();
                         wp.length = std::mem::size_of::<crate::altsnap::WINDOWPLACEMENT>() as u32;
@@ -616,14 +588,16 @@ impl Engine {
                         };
                         let x = pt.0 - (rw as f32 * ratio_x).round() as i32;
                         let y = (pt.1 - 20).max(wa_y);
-                        SetWindowPos(
+                        crate::win32::set_window_pos(
                             hwnd,
                             std::ptr::null_mut(),
                             x,
                             y,
                             rw,
                             rh,
-                            0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */ | 0x4000, /* SWP_ASYNCWINDOWPOS */
+                            crate::win32::SWP_NOZORDER
+                                | crate::win32::SWP_NOACTIVATE
+                                | crate::win32::SWP_ASYNCWINDOWPOS,
                         );
                         (x, y, rw, rh)
                     } else {
@@ -808,31 +782,20 @@ impl Engine {
             return;
         }
 
-        unsafe {
-            #[link(name = "user32")]
-            extern "system" {
-                fn SetWindowPos(
-                    hWnd: *mut std::ffi::c_void,
-                    hWndInsertAfter: *mut std::ffi::c_void,
-                    X: i32,
-                    Y: i32,
-                    cx: i32,
-                    cy: i32,
-                    uFlags: u32,
-                ) -> i32;
-            }
-            SetWindowPos(
-                state.hwnd as _,
-                std::ptr::null_mut(),
-                display_x,
-                display_y,
-                0,
-                0,
-                0x0001 /* SWP_NOSIZE */ | 0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */ | 0x4000, /* SWP_ASYNCWINDOWPOS */
-            );
-            state.sync.asked = (display_x, display_y, state.width, state.height);
-            state.sync.asked_once = true;
-        }
+        crate::win32::set_window_pos(
+            state.hwnd as _,
+            std::ptr::null_mut(),
+            display_x,
+            display_y,
+            0,
+            0,
+            crate::win32::SWP_NOSIZE
+                | crate::win32::SWP_NOZORDER
+                | crate::win32::SWP_NOACTIVATE
+                | crate::win32::SWP_ASYNCWINDOWPOS,
+        );
+        state.sync.asked = (display_x, display_y, state.width, state.height);
+        state.sync.asked_once = true;
     }
 
     /// Say which side a resize grabbed, and how to grow or shrink it.
@@ -950,7 +913,6 @@ impl Engine {
                 #[link(name = "user32")]
                 extern "system" {
                     fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
-                    fn IsZoomed(hWnd: *mut std::ffi::c_void) -> i32;
                     fn ShowWindowAsync(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
                     fn GetWindowPlacement(
                         hWnd: *mut std::ffi::c_void,
@@ -962,7 +924,7 @@ impl Engine {
                     ) -> i32;
                 }
                 SetForegroundWindow(hwnd);
-                let zoomed = IsZoomed(hwnd) != 0;
+                let zoomed = crate::win32::is_zoomed(hwnd);
                 let rect_now = if zoomed {
                     let mut wp: crate::altsnap::WINDOWPLACEMENT = std::mem::zeroed();
                     wp.length = std::mem::size_of::<crate::altsnap::WINDOWPLACEMENT>() as u32;
@@ -1211,30 +1173,18 @@ impl Engine {
             return;
         }
 
-        unsafe {
-            #[link(name = "user32")]
-            extern "system" {
-                fn SetWindowPos(
-                    hWnd: *mut std::ffi::c_void,
-                    hWndInsertAfter: *mut std::ffi::c_void,
-                    X: i32,
-                    Y: i32,
-                    cx: i32,
-                    cy: i32,
-                    uFlags: u32,
-                ) -> i32;
-            }
-            SetWindowPos(
-                state.hwnd as _,
-                std::ptr::null_mut(),
-                display_x,
-                display_y,
-                display_w,
-                display_h,
-                0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */ | 0x4000, /* SWP_ASYNCWINDOWPOS */
-            );
-            state.sync.asked = (display_x, display_y, display_w, display_h);
-            state.sync.asked_once = true;
-        }
+        crate::win32::set_window_pos(
+            state.hwnd as _,
+            std::ptr::null_mut(),
+            display_x,
+            display_y,
+            display_w,
+            display_h,
+            crate::win32::SWP_NOZORDER
+                | crate::win32::SWP_NOACTIVATE
+                | crate::win32::SWP_ASYNCWINDOWPOS,
+        );
+        state.sync.asked = (display_x, display_y, display_w, display_h);
+        state.sync.asked_once = true;
     }
 }
