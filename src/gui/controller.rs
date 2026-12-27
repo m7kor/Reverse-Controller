@@ -57,10 +57,11 @@ impl SettingsApp {
                         ui.label(egui::RichText::new(how).color(C_DIM));
                     });
                 }
-                ui.label(egui::RichText::new(t(
+                ui.label(egui::RichText::new(t_wrapped(
                 "An Xbox-type pad is used first when several are connected. Vibration and battery level are available on Xbox-type pads only.",
                 "عند توصيل أكثر من يد تُستخدم يد Xbox أولاً. الاهتزاز ومستوى البطارية متاحان في أيادي Xbox فقط.",
                 lang,
+                64,
             )).small().color(C_DIM));
             },
         );

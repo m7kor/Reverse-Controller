@@ -46,10 +46,11 @@ pub struct MouseSettings {
     /// speed-up curve: AltSnap is about precision, cruise is about pace.
     #[serde(default = "d_precision_zone", alias = "altsnap_zone")]
     pub precision_zone: f32,
-    /// Enable AltSnap. Disabled by default so stick deflection provides full, responsive speed across modern displays.
-    #[serde(default)]
-    pub altsnap_enabled: bool,
-    /// Speed multiplier applied inside the AltSnap ring. The reference uses
+    /// Enable fine movement in the outer deflection ring. Disabled by default so
+    /// stick deflection provides full, responsive speed across modern displays.
+    #[serde(default, alias = "altsnap_enabled")]
+    pub precision_enabled: bool,
+    /// Speed multiplier applied inside the fine-movement ring. The reference uses
     /// 55 against a base of 68 — roughly 0.8×.
     #[serde(default = "d_precision_speed", alias = "altsnap_speed")]
     pub precision_speed: f32,
@@ -127,7 +128,7 @@ impl Default for MouseSettings {
             max_zone: d_max_zone(),
             diagonal_range: d_diagonal_range(),
             precision_zone: d_precision_zone(),
-            altsnap_enabled: false,
+            precision_enabled: false,
             precision_speed: d_precision_speed(),
             scroll_four_way: true,
             scroll_flip_y: false,
@@ -1511,9 +1512,11 @@ mod tests {
 
     #[test]
     fn legacy_altsnap_zone_and_speed_aliases_still_load() {
-        let cfg: Config =
-            serde_json::from_str(r#"{"mouse": {"altsnap_zone": 18000.0, "altsnap_speed": 0.4}}"#)
-                .expect("legacy mouse precision fields must deserialize");
+        let cfg: Config = serde_json::from_str(
+            r#"{"mouse": {"altsnap_enabled": true, "altsnap_zone": 18000.0, "altsnap_speed": 0.4}}"#,
+        )
+        .expect("legacy mouse precision fields must deserialize");
+        assert!(cfg.mouse.precision_enabled);
         assert_eq!(cfg.mouse.precision_zone, 18000.0);
         assert_eq!(cfg.mouse.precision_speed, 0.4);
         assert!(cfg.validate().is_ok());

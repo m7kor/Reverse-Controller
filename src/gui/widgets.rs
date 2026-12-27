@@ -40,7 +40,7 @@ pub(super) fn stick_curve_graph(
         (0.0, dead, C_BAD),
         (cruise, max_zone, C_INFO),
         (
-            if mouse.altsnap_enabled {
+            if mouse.precision_enabled {
                 fine
             } else {
                 max_zone
@@ -77,7 +77,7 @@ pub(super) fn stick_curve_graph(
         (cruise, C_INFO),
         (max_zone, C_ACCENT),
         (
-            if mouse.altsnap_enabled {
+            if mouse.precision_enabled {
                 fine
             } else {
                 max_zone

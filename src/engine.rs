@@ -336,7 +336,7 @@ fn recently_used(
 /// `precision_zone` — so engaging precision mode never causes a jump in pointer speed,
 /// and it eases down to `precision_speed` at full deflection.
 fn altsnap_factor(mag: f32, m: &crate::config::MouseSettings) -> f32 {
-    if !m.altsnap_enabled || m.precision_zone <= 0.0 {
+    if !m.precision_enabled || m.precision_zone <= 0.0 {
         return 1.0;
     }
     let z = m.precision_zone.min(32767.0);

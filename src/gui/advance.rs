@@ -199,10 +199,10 @@ impl SettingsApp {
                             lang,
                         ),
                         |ui| {
-                            toggle(ui, &mut m.altsnap_enabled);
+                            toggle(ui, &mut m.precision_enabled);
                         },
                     );
-                    if m.altsnap_enabled {
+                    if m.precision_enabled {
                         row(
                             ui,
                             lang,
@@ -811,10 +811,11 @@ impl SettingsApp {
                         "اختصار لوحة المفاتيح للتشغيل/الإيقاف",
                         lang,
                     ),
-                    &t(
+                    &t_wrapped(
                         "For example Ctrl+Alt+F8 (must include Ctrl, Alt, Shift, or Win); empty turns it off",
                         "مثل Ctrl+Alt+F8 (يجب تضمين Ctrl أو Alt أو Shift أو Win)؛ اتركه فارغاً لإيقافه",
                         lang,
+                        48,
                     ),
                     |ui| {
                         if ui

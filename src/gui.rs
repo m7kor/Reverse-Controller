@@ -80,6 +80,15 @@ fn t(en: &str, ar_str: &str, lang: GuiLang) -> String {
     }
 }
 
+/// Localized string helper for longer paragraphs that wrap across lines.
+/// Wraps Arabic text in logical order before reshaping and BiDi reordering each line.
+fn t_wrapped(en: &str, ar_str: &str, lang: GuiLang, max_chars: usize) -> String {
+    match lang {
+        GuiLang::En => en.to_string(),
+        GuiLang::Ar => crate::arabic::reshape_ar_wrapped(ar_str, max_chars),
+    }
+}
+
 /// Keep settings changed by the background process while this window was open.
 /// A whole binding array is one edit; nested settings objects merge by field.
 fn merge_edits(

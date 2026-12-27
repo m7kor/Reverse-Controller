@@ -299,10 +299,11 @@ impl SettingsApp {
                         && matches!(input, Input::LeftShoulder | Input::RightShoulder)
                     {
                         ui.label(
-                            egui::RichText::new(t(
+                            egui::RichText::new(t_wrapped(
                                 "Note: holding LB + RB together opens Window mode; quick single taps still run this action.",
                                 "ملاحظة: الضغط على LB + RB معاً يفتح وضع النوافذ؛ النقرة الفردية السريعة تبقى تشغّل هذه الوظيفة.",
                                 lang,
+                                56,
                             ))
                             .size(11.0)
                             .color(C_WARN),
@@ -1031,8 +1032,8 @@ impl SettingsApp {
     pub(super) fn page_buttons_compact(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         card(ui, lang, &t("Window mode", "وضع النوافذ", lang),
-            &t("Hold LB + RB: right stick moves, left stick resizes, A pin, B close, X roll up, Y transparency, Start maximize/restore, D-pad snap or maximize/minimize",
-               "اضغط LB + RB معاً: العصا اليمنى للتحريك، واليسرى لتغيير الحجم، وA للتثبيت، وB للإغلاق، وX للطي، وY للشفافية، وStart للتكبير/الاستعادة، والأسهم للمحاذاة أو التكبير/التصغير", lang), |_| {});
+            &t_wrapped("Hold LB + RB: right stick moves, left stick resizes, A pin, B close, X roll up, Y transparency, Start maximize/restore, D-pad snap or maximize/minimize",
+               "اضغط LB + RB معاً: العصا اليمنى للتحريك، واليسرى لتغيير الحجم، وA للتثبيت، وB للإغلاق، وX للطي، وY للشفافية، وStart للتكبير/الاستعادة، والأسهم للمحاذاة أو التكبير/التصغير", lang, 64), |_| {});
         let conflicts = crate::config::binding_conflicts(&self.working.bindings);
         if !conflicts.is_empty() {
             let second = modifier_prefix(&self.working.bindings);

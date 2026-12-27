@@ -1475,7 +1475,7 @@ mod tests {
         let mut m = ms();
         m.speed = 60.0;
         m.acceleration = 0.0;
-        m.altsnap_enabled = false; // keep the per-frame step constant
+        m.precision_enabled = false; // keep the per-frame step constant
         let dt = 1.0 / 125.0;
         let mut accel = 0.0;
         let mut cruise = 0.0;
@@ -1626,7 +1626,7 @@ mod tests {
     #[test]
     fn altsnap_is_continuous_at_its_zone() {
         let mut m = ms();
-        m.altsnap_enabled = true;
+        m.precision_enabled = true;
         m.precision_speed = 0.35;
         let z = m.precision_zone;
         let below = altsnap_factor(z - 100.0, &m);
@@ -1645,7 +1645,7 @@ mod tests {
     #[test]
     fn altsnap_never_speeds_the_pointer_up() {
         let mut m = ms();
-        m.altsnap_enabled = true;
+        m.precision_enabled = true;
         m.precision_speed = 0.35;
         let mut prev = f32::INFINITY;
         for mag in (0..=32767).step_by(500) {
@@ -1666,7 +1666,7 @@ mod tests {
     #[test]
     fn altsnap_reaches_its_floor_at_full_deflection() {
         let mut m = ms();
-        m.altsnap_enabled = true;
+        m.precision_enabled = true;
         m.precision_speed = 0.35;
         let full = altsnap_factor(32767.0, &m);
         assert!(
@@ -1679,7 +1679,7 @@ mod tests {
     #[test]
     fn altsnap_can_be_switched_off() {
         let mut m = ms();
-        m.altsnap_enabled = false;
+        m.precision_enabled = false;
         assert_eq!(altsnap_factor(32767.0, &m), 1.0);
     }
 
@@ -2093,5 +2093,61 @@ mod auto_reload_regressions {
             .digital
             .iter()
             .all(|d| !(d.def.input == Input::LeftShoulder && d.is_down)));
+    }
+
+    #[test]
+    fn staggered_back_then_start_toggles_and_clears_gates() {
+        let mut cfg = Config {
+            disable_in_fullscreen: false,
+            ..Config::default()
+        };
+        cfg.controller.haptic_feedback = false;
+        let mut e = Engine::new(w32::XInputApi::load().unwrap(), cfg);
+        for entry in &mut e.digital {
+            if entry.def.input == Input::Start && entry.def.modifier.is_none() {
+                entry.def.action = Action::DoNothing;
+            }
+        }
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_BACK,
+            ..Default::default()
+        }));
+        e.update(0.0, 0.008);
+        assert!(e.is_enabled());
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_BACK | B_START,
+            ..Default::default()
+        }));
+        e.update(0.016, 0.008);
+        assert!(!e.is_enabled());
+        assert_eq!(e.back_start_gate.pending, 0);
+        assert_eq!(e.bumper_gate.pending, 0);
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
+        e.update(0.032, 0.008);
+        assert!(e
+            .digital
+            .iter()
+            .all(|d| !(d.def.input == Input::Start && d.is_down)));
+
+        // Toggle back ON with staggered Start then Back.
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_START,
+            ..Default::default()
+        }));
+        e.update(0.048, 0.008);
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_START | B_BACK,
+            ..Default::default()
+        }));
+        e.update(0.064, 0.008);
+        assert!(e.is_enabled());
+        assert_eq!(e.back_start_gate.pending, 0);
+        assert_eq!(e.bumper_gate.pending, 0);
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
+        e.update(0.080, 0.008);
+        assert!(e
+            .digital
+            .iter()
+            .all(|d| !(d.def.input == Input::Start && d.is_down)));
     }
 }

@@ -45,7 +45,6 @@ pub fn reshape_ar(text: &str) -> String {
 /// **before** reshaping and BiDi reordering each line independently.
 /// This prevents wrapped paragraphs from showing the end of a sentence on
 /// the first line and the start on the second.
-#[allow(dead_code)]
 pub fn reshape_ar_wrapped(text: &str, max_chars: usize) -> String {
     let limit = max_chars.max(1);
     let mut visual_lines = Vec::new();
@@ -112,5 +111,13 @@ mod tests {
         // the first word belongs on line 1 and the last word on the final line.
         assert!(lines[0].contains(&reshape_line("هذا")));
         assert!(lines.last().unwrap().contains(&reshape_line("للتجربة")));
+    }
+
+    #[test]
+    fn wrapped_mixed_arabic_keeps_latin_token_intact() {
+        let res = reshape_ar_wrapped("اضغط LB + RB معاً لفتح وضع النوافذ ثم حرّك العصا اليمنى", 28);
+        let lines: Vec<&str> = res.split('\n').collect();
+        assert!(lines.len() >= 2);
+        assert!(lines[0].contains("LB + RB"), "got line 0: {:?}", lines[0]);
     }
 }
