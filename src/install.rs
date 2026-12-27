@@ -1095,6 +1095,14 @@ fn restore_staged_uninstall(staged: &[(PathBuf, PathBuf)]) -> Vec<String> {
     failures
 }
 
+fn elevated_uninstall_args(quiet: bool) -> Vec<String> {
+    if quiet {
+        vec!["--uninstall".to_string(), "--quiet".to_string()]
+    } else {
+        vec!["--uninstall".to_string()]
+    }
+}
+
 pub fn uninstall_command(quiet: bool) {
     if !quiet {
         let answer = message(
@@ -1107,7 +1115,7 @@ pub fn uninstall_command(quiet: bool) {
         }
     }
     if !crate::platform::is_elevated() {
-        let args = vec!["--uninstall".to_string(), "--quiet".to_string()];
+        let args = elevated_uninstall_args(quiet);
         if let Err(error) = crate::platform::relaunch_elevated(&args) {
             if !quiet {
                 message(
@@ -1249,6 +1257,15 @@ pub fn uninstall_command(quiet: bool) {
 mod tests {
     use super::*;
     use windows::Win32::System::Com::STGM_READ;
+
+    #[test]
+    fn uninstall_elevation_preserves_quiet_flag_only_when_requested() {
+        assert_eq!(elevated_uninstall_args(false), vec!["--uninstall"]);
+        assert_eq!(
+            elevated_uninstall_args(true),
+            vec!["--uninstall", "--quiet"]
+        );
+    }
 
     #[test]
     fn uninstall_staging_preserves_the_entire_executable_until_commit() {
