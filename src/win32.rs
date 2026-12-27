@@ -855,6 +855,28 @@ pub fn is_iconic(hwnd: *mut std::ffi::c_void) -> bool {
     unsafe { IsIconic(hwnd) != 0 }
 }
 
+/// Shared `user32::GetWindowRect` wrapper returning `(left, top, right, bottom)`.
+pub fn get_window_rect(hwnd: *mut std::ffi::c_void) -> Option<(i32, i32, i32, i32)> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct RawRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut RawRect) -> i32;
+    }
+    let mut rect = RawRect::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+        None
+    } else {
+        Some((rect.left, rect.top, rect.right, rect.bottom))
+    }
+}
+
 /// Shared `user32::GetWindowThreadProcessId` wrapper returning `(thread_id, pid)`.
 pub fn get_window_thread_process_id(hwnd: *mut std::ffi::c_void) -> (u32, u32) {
     #[link(name = "user32")]

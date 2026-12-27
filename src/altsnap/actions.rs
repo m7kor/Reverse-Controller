@@ -104,9 +104,16 @@ pub fn toggle_roll_up(root: HWND) {
         let map = rolled_map.get_or_insert_with(HashMap::new);
         prune_dead_windows(map);
 
-        let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(root, &mut rect) == 0 || rect.right <= rect.left || rect.bottom <= rect.top
-        {
+        let Some((left, top, right, bottom)) = crate::win32::get_window_rect(root) else {
+            return;
+        };
+        let rect = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        if rect.right <= rect.left || rect.bottom <= rect.top {
             return;
         }
         let orig_h = map.get(&id).copied();
@@ -309,18 +316,25 @@ pub fn restore_modified_windows() {
         if !window_alive(root) {
             continue;
         }
-        unsafe {
-            let mut rect: RECT = std::mem::zeroed();
-            if GetWindowRect(root, &mut rect) != 0 && rect.right > rect.left {
-                let _ = SetWindowPos(
-                    root,
-                    std::ptr::null_mut(),
-                    rect.left,
-                    rect.top,
-                    rect.right - rect.left,
-                    orig_h,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | window_pos_async_flag(root),
-                );
+        if let Some((left, top, right, bottom)) = crate::win32::get_window_rect(root) {
+            let rect = RECT {
+                left,
+                top,
+                right,
+                bottom,
+            };
+            if rect.right > rect.left {
+                let _ = unsafe {
+                    SetWindowPos(
+                        root,
+                        std::ptr::null_mut(),
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        orig_h,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | window_pos_async_flag(root),
+                    )
+                };
             }
         }
     }

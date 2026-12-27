@@ -420,12 +420,8 @@ pub fn cursor_is_inside_overlay() -> bool {
         if under == ov || GetAncestor(under, GA_ROOT) == ov || GetParent(under) == ov {
             return true;
         }
-        let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(ov, &mut rect) != 0 {
-            return pt.x >= rect.left
-                && pt.x <= rect.right
-                && pt.y >= rect.top
-                && pt.y <= rect.bottom;
+        if let Some((left, top, right, bottom)) = crate::win32::get_window_rect(ov) {
+            return pt.x >= left && pt.x <= right && pt.y >= top && pt.y <= bottom;
         }
         false
     }
@@ -916,7 +912,6 @@ extern "system" {
 #[link(name = "user32")]
 extern "system" {
     fn GetForegroundWindow() -> HWND;
-    fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
     fn MonitorFromWindow(hwnd: HWND, flags: DWORD) -> *mut c_void;
     fn GetMonitorInfoW(mon: *mut c_void, info: *mut MONITORINFO) -> BOOL;
     fn GetSystemMetrics(index: i32) -> i32;
@@ -1433,10 +1428,11 @@ pub fn cursor_to_next_monitor() {
 /// monitor when no window has focus).
 pub fn center_cursor_on_foreground() {
     let fg = foreground_hwnd();
-    let mut rc: RECT = unsafe { std::mem::zeroed() };
-    if fg != 0 && fg != overlay_hwnd() && unsafe { GetWindowRect(fg as HWND, &mut rc) } != 0 {
-        crate::win32::set_cursor_pos((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
-        return;
+    if fg != 0 && fg != overlay_hwnd() {
+        if let Some((left, top, right, bottom)) = crate::win32::get_window_rect(fg as HWND) {
+            crate::win32::set_cursor_pos((left + right) / 2, (top + bottom) / 2);
+            return;
+        }
     }
     let (ax, ay, aw, ah) = work_area_active();
     crate::win32::set_cursor_pos(ax + aw / 2, ay + ah / 2);
@@ -1989,10 +1985,15 @@ pub fn is_fullscreen() -> bool {
             }
         }
 
-        let mut rc: RECT = std::mem::zeroed();
-        if GetWindowRect(w, &mut rc) == 0 {
+        let Some((left, top, right, bottom)) = crate::win32::get_window_rect(w) else {
             return false;
-        }
+        };
+        let rc = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
         // MONITOR_DEFAULTTONEAREST
         let mon = MonitorFromWindow(w, 2);
         if mon.is_null() {

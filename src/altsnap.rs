@@ -105,6 +105,7 @@ extern "system" {
     fn GetWindowLongPtrW(hWnd: HWND, nIndex: i32) -> isize;
     fn SetWindowLongPtrW(hWnd: HWND, nIndex: i32, dwNewLong: isize) -> isize;
     fn SetLayeredWindowAttributes(hwnd: HWND, crKey: u32, bAlpha: u8, dwFlags: u32) -> BOOL;
+    #[cfg(test)]
     fn GetWindowRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
     fn SetWindowPos(
         hWnd: HWND,
@@ -489,15 +490,21 @@ fn window_rect_for_drag(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
     unsafe {
         let rect = if IsZoomed(hwnd) != 0 {
             normal_window_rect(hwnd).or_else(|| {
-                let mut current = RECT::default();
-                (GetWindowRect(hwnd, &mut current) != 0).then_some(current)
+                crate::win32::get_window_rect(hwnd).map(|(left, top, right, bottom)| RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                })
             })?
         } else {
-            let mut current = RECT::default();
-            if GetWindowRect(hwnd, &mut current) == 0 {
-                return None;
+            let (left, top, right, bottom) = crate::win32::get_window_rect(hwnd)?;
+            RECT {
+                left,
+                top,
+                right,
+                bottom,
             }
-            current
         };
         (rect.right > rect.left && rect.bottom > rect.top).then_some((
             rect.left,
@@ -650,12 +657,15 @@ pub fn get_window_frame_rect(root: HWND) -> Option<RECT> {
             &mut rect as *mut _ as *mut c_void,
             std::mem::size_of::<RECT>() as DWORD,
         );
-        if (hr == 0 && (rect.right > rect.left) && (rect.bottom > rect.top))
-            || GetWindowRect(root, &mut rect) != 0
-        {
+        if hr == 0 && (rect.right > rect.left) && (rect.bottom > rect.top) {
             Some(rect)
         } else {
-            None
+            crate::win32::get_window_rect(root).map(|(left, top, right, bottom)| RECT {
+                left,
+                top,
+                right,
+                bottom,
+            })
         }
     }
 }
@@ -709,22 +719,27 @@ pub fn window_borders(root: HWND) -> (i32, i32, i32, i32) {
     if root.is_null() {
         return (0, 0, 0, 0);
     }
-    unsafe {
-        let mut outer: RECT = std::mem::zeroed();
-        if GetWindowRect(root, &mut outer) == 0 {
-            return (0, 0, 0, 0);
-        }
-        let frame = match get_window_frame_rect(root) {
-            Some(frame) => frame,
+    let (outer_left, outer_top, outer_right, outer_bottom) =
+        match crate::win32::get_window_rect(root) {
+            Some(outer) => outer,
             None => return (0, 0, 0, 0),
         };
-        (
-            (frame.left - outer.left).max(0),
-            (frame.top - outer.top).max(0),
-            (outer.right - frame.right).max(0),
-            (outer.bottom - frame.bottom).max(0),
-        )
-    }
+    let outer = RECT {
+        left: outer_left,
+        top: outer_top,
+        right: outer_right,
+        bottom: outer_bottom,
+    };
+    let frame = match get_window_frame_rect(root) {
+        Some(frame) => frame,
+        None => return (0, 0, 0, 0),
+    };
+    (
+        (frame.left - outer.left).max(0),
+        (frame.top - outer.top).max(0),
+        (outer.right - frame.right).max(0),
+        (outer.bottom - frame.bottom).max(0),
+    )
 }
 
 /// Get valid top-level window at screen coordinates `pt`, ignoring desktop and taskbars.
@@ -1139,8 +1154,14 @@ pub fn snap_window(root: HWND, quad: SnapQuadrant) {
         return;
     }
     unsafe {
-        let mut rect: RECT = std::mem::zeroed();
-        GetWindowRect(root, &mut rect);
+        let rect = crate::win32::get_window_rect(root)
+            .map(|(left, top, right, bottom)| RECT {
+                left,
+                top,
+                right,
+                bottom,
+            })
+            .unwrap_or_default();
         let cx = if rect.right > rect.left {
             (rect.left + rect.right) / 2
         } else {
@@ -1358,11 +1379,20 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                     );
                     (x, y, rw, rh, true)
                 } else {
-                    let mut r: RECT = std::mem::zeroed();
-                    if GetWindowRect(hwnd, &mut r) == 0 || r.right <= r.left || r.bottom <= r.top {
+                    let Some((left, top, right, bottom)) = crate::win32::get_window_rect(hwnd)
+                    else {
                         // Do not swallow a physical click or start a drag
                         // from fabricated (0,0) geometry when a foreign
                         // window refuses or disappears during hit-testing.
+                        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+                    };
+                    let r = RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    };
+                    if r.right <= r.left || r.bottom <= r.top {
                         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
                     }
                     (
@@ -1422,8 +1452,13 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
             if let Some(hwnd) = get_window_at(pt) {
                 crate::win32::set_foreground_window(hwnd);
                 let was_zoomed = IsZoomed(hwnd) != 0;
-                let mut rect: RECT = std::mem::zeroed();
-                if GetWindowRect(hwnd, &mut rect) != 0 {
+                if let Some((left, top, right, bottom)) = crate::win32::get_window_rect(hwnd) {
+                    let mut rect = RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    };
                     if was_zoomed {
                         let Some(restored) = normal_window_rect(hwnd) else {
                             return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);

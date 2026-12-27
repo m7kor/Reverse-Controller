@@ -286,25 +286,8 @@ impl Engine {
 
     /// Where a window is now, as (left, top, width, height).
     pub(super) fn window_rect_of(hwnd: usize) -> Option<(i32, i32, i32, i32)> {
-        unsafe {
-            #[link(name = "user32")]
-            extern "system" {
-                fn GetWindowRect(
-                    hWnd: *mut std::ffi::c_void,
-                    lpRect: *mut crate::altsnap::RECT,
-                ) -> i32;
-            }
-            let mut rect = crate::altsnap::RECT::default();
-            if GetWindowRect(hwnd as _, &mut rect) == 0 {
-                return None;
-            }
-            Some((
-                rect.left,
-                rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-            ))
-        }
+        let (left, top, right, bottom) = crate::win32::get_window_rect(hwnd as _)?;
+        Some((left, top, right - left, bottom - top))
     }
 
     /// The window an action was aimed at by the caller, if it is still alive.
@@ -554,10 +537,6 @@ impl Engine {
                     #[link(name = "user32")]
                     extern "system" {
                         fn ShowWindowAsync(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
-                        fn GetWindowRect(
-                            hWnd: *mut std::ffi::c_void,
-                            lpRect: *mut crate::altsnap::RECT,
-                        ) -> i32;
                         fn GetWindowPlacement(
                             hWnd: *mut std::ffi::c_void,
                             lpwndpl: *mut crate::altsnap::WINDOWPLACEMENT,
@@ -600,16 +579,11 @@ impl Engine {
                         );
                         (x, y, rw, rh)
                     } else {
-                        let mut rect = crate::altsnap::RECT::default();
-                        if GetWindowRect(hwnd, &mut rect) == 0 {
+                        let Some((left, top, right, bottom)) = crate::win32::get_window_rect(hwnd)
+                        else {
                             return;
-                        }
-                        (
-                            rect.left,
-                            rect.top,
-                            rect.right - rect.left,
-                            rect.bottom - rect.top,
-                        )
+                        };
+                        (left, top, right - left, bottom - top)
                     };
 
                     let display_timing = crate::platform::WindowDisplayTiming::new(hwnd as usize);
@@ -916,10 +890,6 @@ impl Engine {
                         hWnd: *mut std::ffi::c_void,
                         lpwndpl: *mut crate::altsnap::WINDOWPLACEMENT,
                     ) -> i32;
-                    fn GetWindowRect(
-                        hWnd: *mut std::ffi::c_void,
-                        lpRect: *mut crate::altsnap::RECT,
-                    ) -> i32;
                 }
                 crate::win32::set_foreground_window(hwnd);
                 let zoomed = crate::win32::is_zoomed(hwnd);
@@ -941,29 +911,20 @@ impl Engine {
                     match normal {
                         Some(n) => n,
                         None => {
-                            let mut rect = crate::altsnap::RECT::default();
-                            if GetWindowRect(hwnd, &mut rect) == 0 {
+                            let Some((left, top, right, bottom)) =
+                                crate::win32::get_window_rect(hwnd)
+                            else {
                                 return;
-                            }
-                            (
-                                rect.left,
-                                rect.top,
-                                rect.right - rect.left,
-                                rect.bottom - rect.top,
-                            )
+                            };
+                            (left, top, right - left, bottom - top)
                         }
                     }
                 } else {
-                    let mut rect = crate::altsnap::RECT::default();
-                    if GetWindowRect(hwnd, &mut rect) == 0 {
+                    let Some((left, top, right, bottom)) = crate::win32::get_window_rect(hwnd)
+                    else {
                         return;
-                    }
-                    (
-                        rect.left,
-                        rect.top,
-                        rect.right - rect.left,
-                        rect.bottom - rect.top,
-                    )
+                    };
+                    (left, top, right - left, bottom - top)
                 };
                 let borders = crate::altsnap::window_borders(hwnd);
                 let (wa_x, wa_y, wa_w, wa_h) = crate::platform::work_area_at(
