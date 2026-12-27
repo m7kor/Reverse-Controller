@@ -539,6 +539,7 @@ pub struct Engine {
     vk_nav: Option<Arc<Mutex<VkNav>>>,
     // Navigation-mode edge/repeat state.
     nav_active: bool,
+    nav_last_raise: f64,
     nav_prev_buttons: u16,
     nav_suppress_buttons: u16,
     nav_was_moving: bool,
@@ -857,6 +858,7 @@ impl Engine {
             vk_visible: None,
             vk_nav: None,
             nav_active: false,
+            nav_last_raise: 0.0,
             nav_prev_buttons: 0,
             nav_suppress_buttons: 0,
             nav_was_moving: false,

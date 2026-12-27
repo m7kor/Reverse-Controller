@@ -21,7 +21,13 @@ impl Engine {
         radial: bool,
     ) {
         #[cfg(feature = "gui")]
-        crate::platform::bring_to_top(crate::vkeyboard::WINDOW_TITLE);
+        {
+            let now_raise = crate::steady_seconds();
+            if self.nav_last_raise == 0.0 || now_raise - self.nav_last_raise >= 0.25 {
+                self.nav_last_raise = now_raise;
+                crate::platform::bring_to_top(crate::vkeyboard::WINDOW_TITLE);
+            }
+        }
 
         let b = gp.wButtons;
         let newly = b & !self.nav_prev_buttons;

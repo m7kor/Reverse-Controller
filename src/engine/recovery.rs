@@ -27,6 +27,7 @@ impl Engine {
     /// must not act again until they are released.
     pub(super) fn reset_nav_state(&mut self, suppress: u16) {
         self.nav_active = false;
+        self.nav_last_raise = 0.0;
         self.nav_grid_active = false;
         self.nav_prev_buttons = 0;
         self.nav_suppress_buttons = suppress;
