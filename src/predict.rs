@@ -584,6 +584,7 @@ struct MemoryState {
     /// disappears, the user cleared their words from Settings.
     file_known: bool,
     reset_revision: Vec<u8>,
+    last_reset_check: Option<std::time::Instant>,
     unsaved: u32,
 }
 
@@ -597,6 +598,18 @@ fn refresh_reset(st: &mut MemoryState) {
         st.file_known = false;
         st.reset_revision = revision;
     }
+    st.last_reset_check = Some(std::time::Instant::now());
+}
+
+fn refresh_reset_cached(st: &mut MemoryState) {
+    const CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+    if st
+        .last_reset_check
+        .is_some_and(|at| at.elapsed() < CHECK_INTERVAL)
+    {
+        return;
+    }
+    refresh_reset(st);
 }
 
 /// Load remembered words from `path` and start learning.
@@ -625,6 +638,7 @@ pub fn init_learning(path: PathBuf) {
             path,
             file_known,
             reset_revision,
+            last_reset_check: Some(std::time::Instant::now()),
             unsaved: 0,
         });
     }
@@ -736,7 +750,7 @@ fn learned_matches(prefix: &str, is_arabic: bool, max: usize) -> Vec<String> {
         .ok()
         .and_then(|mut g| {
             let st = g.as_mut()?;
-            refresh_reset(st);
+            refresh_reset_cached(st);
             Some(st.memory.matches(prefix, is_arabic, max))
         })
         .unwrap_or_default()
@@ -926,6 +940,7 @@ mod audit_regressions {
             file_known: false,
             unsaved: 2,
             reset_revision: Vec::new(),
+            last_reset_check: None,
         };
         forget_all(&path).unwrap();
         refresh_reset(&mut state);
