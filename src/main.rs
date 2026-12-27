@@ -141,71 +141,31 @@ fn should_auto_elevate(
         && can_elevate_same_user
 }
 
-fn main() {
-    // Restrict dynamic DLL loading to System32 so a planted DLL next to a
-    // portable executable (e.g. in Downloads) cannot be loaded as administrator.
-    unsafe {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
-        }
-        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
-        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
-    }
-    // Before anything can create a window: the window-management code needs
-    // the cursor position and the window rectangles to be in the same units.
-    platform::set_dpi_awareness();
-    std::panic::set_hook(Box::new(|info| {
-        let msg = format!("[PANIC] {info}");
-        platform::log_debug(&msg);
-        eprintln!("{msg}");
-        // Release builds abort right after this hook; let go of anything the
-        // app was holding so no key or button stays stuck system-wide.
-        platform::release_stuck_input();
-        altsnap::restore_modified_windows();
-        if platform::navigation_changed_here() {
-            platform::restore_windows_gamepad_navigation();
-        }
-    }));
-    platform::attach_to_interactive_desktop();
-    set_timer_resolution(1);
-    unsafe {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GetConsoleWindow() -> *mut std::ffi::c_void;
-            fn GetConsoleProcessList(process_list: *mut u32, count: u32) -> u32;
-            fn SetErrorMode(uMode: u32) -> u32;
-        }
-        // SEM_FAILCRITICALERRORS (0x0001) | SEM_NOGPFAULTERRORBOX (0x0002) | SEM_NOOPENFILEERRORBOX (0x8000)
-        SetErrorMode(0x0001 | 0x0002 | 0x8000);
-        #[link(name = "user32")]
-        extern "system" {
-            fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd: i32) -> i32;
-        }
-        let console = GetConsoleWindow();
-        if !console.is_null() {
-            // Hide a console created just for us, but never the terminal the
-            // user launched us from: a shared console has other processes
-            // attached (cmd, PowerShell, Windows Terminal).
-            let mut pids = [0u32; 8];
-            let attached = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32);
-            if attached == 1 {
-                ShowWindow(console, 0); // SW_HIDE
-            }
-        }
-    }
-    let elevated = platform::is_elevated();
-    let elevated_wrong_user = elevated && file_security::is_different_user_than_session();
-    if elevated_wrong_user {
-        let msg = "[main] WARNING: running elevated under a different account than the signed-in session user; skipping user-scoped config migration, saves, and autostart updates";
-        platform::log_debug(msg);
-        eprintln!("{msg}");
-    }
-    platform::log_debug(&format!(
-        "[main] Starting Reverse Controller PID={} elevated={elevated}",
-        std::process::id()
-    ));
-    let args: Vec<String> = std::env::args().skip(1).collect();
+struct CliOptions {
+    config_path: std::path::PathBuf,
+    write_default: bool,
+    print_default: bool,
+    status_only: bool,
+    validate_config: bool,
+    doctor: bool,
+    stdin_exit: bool,
+    #[cfg(feature = "gui")]
+    demo_kb: bool,
+    #[cfg(feature = "gui")]
+    demo_kb_ar: bool,
+    open_standalone_settings: bool,
+    #[cfg(feature = "gui")]
+    settings_page: Option<String>,
+    trace_pad: bool,
+    no_elevate: bool,
+    from_autostart: bool,
+    wait_for_instance: bool,
+    install_now: bool,
+    uninstall_now: bool,
+    inject_pad: Option<(i16, i16, i16, i16, u16)>,
+}
+
+fn parse_cli_args(args: &[String], elevated_wrong_user: bool) -> Option<CliOptions> {
     let mut config_path = default_config_path();
     let mut write_default = false;
     let mut print_default = false;
@@ -236,7 +196,7 @@ fn main() {
         match args[i].as_str() {
             "--help" | "-h" => {
                 print_usage();
-                return;
+                return None;
             }
             "--write-notices" => {
                 let Some(directory) = args.get(i + 1) else {
@@ -247,7 +207,7 @@ fn main() {
                     eprintln!("{error}");
                     std::process::exit(1);
                 }
-                return;
+                return None;
             }
             "--write-default" => write_default = true,
             "--print-default" => print_default = true,
@@ -261,7 +221,7 @@ fn main() {
                     println!("caret_active = {}", platform::caret_active());
                     std::thread::sleep(Duration::from_millis(200));
                 }
-                return;
+                return None;
             }
             #[cfg(feature = "gui")]
             "--demo-kb" => demo_kb = true,
@@ -366,7 +326,7 @@ fn main() {
                     eprintln!("[main] Usage: ReverseController.exe --import-amgp <input.amgp>");
                     std::process::exit(2);
                 }
-                return;
+                return None;
             }
             "--convert" | "--convert-amgp" => {
                 i += 1;
@@ -396,7 +356,7 @@ fn main() {
                     eprintln!("[converter] Usage: ReverseController.exe --convert <input.amgp> [output.json/ccp]");
                     std::process::exit(2);
                 }
-                return;
+                return None;
             }
             "--config" => {
                 i += 1;
@@ -431,13 +391,13 @@ fn main() {
                     if let Err(e) = platform::relaunch_elevated(&remaining) {
                         eprintln!("[main] Elevation request failed: {e}");
                     }
-                    return;
+                    return None;
                 }
             }
             "--install-task" => {
                 if elevated_wrong_user {
                     eprintln!("[main] refusing to update logon entries while elevated under a different account than the signed-in session user");
-                    return;
+                    return None;
                 }
                 if let Ok(exe) = std::env::current_exe() {
                     match platform::sync_autostart(
@@ -449,7 +409,7 @@ fn main() {
                         Err(e) => eprintln!("[main] Failed to update logon entries: {e}"),
                     }
                 }
-                return;
+                return None;
             }
             other => eprintln!("[main] ignoring unknown arg: {other}"),
         }
@@ -458,11 +418,11 @@ fn main() {
 
     if uninstall_now {
         install::uninstall_command(quiet);
-        return;
+        return None;
     }
     if install_now {
         install::install_command();
-        return;
+        return None;
     }
 
     // Automatic Administrator elevation: if not elevated, relaunch elevated via UAC immediately!
@@ -474,7 +434,7 @@ fn main() {
                 std::process::exit(2);
             }
         }
-        return;
+        return None;
     }
     if doctor {
         let report = doctor::run(&config_path);
@@ -485,6 +445,123 @@ fn main() {
         }
         std::process::exit(if report.problems == 0 { 0 } else { 1 });
     }
+
+    Some(CliOptions {
+        config_path,
+        write_default,
+        print_default,
+        status_only,
+        validate_config,
+        doctor,
+        stdin_exit,
+        #[cfg(feature = "gui")]
+        demo_kb,
+        #[cfg(feature = "gui")]
+        demo_kb_ar,
+        open_standalone_settings,
+        #[cfg(feature = "gui")]
+        settings_page,
+        trace_pad,
+        no_elevate,
+        from_autostart,
+        wait_for_instance,
+        install_now,
+        uninstall_now,
+        inject_pad,
+    })
+}
+
+fn main() {
+    // Restrict dynamic DLL loading to System32 so a planted DLL next to a
+    // portable executable (e.g. in Downloads) cannot be loaded as administrator.
+    unsafe {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+        }
+        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    // Before anything can create a window: the window-management code needs
+    // the cursor position and the window rectangles to be in the same units.
+    platform::set_dpi_awareness();
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("[PANIC] {info}");
+        platform::log_debug(&msg);
+        eprintln!("{msg}");
+        // Release builds abort right after this hook; let go of anything the
+        // app was holding so no key or button stays stuck system-wide.
+        platform::release_stuck_input();
+        altsnap::restore_modified_windows();
+        if platform::navigation_changed_here() {
+            platform::restore_windows_gamepad_navigation();
+        }
+    }));
+    platform::attach_to_interactive_desktop();
+    set_timer_resolution(1);
+    unsafe {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetConsoleWindow() -> *mut std::ffi::c_void;
+            fn GetConsoleProcessList(process_list: *mut u32, count: u32) -> u32;
+            fn SetErrorMode(uMode: u32) -> u32;
+        }
+        // SEM_FAILCRITICALERRORS (0x0001) | SEM_NOGPFAULTERRORBOX (0x0002) | SEM_NOOPENFILEERRORBOX (0x8000)
+        SetErrorMode(0x0001 | 0x0002 | 0x8000);
+        #[link(name = "user32")]
+        extern "system" {
+            fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd: i32) -> i32;
+        }
+        let console = GetConsoleWindow();
+        if !console.is_null() {
+            // Hide a console created just for us, but never the terminal the
+            // user launched us from: a shared console has other processes
+            // attached (cmd, PowerShell, Windows Terminal).
+            let mut pids = [0u32; 8];
+            let attached = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32);
+            if attached == 1 {
+                ShowWindow(console, 0); // SW_HIDE
+            }
+        }
+    }
+    let elevated = platform::is_elevated();
+    let elevated_wrong_user = elevated && file_security::is_different_user_than_session();
+    if elevated_wrong_user {
+        let msg = "[main] WARNING: running elevated under a different account than the signed-in session user; skipping user-scoped config migration, saves, and autostart updates";
+        platform::log_debug(msg);
+        eprintln!("{msg}");
+    }
+    platform::log_debug(&format!(
+        "[main] Starting Reverse Controller PID={} elevated={elevated}",
+        std::process::id()
+    ));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cli) = parse_cli_args(&args, elevated_wrong_user) else {
+        return;
+    };
+    let CliOptions {
+        mut config_path,
+        write_default,
+        print_default,
+        status_only,
+        validate_config,
+        doctor,
+        stdin_exit,
+        #[cfg(feature = "gui")]
+        demo_kb,
+        #[cfg(feature = "gui")]
+        demo_kb_ar,
+        open_standalone_settings,
+        #[cfg(feature = "gui")]
+        settings_page,
+        trace_pad,
+        no_elevate,
+        from_autostart,
+        wait_for_instance,
+        install_now,
+        uninstall_now,
+        inject_pad,
+    } = cli;
     let is_cli_helper = status_only || print_default || write_default;
     // A downloaded copy started by hand offers to install itself (once; the
     // answer "no" is remembered). Asked before elevation, so the installed
@@ -864,88 +941,11 @@ fn main() {
             e.set_vk_handle(f.clone());
         }
         if !demo_kb {
-            // The overlay opens when the user clicks into a text box, with
-            // the controller only, and is dismissed when the
-            // user presses B or L3.
-            let f2 = f.clone();
-            let run2 = running.clone();
-            let eng2 = engine.clone();
-            let join = std::thread::spawn(move || {
-                // Text-box detection uses accessibility (COM) queries here,
-                // away from the input thread.
-                platform::com_init_thread();
-                let mut opened_at: Option<Instant> = None;
-                while run2.load(Ordering::Relaxed) {
-                    let (enabled, fullscreen_paused) = eng2
-                        .lock()
-                        .map(|e| {
-                            (
-                                e.config().vk_auto_show && e.config().enabled,
-                                e.fullscreen_paused(),
-                            )
-                        })
-                        .unwrap_or((false, false));
-                    if !enabled || fullscreen_paused {
-                        platform::discard_pending_text_click();
-                        opened_at = None;
-                        if fullscreen_paused && f2.load(Ordering::SeqCst) {
-                            vkeyboard::hide_keyboard(&f2);
-                        }
-                    } else {
-                        // Read this first: the physical-button check below
-                        // clears it when a real mouse is down, and a
-                        // controller click in the same tick must not be lost
-                        // because of it.
-                        let is_ctrl = platform::last_click_was_controller();
-                        let is_dragging = platform::is_controller_dragging();
-                        let lbutton_down = platform::is_controller_lbutton_down();
-
-                        let is_vis = f2.load(Ordering::SeqCst);
-                        if is_vis {
-                            // If user clicked outside with their physical mouse, dismiss the on-screen keyboard.
-                            // - Immunity guard: Must have been opened for at least 800ms so the opening click cannot self-dismiss.
-                            // - Outside guard: Cursor must not be over the virtual keyboard overlay itself.
-                            // - Physical mouse guard: Handled inside is_physical_mouse_button_down() which ignores controller clicks.
-                            let immunity_passed = opened_at
-                                .map(|t| t.elapsed() >= Duration::from_millis(800))
-                                .unwrap_or(false);
-                            let outside_overlay = !platform::cursor_is_inside_overlay();
-                            if immunity_passed
-                                && outside_overlay
-                                && platform::is_physical_mouse_button_down()
-                            {
-                                vkeyboard::hide_keyboard(&f2);
-                                opened_at = None;
-                            }
-                        } else {
-                            opened_at = None;
-                        }
-
-                        let immediate = platform::take_text_click();
-                        // The keyboard is only shown when it is not already
-                        // up: showing and hiding it in the same tick would
-                        // make it flicker and leave the user unable to put
-                        // it away.
-                        if should_auto_show_keyboard(
-                            is_vis,
-                            is_ctrl && immediate,
-                            is_dragging,
-                            lbutton_down,
-                        ) && eng2.lock().is_ok_and(|e| {
-                            e.config().enabled && e.config().vk_auto_show && !e.fullscreen_paused()
-                        }) {
-                            crate::platform::log_debug(
-                                "[main] Text click detected -> surfacing virtual keyboard",
-                            );
-                            vkeyboard::show_keyboard(&f2);
-                            opened_at = Some(Instant::now());
-                        }
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                platform::com_uninit_thread();
-            });
-            text_watcher_join = Some(join);
+            text_watcher_join = Some(spawn_text_click_watcher(
+                f.clone(),
+                running.clone(),
+                engine.clone(),
+            ));
         }
     }
 
@@ -965,25 +965,7 @@ fn main() {
     // --- System-wide hotkey: toggle input remapping on/off ---
     // Re-registered by the config watcher whenever Settings changes it.
     if !demo_or_test {
-        let hotkey = engine
-            .lock()
-            .map(|e| e.config().toggle_hotkey.clone())
-            .unwrap_or_default();
-        platform::set_hotkey(crate::config::parse_hotkey(&hotkey));
-        let hk_engine = engine.clone();
-        let hk_running = running.clone();
-        std::thread::spawn(move || {
-            while hk_running.load(Ordering::Relaxed) {
-                if platform::take_hotkey() {
-                    let now = hk_engine
-                        .lock()
-                        .map(|mut e| e.toggle_enabled())
-                        .unwrap_or(false);
-                    println!("[main] hotkey -> input {}", if now { "ON" } else { "OFF" });
-                }
-                std::thread::sleep(Duration::from_millis(40));
-            }
-        });
+        spawn_hotkey_listener(engine.clone(), running.clone());
     }
 
     // --- Engine thread: fixed-rate poll loop (~125 Hz) ---
@@ -1203,6 +1185,103 @@ fn main() {
     }
     set_timer_resolution(0);
     std::process::exit(0);
+}
+
+#[cfg(feature = "gui")]
+fn spawn_text_click_watcher(
+    f2: Arc<AtomicBool>,
+    run2: Arc<AtomicBool>,
+    eng2: Arc<Mutex<Engine>>,
+) -> std::thread::JoinHandle<()> {
+    // The overlay opens when the user clicks into a text box with the
+    // controller only, and is dismissed when the user presses B or L3.
+    std::thread::spawn(move || {
+        // Text-box detection uses accessibility (COM) queries here,
+        // away from the input thread.
+        platform::com_init_thread();
+        let mut opened_at: Option<Instant> = None;
+        while run2.load(Ordering::Relaxed) {
+            let (enabled, fullscreen_paused) = eng2
+                .lock()
+                .map(|e| {
+                    (
+                        e.config().vk_auto_show && e.config().enabled,
+                        e.fullscreen_paused(),
+                    )
+                })
+                .unwrap_or((false, false));
+            if !enabled || fullscreen_paused {
+                platform::discard_pending_text_click();
+                opened_at = None;
+                if fullscreen_paused && f2.load(Ordering::SeqCst) {
+                    vkeyboard::hide_keyboard(&f2);
+                }
+            } else {
+                // Read this first: the physical-button check below clears it
+                // when a real mouse is down, and a controller click in the
+                // same tick must not be lost because of it.
+                let is_ctrl = platform::last_click_was_controller();
+                let is_dragging = platform::is_controller_dragging();
+                let lbutton_down = platform::is_controller_lbutton_down();
+
+                let is_vis = f2.load(Ordering::SeqCst);
+                if is_vis {
+                    // Dismiss on physical outside click after 800ms immunity.
+                    let immunity_passed = opened_at
+                        .map(|t| t.elapsed() >= Duration::from_millis(800))
+                        .unwrap_or(false);
+                    let outside_overlay = !platform::cursor_is_inside_overlay();
+                    if immunity_passed
+                        && outside_overlay
+                        && platform::is_physical_mouse_button_down()
+                    {
+                        vkeyboard::hide_keyboard(&f2);
+                        opened_at = None;
+                    }
+                } else {
+                    opened_at = None;
+                }
+
+                let immediate = platform::take_text_click();
+                if should_auto_show_keyboard(
+                    is_vis,
+                    is_ctrl && immediate,
+                    is_dragging,
+                    lbutton_down,
+                ) && eng2.lock().is_ok_and(|e| {
+                    e.config().enabled && e.config().vk_auto_show && !e.fullscreen_paused()
+                }) {
+                    crate::platform::log_debug(
+                        "[main] Text click detected -> surfacing virtual keyboard",
+                    );
+                    vkeyboard::show_keyboard(&f2);
+                    opened_at = Some(Instant::now());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        platform::com_uninit_thread();
+    })
+}
+
+fn spawn_hotkey_listener(engine: Arc<Mutex<Engine>>, running: Arc<AtomicBool>) {
+    let hotkey = engine
+        .lock()
+        .map(|e| e.config().toggle_hotkey.clone())
+        .unwrap_or_default();
+    platform::set_hotkey(crate::config::parse_hotkey(&hotkey));
+    std::thread::spawn(move || {
+        while running.load(Ordering::Relaxed) {
+            if platform::take_hotkey() {
+                let now = engine
+                    .lock()
+                    .map(|mut e| e.toggle_enabled())
+                    .unwrap_or(false);
+                println!("[main] hotkey -> input {}", if now { "ON" } else { "OFF" });
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    });
 }
 
 fn spawn_status_publisher(
