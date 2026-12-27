@@ -10,11 +10,100 @@ use crate::keys::Key;
 use crate::mouse::MouseButton;
 use std::path::Path;
 
-/// Parse an `.amgp` file and generate a corresponding `Config`.
-pub fn load_amgp_file(path: &Path) -> Result<Config, String> {
+/// Stick and pointer values explicitly present in an `.amgp` profile.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AmgpStickOverrides {
+    pub left_stick_dead_zone: Option<u16>,
+    pub right_stick_dead_zone: Option<u16>,
+    pub speed: Option<f32>,
+    pub speed_y: Option<f32>,
+    pub wheel_speed: Option<f32>,
+    pub wheel_speed_x: Option<f32>,
+    pub modifier_zone: Option<f32>,
+    pub max_zone: Option<f32>,
+    pub diagonal_range: Option<f32>,
+    pub scroll_four_way: Option<bool>,
+}
+
+impl AmgpStickOverrides {
+    pub fn any(&self) -> bool {
+        self.left_stick_dead_zone.is_some()
+            || self.right_stick_dead_zone.is_some()
+            || self.speed.is_some()
+            || self.speed_y.is_some()
+            || self.wheel_speed.is_some()
+            || self.wheel_speed_x.is_some()
+            || self.modifier_zone.is_some()
+            || self.max_zone.is_some()
+            || self.diagonal_range.is_some()
+            || self.scroll_four_way.is_some()
+    }
+
+    pub fn apply_to(&self, mouse: &mut MouseSettings, controller: &mut ControllerSettings) {
+        if let Some(v) = self.left_stick_dead_zone {
+            controller.left_stick_dead_zone = v;
+        }
+        if let Some(v) = self.right_stick_dead_zone {
+            controller.right_stick_dead_zone = v;
+        }
+        if let Some(v) = self.speed {
+            mouse.speed = v;
+        }
+        if let Some(v) = self.speed_y {
+            mouse.speed_y = v;
+        }
+        if let Some(v) = self.wheel_speed {
+            mouse.wheel_speed = v;
+        }
+        if let Some(v) = self.wheel_speed_x {
+            mouse.wheel_speed_x = v;
+        }
+        if let Some(v) = self.modifier_zone {
+            mouse.modifier_zone = v;
+        }
+        if let Some(v) = self.max_zone {
+            mouse.max_zone = v;
+        }
+        if let Some(v) = self.diagonal_range {
+            mouse.diagonal_range = v;
+        }
+        if let Some(v) = self.scroll_four_way {
+            mouse.scroll_four_way = v;
+        }
+    }
+}
+
+/// Parsed `.amgp` data alongside the explicit stick overrides and skipped items.
+#[derive(Clone, Debug)]
+pub struct AmgpImportReport {
+    pub config: Config,
+    pub sticks: AmgpStickOverrides,
+    pub skipped: Vec<String>,
+}
+
+/// Merge an imported `.amgp` profile into an existing config, keeping all
+/// unrelated preferences (including `disable_in_fullscreen`, hotkeys,
+/// exceptions, and GUI settings) intact.
+pub fn merge_amgp_import(existing: &Config, imported: &AmgpImportReport) -> Config {
+    let mut merged = existing.clone();
+    merged.bindings = imported.config.bindings.clone();
+    imported
+        .sticks
+        .apply_to(&mut merged.mouse, &mut merged.controller);
+    merged
+}
+
+/// Parse an `.amgp` file and return both the generated `Config` and a report
+/// describing imported stick overrides and anything that was skipped.
+pub fn load_amgp_file_with_report(path: &Path) -> Result<AmgpImportReport, String> {
     let text = crate::storage::read_to_string_bounded(path, 2 * 1024 * 1024)
         .map_err(|e| format!("Failed to read amgp file {}: {e}", path.display()))?;
-    parse_amgp_xml(&text)
+    parse_amgp_xml_with_report(&text)
+}
+
+/// Parse an `.amgp` file and generate a corresponding `Config`.
+pub fn load_amgp_file(path: &Path) -> Result<Config, String> {
+    load_amgp_file_with_report(path).map(|r| r.config)
 }
 
 /// Write a parsed `.amgp` profile out as a native JSON config.
@@ -30,6 +119,12 @@ pub fn convert_amgp_file(input: &Path, output: &Path) -> Result<(), String> {
 
 /// Convert AntiMicroX XML content to a `Config` struct.
 pub fn parse_amgp_xml(xml: &str) -> Result<Config, String> {
+    parse_amgp_xml_with_report(xml).map(|r| r.config)
+}
+
+/// Convert AntiMicroX XML content while recording explicit stick overrides and
+/// any unsupported elements or bindings that could not be imported.
+pub fn parse_amgp_xml_with_report(xml: &str) -> Result<AmgpImportReport, String> {
     const MAX_AMGP_BYTES: usize = 2 * 1024 * 1024;
     if xml.len() > MAX_AMGP_BYTES {
         return Err("AntiMicroX profile exceeds maximum supported size (2 MiB)".into());
@@ -43,25 +138,58 @@ pub fn parse_amgp_xml(xml: &str) -> Result<Config, String> {
     let mut bindings = Vec::new();
     let mut mouse = MouseSettings::default();
     let mut controller = ControllerSettings::default();
+    let mut sticks = AmgpStickOverrides::default();
+    let mut skipped = Vec::new();
 
     // 1. Extract sets
     let set1 = extract_set(xml, 1);
     let set2 = extract_set(xml, 2);
+    for extra_set in find_extra_set_indices(xml) {
+        skipped.push(format!("set {extra_set} (only sets 1 and 2 are imported)"));
+    }
 
     // 2. Parse Primary Set (Set 1 - Base mappings without modifier)
     if let Some(s1) = &set1 {
-        parse_set_buttons(s1, None, &mut bindings);
-        parse_set_dpads(s1, None, &mut bindings);
-        parse_set_triggers(s1, None, &mut bindings);
-        parse_set_sticks(s1, None, &mut bindings, &mut mouse, &mut controller);
+        parse_set_buttons(s1, None, &mut bindings, &mut skipped, "set 1");
+        parse_set_dpads(s1, None, &mut bindings, &mut skipped, "set 1");
+        parse_set_triggers(s1, None, &mut bindings, &mut skipped, "set 1");
+        parse_set_sticks(
+            s1,
+            None,
+            &mut bindings,
+            &mut mouse,
+            &mut controller,
+            &mut sticks,
+            &mut skipped,
+        );
     }
 
     // 3. Parse Secondary Set (Set 2 - Modified layer with Modifier::Back)
     if let Some(s2) = &set2 {
-        parse_set_buttons(s2, Some(Modifier::Back), &mut bindings);
-        parse_set_dpads(s2, Some(Modifier::Back), &mut bindings);
-        parse_set_triggers(s2, Some(Modifier::Back), &mut bindings);
-        // Note: sticks in secondary layer can also be parsed if custom
+        parse_set_buttons(
+            s2,
+            Some(Modifier::Back),
+            &mut bindings,
+            &mut skipped,
+            "set 2",
+        );
+        parse_set_dpads(
+            s2,
+            Some(Modifier::Back),
+            &mut bindings,
+            &mut skipped,
+            "set 2",
+        );
+        parse_set_triggers(
+            s2,
+            Some(Modifier::Back),
+            &mut bindings,
+            &mut skipped,
+            "set 2",
+        );
+        if s2.contains("<stick index=\"") {
+            skipped.push("set 2 stick mappings (not imported)".to_string());
+        }
     }
 
     // Always ensure Back button has Modifier::Back if Set 2 exists and Back was not explicitly mapped
@@ -84,15 +212,16 @@ pub fn parse_amgp_xml(xml: &str) -> Result<Config, String> {
     // Deterministic sort: modified bindings first (like default_profile)
     bindings.sort_by_key(|b| std::cmp::Reverse(b.modifier.is_some() as u8));
 
-    Ok(Config {
-        enabled: true,
-        disable_in_fullscreen: false,
-        autostart: false,
-        vk_auto_show: false,
+    let config = Config {
         mouse,
         controller,
         bindings,
         ..Config::default()
+    };
+    Ok(AmgpImportReport {
+        config,
+        sticks,
+        skipped,
     })
 }
 
@@ -143,6 +272,24 @@ fn strip_xml_comments_and_cdata(xml: &str) -> String {
     out
 }
 
+fn find_extra_set_indices(xml: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut cur = 0;
+    while let Some(pos) = xml[cur..].find("<set index=\"") {
+        let idx_start = cur + pos + "<set index=\"".len();
+        let Some(idx_end) = xml[idx_start..].find('"') else {
+            break;
+        };
+        if let Ok(idx) = xml[idx_start..idx_start + idx_end].parse::<u32>() {
+            if idx != 1 && idx != 2 && !out.contains(&idx) {
+                out.push(idx);
+            }
+        }
+        cur = idx_start + idx_end + 1;
+    }
+    out
+}
+
 fn extract_set(xml: &str, set_idx: u32) -> Option<String> {
     let target_prefix = format!("<set index=\"{}\"", set_idx);
     let start_pos = xml.find(&target_prefix)?;
@@ -151,7 +298,13 @@ fn extract_set(xml: &str, set_idx: u32) -> Option<String> {
     Some(xml[content_start..end_pos].to_string())
 }
 
-fn parse_set_buttons(set_xml: &str, modifier: Option<Modifier>, out: &mut Vec<PadBindingDef>) {
+fn parse_set_buttons(
+    set_xml: &str,
+    modifier: Option<Modifier>,
+    out: &mut Vec<PadBindingDef>,
+    skipped: &mut Vec<String>,
+    set_label: &str,
+) {
     let mut cur = 0;
     while let Some(btn_start) = set_xml[cur..].find("<button index=\"") {
         let abs_start = cur + btn_start;
@@ -200,7 +353,9 @@ fn parse_set_buttons(set_xml: &str, modifier: Option<Modifier>, out: &mut Vec<Pa
             }
 
             // If it has normal mouse or keyboard action, parse it first
-            if let Some(action) = parse_slots(block) {
+            if let Some(action) =
+                parse_slots(block, skipped, &format!("{set_label} button {btn_idx}"))
+            {
                 out.push(PadBindingDef {
                     input,
                     modifier,
@@ -218,11 +373,25 @@ fn parse_set_buttons(set_xml: &str, modifier: Option<Modifier>, out: &mut Vec<Pa
                 });
                 continue;
             }
+
+            if block.contains("<slot>") || block.contains("<setselect>") {
+                skipped.push(format!("{set_label} button {btn_idx} (unsupported action)"));
+            }
+        } else if block.contains("<slot>") || block.contains("<setselect>") {
+            skipped.push(format!(
+                "{set_label} button {btn_idx} (unsupported button index)"
+            ));
         }
     }
 }
 
-fn parse_set_dpads(set_xml: &str, modifier: Option<Modifier>, out: &mut Vec<PadBindingDef>) {
+fn parse_set_dpads(
+    set_xml: &str,
+    modifier: Option<Modifier>,
+    out: &mut Vec<PadBindingDef>,
+    skipped: &mut Vec<String>,
+    set_label: &str,
+) {
     let mut cur = 0;
     while let Some(start) = set_xml[cur..].find("<dpadbutton index=\"") {
         let abs_start = cur + start;
@@ -249,18 +418,32 @@ fn parse_set_dpads(set_xml: &str, modifier: Option<Modifier>, out: &mut Vec<PadB
         };
 
         if let Some(input) = input {
-            if let Some(action) = parse_slots(block) {
+            if let Some(action) =
+                parse_slots(block, skipped, &format!("{set_label} dpad {dpad_idx}"))
+            {
                 out.push(PadBindingDef {
                     input,
                     modifier,
                     action,
                 });
+            } else if block.contains("<slot>") {
+                skipped.push(format!("{set_label} dpad {dpad_idx} (unsupported action)"));
             }
+        } else if block.contains("<slot>") {
+            skipped.push(format!(
+                "{set_label} dpad {dpad_idx} (unsupported direction)"
+            ));
         }
     }
 }
 
-fn parse_set_triggers(set_xml: &str, modifier: Option<Modifier>, out: &mut Vec<PadBindingDef>) {
+fn parse_set_triggers(
+    set_xml: &str,
+    modifier: Option<Modifier>,
+    out: &mut Vec<PadBindingDef>,
+    skipped: &mut Vec<String>,
+    set_label: &str,
+) {
     let mut cur = 0;
     while let Some(start) = set_xml[cur..].find("<trigger index=\"") {
         let abs_start = cur + start;
@@ -286,13 +469,23 @@ fn parse_set_triggers(set_xml: &str, modifier: Option<Modifier>, out: &mut Vec<P
         };
 
         if let Some(input) = input {
-            if let Some(action) = parse_slots(block) {
+            if let Some(action) =
+                parse_slots(block, skipped, &format!("{set_label} trigger {trig_idx}"))
+            {
                 out.push(PadBindingDef {
                     input,
                     modifier,
                     action,
                 });
+            } else if block.contains("<slot>") {
+                skipped.push(format!(
+                    "{set_label} trigger {trig_idx} (unsupported action)"
+                ));
             }
+        } else if block.contains("<slot>") {
+            skipped.push(format!(
+                "{set_label} trigger {trig_idx} (unsupported trigger index)"
+            ));
         }
     }
 }
@@ -303,6 +496,8 @@ fn parse_set_sticks(
     out: &mut Vec<PadBindingDef>,
     mouse: &mut MouseSettings,
     controller: &mut ControllerSettings,
+    overrides: &mut AmgpStickOverrides,
+    skipped: &mut Vec<String>,
 ) {
     let mut cur = 0;
     while let Some(start) = set_xml[cur..].find("<stick index=\"") {
@@ -327,6 +522,7 @@ fn parse_set_sticks(
             // Left Stick
             if deadzone > 0 {
                 controller.left_stick_dead_zone = deadzone;
+                overrides.left_stick_dead_zone = Some(deadzone);
             }
             if block.contains("<mode>mousemovement</mode>")
                 || block.contains("<mousemode>cursor</mousemode>")
@@ -338,20 +534,27 @@ fn parse_set_sticks(
                 });
                 if let Some(sx) = extract_tag_u32(block, "mousespeedx") {
                     // AntiMicroX speed scale (~60-100) maps roughly to 500-800 px/s
-                    mouse.speed = (sx as f32 * 10.0).clamp(200.0, 2000.0);
+                    let val = (sx as f32 * 10.0).clamp(200.0, 2000.0);
+                    mouse.speed = val;
+                    overrides.speed = Some(val);
                 }
                 // AntiMicroX only exposes one speed scale, but the port supports
                 // independent horizontal and vertical rates. Mirror the single
                 // value into both so an imported profile keeps its feel.
                 if let Some(sy) = extract_tag_u32(block, "mousespeedy") {
-                    mouse.speed_y = (sy as f32 * 10.0).clamp(0.0, 4000.0);
+                    let val = (sy as f32 * 10.0).clamp(0.0, 4000.0);
+                    mouse.speed_y = val;
+                    overrides.speed_y = Some(val);
                 }
-                apply_shaping(block, mouse);
+                apply_shaping(block, mouse, overrides);
+            } else if block.contains("<slot>") {
+                skipped.push("set 1 stick 1 (only mouse movement is imported)".to_string());
             }
         } else if stick_idx == 2 {
             // Right Stick
             if deadzone > 0 {
                 controller.right_stick_dead_zone = deadzone;
+                overrides.right_stick_dead_zone = Some(deadzone);
             }
             if block.contains("mousebutton")
                 && (block.contains("Scroll") || block.contains("wheelspeed"))
@@ -362,19 +565,28 @@ fn parse_set_sticks(
                     action: Action::MouseScroll { flip_y: false },
                 });
                 if let Some(wy) = extract_tag_u32(block, "wheelspeedy") {
-                    mouse.wheel_speed = (wy as f32 * 400.0).clamp(1000.0, 10000.0);
+                    let val = (wy as f32 * 400.0).clamp(1000.0, 10000.0);
+                    mouse.wheel_speed = val;
+                    overrides.wheel_speed = Some(val);
                 }
                 if let Some(wx) = extract_tag_u32(block, "wheelspeedx") {
-                    mouse.wheel_speed_x = (wx as f32 * 400.0).clamp(0.0, 20000.0);
+                    let val = (wx as f32 * 400.0).clamp(0.0, 20000.0);
+                    mouse.wheel_speed_x = val;
+                    overrides.wheel_speed_x = Some(val);
                 }
-                apply_shaping(block, mouse);
+                apply_shaping(block, mouse, overrides);
             } else if block.contains("<mode>mousemovement</mode>") {
                 out.push(PadBindingDef {
                     input: Input::RightStick,
                     modifier,
                     action: Action::MouseMove { inverted: false },
                 });
+            } else if block.contains("<slot>") {
+                skipped
+                    .push("set 1 stick 2 (only scroll or mouse movement is imported)".to_string());
             }
+        } else {
+            skipped.push(format!("set 1 stick {stick_idx} (unsupported stick index)"));
         }
     }
 }
@@ -396,7 +608,7 @@ fn map_button_index(idx: u32) -> Option<Input> {
     }
 }
 
-fn parse_slots(block: &str) -> Option<Action> {
+fn parse_slots(block: &str, skipped: &mut Vec<String>, label: &str) -> Option<Action> {
     // 1. Check for mouse buttons
     if block.contains("<mode>mousebutton</mode>") {
         if let Some(code) = extract_slot_code(block, "mousebutton") {
@@ -406,7 +618,10 @@ fn parse_slots(block: &str) -> Option<Action> {
                 3 => MouseButton::Right,
                 4 => return Some(Action::MouseScroll { flip_y: false }),
                 5 => return Some(Action::MouseScroll { flip_y: false }),
-                _ => MouseButton::Left,
+                other => {
+                    skipped.push(format!("{label}: unsupported mouse button code {other}"));
+                    return None;
+                }
             };
             return Some(Action::MouseClick(mb));
         }
@@ -414,7 +629,7 @@ fn parse_slots(block: &str) -> Option<Action> {
 
     // 2. Check for keyboard keys
     if block.contains("<mode>keyboard</mode>") {
-        let keys = extract_all_keyboard_codes(block);
+        let keys = extract_all_keyboard_codes(block, skipped, label);
         if keys.len() == 1 {
             let key = keys[0];
             let repeat = matches!(
@@ -444,21 +659,32 @@ fn parse_slots(block: &str) -> Option<Action> {
 ///
 /// These come from the reference `v39 Smooth Native Scroll` profile and are
 /// what give the pointer its speed ramp and precision ring.
-fn apply_shaping(block: &str, mouse: &mut crate::config::MouseSettings) {
+fn apply_shaping(
+    block: &str,
+    mouse: &mut crate::config::MouseSettings,
+    overrides: &mut AmgpStickOverrides,
+) {
     if let Some(v) = extract_tag_u32(block, "modifierZone") {
-        mouse.modifier_zone = v as f32;
+        let val = v as f32;
+        mouse.modifier_zone = val;
+        overrides.modifier_zone = Some(val);
     }
     if let Some(v) = extract_tag_u32(block, "maxZone") {
-        mouse.max_zone = (v as f32).clamp(8000.0, 32767.0);
+        let val = (v as f32).clamp(8000.0, 32767.0);
+        mouse.max_zone = val;
+        overrides.max_zone = Some(val);
     }
     if let Some(v) = extract_tag_u32(block, "diagonalRange") {
         // The reference value (80) is a percentage of a 32767 rail, which here
         // would quantise most of the travel and mangle the direction of
         // anything but a deliberate 45-degree push.
-        mouse.diagonal_range = (v as f32 * 0.15).clamp(0.0, 100.0);
+        let val = (v as f32 * 0.15).clamp(0.0, 100.0);
+        mouse.diagonal_range = val;
+        overrides.diagonal_range = Some(val);
     }
     if block.contains("<mode>four-way</mode>") {
         mouse.scroll_four_way = true;
+        overrides.scroll_four_way = Some(true);
     }
 }
 
@@ -481,7 +707,7 @@ fn extract_slot_code(block: &str, mode: &str) -> Option<u32> {
     None
 }
 
-fn extract_all_keyboard_codes(block: &str) -> Vec<Key> {
+fn extract_all_keyboard_codes(block: &str, skipped: &mut Vec<String>, label: &str) -> Vec<Key> {
     let mut out = Vec::new();
     let mut cur = 0;
     while let Some(slot_start) = block[cur..].find("<slot>") {
@@ -497,6 +723,8 @@ fn extract_all_keyboard_codes(block: &str) -> Vec<Key> {
             if let Some(code_val) = extract_tag_hex_or_dec(slot_block, "code") {
                 if let Some(k) = map_antimicro_code_to_key(code_val) {
                     out.push(k);
+                } else {
+                    skipped.push(format!("{label}: unsupported key code {code_val:#x}"));
                 }
             }
         }
@@ -687,5 +915,61 @@ mod audit_regressions {
         let cfg = parse_amgp_xml(xml).unwrap();
         assert_eq!(cfg.bindings.len(), 1);
         assert_eq!(cfg.bindings[0].input, Input::B);
+    }
+
+    #[test]
+    fn amgp_import_preserves_fullscreen_protection_and_reports_skipped_items() {
+        let xml = r#"<gamecontroller><sets>
+            <set index="1">
+                <stick index="1">
+                    <deadZone>5000</deadZone>
+                    <mode>mousemovement</mode>
+                    <mousespeedx>70</mousespeedx>
+                </stick>
+                <button index="1"><slots><slot><code>65</code><mode>keyboard</mode></slot></slots></button>
+                <button index="2"><slots><slot><code>0x10000ff</code><mode>keyboard</mode></slot></slots></button>
+                <button index="99"><slots><slot><code>66</code><mode>keyboard</mode></slot></slots></button>
+            </set>
+            <set index="2">
+                <stick index="1"><deadZone>4000</deadZone></stick>
+            </set>
+            <set index="3"></set>
+        </sets></gamecontroller>"#;
+        let report = parse_amgp_xml_with_report(xml).unwrap();
+        assert!(
+            report.config.disable_in_fullscreen,
+            "AMGP import must not disable fullscreen game protection"
+        );
+        assert_eq!(report.sticks.left_stick_dead_zone, Some(5000));
+        assert_eq!(report.sticks.speed, Some(700.0));
+        assert!(report.sticks.wheel_speed.is_none());
+        assert!(report.skipped.iter().any(|s| s.contains("set 3")));
+        assert!(report.skipped.iter().any(|s| s.contains("set 2 stick")));
+        assert!(report.skipped.iter().any(|s| s.contains("button 99")));
+        assert!(report.skipped.iter().any(|s| s.contains("0x10000ff")));
+
+        let existing = Config {
+            disable_in_fullscreen: true,
+            autostart: true,
+            toggle_hotkey: "Ctrl+Alt+F8".into(),
+            mouse: MouseSettings {
+                wheel_speed: 4200.0,
+                ..MouseSettings::default()
+            },
+            controller: ControllerSettings {
+                right_stick_dead_zone: 9999,
+                ..ControllerSettings::default()
+            },
+            ..Config::default()
+        };
+        let merged = merge_amgp_import(&existing, &report);
+        assert!(merged.disable_in_fullscreen);
+        assert!(merged.autostart);
+        assert_eq!(merged.toggle_hotkey, "Ctrl+Alt+F8");
+        assert_eq!(merged.controller.left_stick_dead_zone, 5000);
+        assert_eq!(merged.controller.right_stick_dead_zone, 9999);
+        assert_eq!(merged.mouse.speed, 700.0);
+        assert_eq!(merged.mouse.wheel_speed, 4200.0);
+        assert_eq!(merged.bindings, report.config.bindings);
     }
 }

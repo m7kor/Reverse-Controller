@@ -254,19 +254,61 @@ fn main() {
                 i += 1;
                 if let Some(p) = args.get(i) {
                     let amgp_path = std::path::Path::new(p);
-                    match amgp::load_amgp_file(amgp_path) {
-                        Ok(cfg) => {
-                            if let Err(e) = cfg.save(&config_path) {
+                    match amgp::load_amgp_file_with_report(amgp_path) {
+                        Ok(report) => {
+                            let existing = if config_path.exists() {
+                                match Config::try_load(&config_path) {
+                                    Ok(cfg) => cfg,
+                                    Err(e) => {
+                                        eprintln!(
+                                            "[main] refusing to overwrite unreadable config {}: {e}",
+                                            config_path.display()
+                                        );
+                                        return;
+                                    }
+                                }
+                            } else {
+                                Config::default()
+                            };
+                            if config_path.exists() {
+                                let backup = config::backup_path(&config_path);
+                                match std::fs::read(&config_path)
+                                    .and_then(|bytes| storage::write_atomic(&backup, &bytes))
+                                {
+                                    Ok(()) => println!(
+                                        "[main] backed up existing config to {}",
+                                        backup.display()
+                                    ),
+                                    Err(e) => {
+                                        eprintln!(
+                                            "[main] failed to back up {} to {}: {e}",
+                                            config_path.display(),
+                                            backup.display()
+                                        );
+                                        return;
+                                    }
+                                }
+                            }
+                            let merged = amgp::merge_amgp_import(&existing, &report);
+                            if let Err(e) = merged.save(&config_path) {
                                 eprintln!(
                                     "[main] failed to save imported config to {}: {e}",
                                     config_path.display()
                                 );
                             } else {
                                 println!(
-                                    "[main] successfully imported {} and saved to {}",
+                                    "[main] merged {} binding(s) (stick settings updated: {}) from {} into {}",
+                                    report.config.bindings.len(),
+                                    report.sticks.any(),
                                     amgp_path.display(),
                                     config_path.display()
                                 );
+                                if !report.skipped.is_empty() {
+                                    println!("[main] skipped items not imported:");
+                                    for item in &report.skipped {
+                                        println!("  - {item}");
+                                    }
+                                }
                             }
                         }
                         Err(e) => eprintln!("[main] failed to parse {}: {e}", amgp_path.display()),
