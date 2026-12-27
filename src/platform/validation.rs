@@ -110,6 +110,40 @@ mod hotkey_tests {
     }
 
     #[test]
+    fn task_switcher_detection_recognizes_explorer_hosted_switchers() {
+        assert!(is_task_switcher_window(
+            Some("explorer.exe"),
+            "MultitaskingViewFrame",
+            ""
+        ));
+        assert!(is_task_switcher_window(
+            Some("Explorer.EXE"),
+            "TaskSwitcherWnd",
+            ""
+        ));
+        assert!(is_task_switcher_window(
+            Some("explorer.exe"),
+            "XamlExplorerHostIslandWindow",
+            "Task Switching"
+        ));
+        assert!(!is_task_switcher_window(
+            Some("explorer.exe"),
+            "CabinetWClass",
+            "Downloads"
+        ));
+        assert!(!is_task_switcher_window(
+            Some("explorer.exe"),
+            "Shell_TrayWnd",
+            ""
+        ));
+        assert!(!is_task_switcher_window(
+            Some("StartMenuExperienceHost.exe"),
+            "Windows.UI.Core.CoreWindow",
+            "Task View"
+        ));
+    }
+
+    #[test]
     fn shell_open_target_guard_rejects_explorer_switches_and_empty_targets() {
         assert!(safe_shell_open_target(
             "https://github.com/m7kor/Reverse-Controller"

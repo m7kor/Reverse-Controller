@@ -2180,52 +2180,62 @@ pub fn is_task_switcher_cached() -> bool {
     g.value
 }
 
+fn is_task_switcher_window(exe: Option<&str>, class_name: &str, title: &str) -> bool {
+    if matches!(
+        class_name,
+        "MultitaskingViewFrame" | "TaskSwitcherWnd" | "TaskSwitcherOverlayWnd"
+    ) {
+        return true;
+    }
+    if matches!(
+        exe.map(|s| s.to_ascii_lowercase()).as_deref(),
+        Some("startmenuexperiencehost.exe" | "searchhost.exe" | "shellexperiencehost.exe")
+    ) {
+        return false;
+    }
+    if matches!(
+        class_name,
+        "XamlExplorerHostIslandWindow" | "Windows.UI.Core.CoreWindow" | "ApplicationFrameWindow"
+    ) {
+        return title.contains("Task View")
+            || title.contains("Task Switching")
+            || title.contains("Switch to")
+            || title.contains("AltTab")
+            || title.contains("تبديل المهام");
+    }
+    false
+}
+
 fn compute_task_switcher() -> bool {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
             return false;
         }
-        if let Some(exe) = foreground_process_name() {
-            let lower = exe.to_lowercase();
-            if lower == "startmenuexperiencehost.exe"
-                || lower == "searchhost.exe"
-                || lower == "shellexperiencehost.exe"
-                || lower == "explorer.exe"
-            {
-                return false;
-            }
-        }
+        let exe = foreground_process_name();
         let mut class_buf = [0u16; 128];
         let len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
-        if len > 0 {
-            let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
-            if class_name == "MultitaskingViewFrame"
-                || class_name == "TaskSwitcherWnd"
-                || class_name == "TaskSwitcherOverlayWnd"
-            {
-                return true;
-            }
-            if class_name == "XamlExplorerHostIslandWindow"
-                || class_name == "Windows.UI.Core.CoreWindow"
-                || class_name == "ApplicationFrameWindow"
-            {
-                let mut title_buf = [0u16; 128];
-                let tlen = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
-                if tlen > 0 {
-                    let title = String::from_utf16_lossy(&title_buf[..tlen as usize]);
-                    if title.contains("Task View")
-                        || title.contains("Task Switching")
-                        || title.contains("Switch to")
-                        || title.contains("AltTab")
-                        || title.contains("تبديل المهام")
-                    {
-                        return true;
-                    }
-                }
-            }
+        if len <= 0 {
+            return false;
         }
-        false
+        let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
+        let title = if matches!(
+            class_name.as_str(),
+            "XamlExplorerHostIslandWindow"
+                | "Windows.UI.Core.CoreWindow"
+                | "ApplicationFrameWindow"
+        ) {
+            let mut title_buf = [0u16; 128];
+            let tlen = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+            if tlen > 0 {
+                String::from_utf16_lossy(&title_buf[..tlen as usize])
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        is_task_switcher_window(exe.as_deref(), &class_name, &title)
     }
 }
 
