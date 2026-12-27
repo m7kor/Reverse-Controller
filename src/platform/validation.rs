@@ -6,6 +6,7 @@ use super::*;
 mod hotkey_tests {
     use super::*;
 
+    #[cfg(feature = "gui")]
     #[test]
     fn logical_points_convert_to_pixels_without_moving_anything_at_96_dpi() {
         // At 96 DPI the two units are the same, so nothing moves.
@@ -243,6 +244,7 @@ mod hotkey_tests {
         assert!(!take_hotkey(), "second read must report nothing");
     }
 
+    #[cfg(feature = "gui")]
     #[test]
     fn text_click_defers_consumption_while_lbutton_down() {
         use std::sync::atomic::Ordering;
@@ -255,6 +257,7 @@ mod hotkey_tests {
         CONTROLLER_LBUTTON_DOWN.store(false, Ordering::SeqCst);
     }
 
+    #[cfg(feature = "gui")]
     #[test]
     fn drag_cancels_text_click() {
         use std::sync::atomic::Ordering;
@@ -265,6 +268,7 @@ mod hotkey_tests {
         IS_DRAGGING.store(false, Ordering::SeqCst);
     }
 
+    #[cfg(feature = "gui")]
     #[test]
     fn uia_text_check_smoke_test() {
         com_init_thread();
@@ -272,6 +276,7 @@ mod hotkey_tests {
         let _ = check_uia_text(pt);
     }
 
+    #[cfg(feature = "gui")]
     #[test]
     fn test_point_is_text_field_ibeam_fallback() {
         assert!(!point_is_text_field(POINT { x: -9999, y: -9999 }, false));

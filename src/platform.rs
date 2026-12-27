@@ -7,11 +7,14 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "gui")]
 mod overlay;
 mod registry;
-#[cfg(test)]
+#[cfg(all(test, feature = "gui"))]
 use overlay::to_physical;
+#[cfg(feature = "gui")]
 pub use overlay::*;
+#[cfg(feature = "gui")]
 use overlay::{find_target_hwnd, DwmSetWindowAttribute};
 pub use registry::*;
 #[cfg(test)]
@@ -63,8 +66,10 @@ extern "system" {
     fn UnregisterHotKey(hwnd: HWND, id: i32) -> BOOL;
     fn PostThreadMessageW(idThread: DWORD, msg: u32, wParam: WPARAM, lParam: LPARAM) -> BOOL;
     fn PeekMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32, remove: u32) -> BOOL;
+    #[cfg(feature = "gui")]
     fn WindowFromPoint(point: POINT) -> HWND;
     fn GetClassNameW(hwnd: HWND, buf: *mut u16, max: i32) -> i32;
+    #[cfg(feature = "gui")]
     fn GetAsyncKeyState(vk: i32) -> i16;
 }
 
@@ -77,6 +82,7 @@ pub const MOD_CONTROL: u32 = 1 << 1;
 pub const MOD_MENU: u32 = 1 << 2;
 pub const MOD_WIN: u32 = 1 << 3;
 
+#[cfg(feature = "gui")]
 pub const VK_LBUTTON: u32 = 0x01;
 
 /// Set when the configured hotkey fires, so the main loop can act on it.
@@ -197,6 +203,7 @@ pub fn set_hotkey(chord: Option<(u32, u32)>) {
 ///
 /// A click on one of these is a click into a text field, so there is no
 /// need to ask the accessibility API.
+#[cfg(feature = "gui")]
 const EDIT_CLASSES: &[&str] = &[
     "Edit",
     "TEdit",
@@ -219,6 +226,7 @@ const EDIT_CLASSES: &[&str] = &[
 /// classic Notepad class is the frame around the edit control, so a click
 /// on either of them says nothing on its own. These fall through to the
 /// accessibility checks, which look at what is actually under the pointer.
+#[cfg(feature = "gui")]
 const EDIT_CONTAINER_CLASSES: &[&str] = &[
     "TextEdit",
     "TextEditor",
@@ -243,6 +251,7 @@ pub fn note_controller_activity() {
     LAST_CONTROLLER_TIME.store(now_ms, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[cfg(feature = "gui")]
 pub fn controller_used_within_ms(ms: u64) -> bool {
     let last = LAST_CONTROLLER_TIME.load(std::sync::atomic::Ordering::Relaxed);
     if last == 0 {
@@ -252,11 +261,13 @@ pub fn controller_used_within_ms(ms: u64) -> bool {
     now.saturating_sub(last) <= ms
 }
 
+#[cfg(feature = "gui")]
 pub fn last_click_was_controller() -> bool {
     LAST_CLICK_WAS_CONTROLLER.load(std::sync::atomic::Ordering::Relaxed)
         && last_click_within_ms(500)
 }
 
+#[cfg(feature = "gui")]
 pub fn last_click_within_ms(ms: u64) -> bool {
     let last = LAST_LCLICK_TIME.load(std::sync::atomic::Ordering::SeqCst);
     if last == 0 {
@@ -272,6 +283,7 @@ static CONTROLLER_LBUTTON_DOWN: std::sync::atomic::AtomicBool =
 static CONTROLLER_LBUTTON_SINCE: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 /// How long a click may be "in progress" before it is treated as forgotten.
+#[cfg(any(feature = "gui", test))]
 const CONTROLLER_CLICK_MAX_MS: u64 = 2_000;
 static CLICK_START_POS: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 static IS_DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -308,6 +320,7 @@ pub fn note_controller_left_release() {
     CONTROLLER_LBUTTON_DOWN.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
+#[cfg(feature = "gui")]
 pub fn is_controller_lbutton_down() -> bool {
     if !CONTROLLER_LBUTTON_DOWN.load(std::sync::atomic::Ordering::Relaxed) {
         return false;
@@ -325,6 +338,7 @@ pub fn is_controller_lbutton_down() -> bool {
 }
 
 /// Has a controller click been "in progress" for too long to be real?
+#[cfg(any(feature = "gui", test))]
 pub fn click_is_stale(since_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(since_ms) > CONTROLLER_CLICK_MAX_MS
 }
@@ -353,6 +367,7 @@ pub fn check_controller_drag() {
     }
 }
 
+#[cfg(feature = "gui")]
 pub fn is_controller_dragging() -> bool {
     IS_DRAGGING.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -361,6 +376,7 @@ pub fn is_controller_dragging() -> bool {
 static PENDING_CLICK: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 
 /// Classify a pending controller click (call from a background thread).
+#[cfg(feature = "gui")]
 fn classify_pending_click() {
     let pending = PENDING_CLICK.lock().ok().and_then(|mut p| p.take());
     let was_ibeam = CLICK_WAS_IBEAM.swap(false, std::sync::atomic::Ordering::SeqCst);
@@ -374,6 +390,7 @@ fn classify_pending_click() {
     }
 }
 
+#[cfg(feature = "gui")]
 pub fn is_physical_mouse_button_down() -> bool {
     if controller_used_within_ms(300) {
         return false;
@@ -385,6 +402,7 @@ pub fn is_physical_mouse_button_down() -> bool {
     down
 }
 
+#[cfg(feature = "gui")]
 pub fn cursor_is_inside_overlay() -> bool {
     let ov = overlay_hwnd() as HWND;
     if ov.is_null() {
@@ -516,6 +534,7 @@ pub fn is_cursor_ibeam() -> bool {
 
 /// Query Microsoft Active Accessibility (MSAA) at screen coordinates `pt`.
 /// Catches text boxes in Discord, Chrome, Edge, WinUI, VS Code, Slack, etc.
+#[cfg(feature = "gui")]
 pub fn check_accessible_text(pt: POINT) -> bool {
     use windows::{core::VARIANT, Win32::UI::Accessibility::AccessibleObjectFromPoint};
     let Ok(_apartment) = crate::com::Apartment::start() else {
@@ -549,6 +568,7 @@ pub fn check_accessible_text(pt: POINT) -> bool {
     }
 }
 
+#[cfg(feature = "gui")]
 fn inspect_uia_element(
     el: &windows::Win32::UI::Accessibility::IUIAutomationElement,
 ) -> Option<bool> {
@@ -567,6 +587,7 @@ fn inspect_uia_element(
 }
 
 /// Query the actual UI Automation interface using SDK-generated bindings.
+#[cfg(feature = "gui")]
 pub fn check_uia_text(pt: POINT) -> Option<bool> {
     use windows::Win32::{
         System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
@@ -701,6 +722,7 @@ pub fn can_erase_before_caret(expected: &str) -> bool {
 
 /// Decide whether a click at `pt` landed on something that accepts typed text.
 /// Avoids false positives from static text hover, read-only labels, or window backgrounds.
+#[cfg(feature = "gui")]
 fn point_is_text_field(pt: POINT, was_ibeam: bool) -> bool {
     unsafe {
         let under = WindowFromPoint(pt);
@@ -833,6 +855,7 @@ fn point_is_text_field(pt: POINT, was_ibeam: bool) -> bool {
     was_ibeam || is_cursor_ibeam()
 }
 
+#[cfg(feature = "gui")]
 fn window_class_at(pt: POINT) -> Option<String> {
     unsafe {
         let hwnd = WindowFromPoint(pt);
@@ -850,6 +873,7 @@ fn window_class_at(pt: POINT) -> Option<String> {
 
 /// Consume the "clicked inside a text box" edge (true at most once per click).
 /// Classifies a pending click first, so call this off the input thread.
+#[cfg(feature = "gui")]
 pub fn take_text_click() -> bool {
     // If the controller button is still held down, wait until release to confirm
     // whether the user is just clicking or dragging to select text!
@@ -863,6 +887,7 @@ pub fn take_text_click() -> bool {
 /// Invalidate a text-click edge when desktop control is paused or disabled.
 /// It must not reappear later as an automatic keyboard show after fullscreen
 /// transitions, even if the click was still pending classification.
+#[cfg(feature = "gui")]
 pub fn discard_pending_text_click() {
     CLICK_IN_TEXT.store(false, std::sync::atomic::Ordering::SeqCst);
     CLICK_WAS_IBEAM.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -898,30 +923,47 @@ extern "system" {
     fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut DWORD) -> DWORD;
     fn GetSystemMetrics(index: i32) -> i32;
     fn GetGUIThreadInfo(idThread: DWORD, gui: *mut GUITHREADINFO) -> BOOL;
+    #[cfg(feature = "gui")]
     fn FindWindowW(class: *const u16, window: *const u16) -> HWND;
     fn GetCursorPos(point: *mut POINT) -> BOOL;
+    #[cfg(feature = "gui")]
     fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
+    #[cfg(feature = "gui")]
     fn SetWindowLongPtrW(hwnd: HWND, index: i32, new: isize) -> isize;
+    #[cfg(feature = "gui")]
     fn GetKeyboardLayout(idThread: DWORD) -> usize;
     fn GetWindowTextW(hwnd: HWND, lpString: *mut u16, nMaxCount: i32) -> i32;
 }
 
+#[cfg(feature = "gui")]
 const GWL_EXSTYLE: i32 = -20;
+#[cfg(feature = "gui")]
 const WS_EX_TOPMOST: isize = 0x0000_0008;
+#[cfg(feature = "gui")]
 const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+#[cfg(feature = "gui")]
 const WS_EX_NOACTIVATE: isize = 0x0800_0000;
 
+#[cfg(feature = "gui")]
 const SW_HIDE: i32 = 0;
+#[cfg(feature = "gui")]
 const SW_SHOWNOACTIVATE: i32 = 4;
+#[cfg(feature = "gui")]
 const SWP_NOSIZE: u32 = 0x0001;
+#[cfg(feature = "gui")]
 const SWP_NOMOVE: u32 = 0x0002;
 
+#[link(name = "user32")]
+extern "system" {
+    fn GetCurrentThreadId() -> DWORD;
+}
+
+#[cfg(feature = "gui")]
 #[link(name = "user32")]
 extern "system" {
     fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
     fn ShowWindowAsync(hwnd: HWND, cmd: i32) -> BOOL;
     fn IsIconic(hwnd: HWND) -> BOOL;
-    fn GetCurrentThreadId() -> DWORD;
     fn SetWindowPos(
         hwnd: HWND,
         insert_after: HWND,
@@ -935,14 +977,19 @@ extern "system" {
     fn GetAncestor(hwnd: HWND, flags: u32) -> HWND;
 }
 
+#[cfg(feature = "gui")]
 const SWP_NOZORDER: u32 = 0x0004;
+#[cfg(feature = "gui")]
 const SWP_NOACTIVATE: u32 = 0x0010;
+#[cfg(feature = "gui")]
 const SWP_NOOWNERZORDER: u32 = 0x0200;
+#[cfg(feature = "gui")]
 const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
 
 /// Extra `SetWindowPos` flag when `hwnd` belongs to another thread: the call
 /// is posted instead of waiting for that thread, so the input loop, tray and
 /// watchers never stall behind a busy window.
+#[cfg(feature = "gui")]
 fn async_flag(hwnd: HWND) -> u32 {
     let owner = unsafe { GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) };
     if owner != 0 && owner != unsafe { GetCurrentThreadId() } {
@@ -951,12 +998,16 @@ fn async_flag(hwnd: HWND) -> u32 {
         0
     }
 }
+#[cfg(feature = "gui")]
 const GA_ROOT: u32 = 2;
+#[cfg(feature = "gui")]
 const GA_PARENT: u32 = 1;
+#[cfg(feature = "gui")]
 const SW_RESTORE: i32 = 9;
 
 /// Give a window the app icon embedded in the executable (title bar and
 /// taskbar). Does nothing when the build has no icon resource.
+#[cfg(feature = "gui")]
 pub fn set_app_icon(hwnd: HWND) {
     #[link(name = "user32")]
     extern "system" {
@@ -990,6 +1041,7 @@ pub fn set_app_icon(hwnd: HWND) {
 }
 
 /// Apply Windows 11 immersive dark mode, rounded corners, and Mica backdrop to a standard application window.
+#[cfg(feature = "gui")]
 pub fn enforce_window_modern_theme(title: &str) -> bool {
     unsafe {
         let hwnd = find_target_hwnd(title);
@@ -1230,12 +1282,14 @@ impl WindowDisplayTiming {
 /// UI zoom the overlay draws at (1.0 = 100%). Stored as `f32` bits so the
 /// placement code that runs on the UI thread and the helpers that run before
 /// the window exists agree without locking.
+#[cfg(feature = "gui")]
 static OVERLAY_ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0f32
 
 /// Set the overlay UI zoom. The keyboard keeps its layout in points and egui
 /// magnifies everything by this factor, so a point covers `dpi/96 * zoom`
 /// physical pixels. Clamped to the range a config may carry so a hand-edited
 /// file cannot produce a degenerate factor.
+#[cfg(feature = "gui")]
 pub fn set_overlay_zoom(zoom: f32) {
     OVERLAY_ZOOM.store(
         clamp_zoom(zoom).to_bits(),
@@ -1244,6 +1298,7 @@ pub fn set_overlay_zoom(zoom: f32) {
 }
 
 /// Effective fit zoom may be smaller than the user's configurable minimum.
+#[cfg(feature = "gui")]
 pub fn set_overlay_fit_zoom(zoom: f32) {
     let zoom = if zoom.is_finite() {
         zoom.clamp(0.05, crate::config::KB_SCALE_MAX)
@@ -1253,6 +1308,7 @@ pub fn set_overlay_fit_zoom(zoom: f32) {
     OVERLAY_ZOOM.store(zoom.to_bits(), std::sync::atomic::Ordering::SeqCst);
 }
 
+#[cfg(any(feature = "gui", test))]
 fn clamp_zoom(zoom: f32) -> f32 {
     if zoom.is_finite() {
         zoom.clamp(crate::config::KB_SCALE_MIN, crate::config::KB_SCALE_MAX)
@@ -1261,6 +1317,7 @@ fn clamp_zoom(zoom: f32) -> f32 {
     }
 }
 
+#[cfg(feature = "gui")]
 pub(crate) fn overlay_zoom() -> f32 {
     f32::from_bits(OVERLAY_ZOOM.load(std::sync::atomic::Ordering::SeqCst))
 }
@@ -1273,6 +1330,7 @@ pub(crate) fn overlay_zoom() -> f32 {
 /// keeps the two apart: at 96 DPI it is 1.0 and the two units are the same.
 /// The factor includes the overlay UI zoom, because egui applies that zoom
 /// on top of the monitor DPI (`pixels_per_point = zoom * dpi_scale`).
+#[cfg(feature = "gui")]
 pub fn logical_area_of(mon: *mut c_void) -> ((i32, i32, i32, i32), f32) {
     let dpi = (monitor_dpi(mon) as f32 / 96.0).clamp(0.25, 8.0);
     let scale = (dpi * overlay_zoom()).clamp(0.0125, 24.0);
@@ -1290,6 +1348,7 @@ pub fn logical_area_of(mon: *mut c_void) -> ((i32, i32, i32, i32), f32) {
 
 /// The active monitor's work area in logical points, and its scale factor
 /// (monitor DPI times the overlay UI zoom).
+#[cfg(feature = "gui")]
 pub fn logical_area_active() -> ((i32, i32, i32, i32), f32) {
     logical_area_of(active_monitor())
 }
@@ -1301,6 +1360,7 @@ pub fn logical_area_active() -> ((i32, i32, i32, i32), f32) {
 /// Remembered window positions are kept in physical pixels, so they can be
 /// looked up here directly — without guessing a scale for the whole desktop,
 /// which is wrong as soon as two monitors have different DPI.
+#[cfg(feature = "gui")]
 pub fn logical_area_at_physical(x: i32, y: i32) -> ((i32, i32, i32, i32), f32) {
     logical_area_of(unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) })
 }
@@ -1408,6 +1468,7 @@ pub fn push_foreground() -> usize {
     h
 }
 
+#[cfg(feature = "gui")]
 #[link(name = "user32")]
 extern "system" {
     fn GetParent(hwnd: HWND) -> HWND;
@@ -1415,15 +1476,19 @@ extern "system" {
 
 /// Cached handle of the on-screen keyboard window, so focus bookkeeping can skip
 /// it without a `FindWindow` call on every keystroke.
+#[cfg(feature = "gui")]
 static OVERLAY_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+#[cfg(feature = "gui")]
 const OVERLAY_ID_PROPERTY: &str = "ReverseController.NativeOverlayIdentity";
+#[cfg(feature = "gui")]
 #[link(name = "user32")]
 extern "system" {
     fn SetPropW(hwnd: HWND, name: *const u16, data: HANDLE) -> BOOL;
     fn GetPropW(hwnd: HWND, name: *const u16) -> HANDLE;
 }
 
+#[cfg(feature = "gui")]
 fn is_our_overlay_window(hwnd: HWND) -> bool {
     if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
         return false;
@@ -1444,6 +1509,7 @@ fn is_our_overlay_window(hwnd: HWND) -> bool {
 /// Called only from the native eframe creator's window thread, *after* its
 /// HWND exists. This is the sole place where a title lookup is permitted.
 /// No external thread is allowed to select an arbitrary window by title.
+#[cfg(feature = "gui")]
 pub fn register_native_overlay() -> bool {
     unsafe {
         let title = to_wide("CCVKbd");
@@ -1470,6 +1536,7 @@ pub fn register_native_overlay() -> bool {
 }
 
 /// Handle of the registered native overlay (never a foreign same-title HWND).
+#[cfg(feature = "gui")]
 pub fn overlay_hwnd() -> usize {
     let cached = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst);
     if is_our_overlay_window(cached as HWND) {
@@ -1486,7 +1553,13 @@ pub fn overlay_hwnd() -> usize {
     0
 }
 
+#[cfg(not(feature = "gui"))]
+pub fn overlay_hwnd() -> usize {
+    0
+}
+
 /// Update the tracked typing target window.
+#[cfg(feature = "gui")]
 pub fn set_foreground_target(hwnd: usize) {
     if hwnd != 0 && hwnd != overlay_hwnd() {
         FOREGROUND.store(hwnd, std::sync::atomic::Ordering::SeqCst);
@@ -1494,6 +1567,7 @@ pub fn set_foreground_target(hwnd: usize) {
 }
 
 /// Give focus back to the window captured by [`push_foreground`] or [`set_foreground_target`].
+#[cfg(feature = "gui")]
 pub fn restore_foreground() {
     let h = FOREGROUND.load(std::sync::atomic::Ordering::SeqCst);
     if h == 0 {
@@ -1652,7 +1726,9 @@ pub fn request_input_language(arabic: bool, target: usize) -> bool {
 #[link(name = "user32")]
 extern "system" {
     fn IsWindow(hwnd: HWND) -> BOOL;
+    #[cfg(feature = "gui")]
     fn SetForegroundWindow(hwnd: HWND) -> BOOL;
+    #[cfg(feature = "gui")]
     fn AttachThreadInput(id_attach: DWORD, id_attach_to: DWORD, f_attach: BOOL) -> BOOL;
 }
 
@@ -1671,12 +1747,14 @@ pub fn caret_active() -> bool {
     }
 }
 
+#[cfg(feature = "gui")]
 #[link(name = "user32")]
 extern "system" {
     fn ClientToScreen(hwnd: HWND, point: *mut POINT) -> BOOL;
 }
 
 /// Retrieve the screen-space (x, y) coordinates of the active text caret if available.
+#[cfg(feature = "gui")]
 pub fn caret_screen_pos() -> Option<(i32, i32)> {
     unsafe {
         let mut gi: GUITHREADINFO = std::mem::zeroed();
@@ -1872,6 +1950,79 @@ extern "system" {
 }
 
 const QUNS_RUNNING_D3D_FULL_SCREEN: i32 = 3;
+
+/// True when the foreground window covers the entire monitor it sits on
+/// (fullscreen game or video).
+pub fn is_fullscreen() -> bool {
+    unsafe {
+        let w = GetForegroundWindow();
+        if w.is_null() {
+            return false;
+        }
+
+        let ov = overlay_hwnd() as HWND;
+        if !ov.is_null() && w == ov {
+            return false;
+        }
+
+        // Ignore desktop background, taskbar shells, Start Menu, Settings, and UWP app frames
+        let mut class_buf = [0u16; 64];
+        let class_len = GetClassNameW(w, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        if class_len > 0 {
+            let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+            if class_name == "Progman"
+                || class_name == "WorkerW"
+                || class_name == "Shell_TrayWnd"
+                || class_name == "Shell_SecondaryTrayWnd"
+                || class_name == "Windows.UI.Core.CoreWindow"
+                || class_name == "ApplicationFrameWindow"
+                || class_name == "Xaml_WindowedPopupClass"
+                || class_name == "TopLevelWindowForOverflowXamlIsland"
+                || class_name.starts_with("Windows.UI.")
+            {
+                return false;
+            }
+        }
+
+        // Known Windows system, shell, and Settings processes are never fullscreen games
+        if let Some(exe) = foreground_process_name() {
+            let exe_lower = exe.to_lowercase();
+            if exe_lower == "explorer.exe"
+                || exe_lower == "systemsettings.exe"
+                || exe_lower == "startmenuexperiencehost.exe"
+                || exe_lower == "searchhost.exe"
+                || exe_lower == "shellexperiencehost.exe"
+                || exe_lower == "textinputhost.exe"
+                || exe_lower == "applicationframehost.exe"
+                || exe_lower == "lockapp.exe"
+                || exe_lower == "reversecontroller.exe"
+                || exe_lower == "reverse-controller.exe"
+            {
+                return false;
+            }
+        }
+
+        let mut rc: RECT = std::mem::zeroed();
+        if GetWindowRect(w, &mut rc) == 0 {
+            return false;
+        }
+        // MONITOR_DEFAULTTONEAREST
+        let mon = MonitorFromWindow(w, 2);
+        if mon.is_null() {
+            return false;
+        }
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as DWORD;
+        if GetMonitorInfoW(mon, &mut mi) == 0 {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        (rc.right - rc.left) == (m.right - m.left)
+            && (rc.bottom - rc.top) == (m.bottom - m.top)
+            && rc.top == m.top
+            && rc.left == m.left
+    }
+}
 
 fn compute_fullscreen() -> bool {
     // Method 1: Exclusive D3D fullscreen (SHQueryUserNotificationState).
@@ -2161,6 +2312,7 @@ pub fn attach_thread_to_desktop() {
 
 /// Verify that `hwnd` belongs to an instance of our own executable so a foreign
 /// window with a spoofed title cannot hijack focus or receive privileged messages.
+#[cfg(feature = "gui")]
 pub(crate) fn hwnd_belongs_to_our_exe(hwnd: HWND) -> bool {
     if hwnd.is_null() {
         return false;
@@ -2209,6 +2361,7 @@ pub(crate) fn hwnd_belongs_to_our_exe(hwnd: HWND) -> bool {
 
 /// Bring an existing top-level window with exactly this title to the front.
 /// Returns false when no such window exists or belongs to another program.
+#[cfg(feature = "gui")]
 pub fn focus_window_titled(title: &str) -> bool {
     let wide = to_wide(title);
     let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
@@ -2225,6 +2378,7 @@ pub fn focus_window_titled(title: &str) -> bool {
 }
 
 /// Initialise COM on the calling thread (needed for accessibility queries).
+#[cfg(feature = "gui")]
 pub fn com_init_thread() {
     #[link(name = "ole32")]
     extern "system" {
@@ -2236,6 +2390,7 @@ pub fn com_init_thread() {
 }
 
 /// Uninitialise COM on the calling thread.
+#[cfg(feature = "gui")]
 pub fn com_uninit_thread() {
     #[link(name = "ole32")]
     extern "system" {
@@ -2491,6 +2646,7 @@ pub fn spawn_program(program: &std::path::Path, args: &[String]) -> Result<(), S
 }
 
 /// Start another copy of this program.
+#[cfg(feature = "gui")]
 pub fn spawn_self(args: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("could not find this program: {e}"))?;
     spawn_program(&exe, args)
@@ -2563,6 +2719,7 @@ pub fn shell_open(target: &str) -> bool {
 }
 
 /// Open a folder with the shell.
+#[cfg(feature = "gui")]
 pub fn shell_open_folder(path: &std::path::Path) -> bool {
     shell_open(&path.to_string_lossy())
 }
