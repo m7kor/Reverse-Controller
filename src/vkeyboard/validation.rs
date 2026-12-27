@@ -1030,6 +1030,14 @@ mod tests {
         assert!(app.typed_word.is_empty());
         assert_eq!(app.typed_buffer, format!("{expected} "));
     }
+
+    #[test]
+    fn focus_cache_max_age_comfortably_exceeds_poll_interval() {
+        assert!(
+            FOCUS_CACHE_MAX_AGE >= FOCUS_CACHE_POLL_INTERVAL * 2,
+            "FOCUS_CACHE_MAX_AGE ({FOCUS_CACHE_MAX_AGE:?}) must exceed 2x FOCUS_CACHE_POLL_INTERVAL ({FOCUS_CACHE_POLL_INTERVAL:?})"
+        );
+    }
 }
 
 #[cfg(test)]

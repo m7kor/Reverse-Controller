@@ -346,7 +346,10 @@ fn reposition_delta(rx: f32, ry: f32, deadzone: f32, dt: f32) -> (f32, f32) {
     crate::stick::delta((rx, ry), deadzone, SPEED, dt as f64)
 }
 
-const FOCUS_CACHE_MAX_AGE: Duration = Duration::from_millis(100);
+const FOCUS_CACHE_POLL_INTERVAL: Duration = Duration::from_millis(120);
+// Must exceed poll interval + UIA query jitter so predictions and word
+// learning never expire between normal refreshes.
+const FOCUS_CACHE_MAX_AGE: Duration = Duration::from_millis(350);
 const TOP_REASSERT_INTERVAL: Duration = Duration::from_millis(500);
 type CachedTextFocus = Option<(usize, Instant, Option<platform::TextFocus>)>;
 
@@ -478,7 +481,7 @@ impl VKbdApp {
                                 *g = None;
                             }
                         }
-                        std::thread::sleep(Duration::from_millis(120));
+                        std::thread::sleep(FOCUS_CACHE_POLL_INTERVAL);
                     }
                 });
         }

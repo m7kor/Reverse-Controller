@@ -122,6 +122,18 @@ pub fn paint_toolbar(
             egui::Id::new(("vk_tb_btn", col_idx)),
             egui::Sense::click(),
         );
+        let resp = if matches!(btn.act, Act::Dictate) {
+            let tip = if lang == Lang::Ar {
+                crate::arabic::reshape_ar(
+                    "يفتح الإملاء الصوتي في ويندوز (Win+H) — خدمة مايكروسوفت عبر الإنترنت",
+                )
+            } else {
+                "Opens Windows Voice Typing (Win+H) — Microsoft online speech service".to_string()
+            };
+            resp.on_hover_text(tip)
+        } else {
+            resp
+        };
         let hovered = resp.hovered();
         let p = ui.painter_at(ir.expand(2.5));
 

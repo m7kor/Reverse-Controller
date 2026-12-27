@@ -1107,11 +1107,30 @@ pub fn offer_on_launch() -> bool {
     }
 }
 
-/// Ask Windows to run `--install --no-launch` elevated, wait for it to
-/// finish, and then launch the installed copy from THIS process so a standard
-/// user who typed another administrator's password in UAC gets the app running
-/// under their own signed-in Windows account instead of the admin account.
+/// Ask Windows to run `--install` elevated.
+///
+/// - When the signed-in user is already an administrator (`TokenElevationTypeLimited`),
+///   run `--install` directly so the elevated installer launches the app under
+///   the same account with only ONE UAC prompt.
+/// - When the signed-in user is a standard (non-admin) account, pass
+///   `--no-launch`, wait for the elevated install to finish, and launch the
+///   installed copy from THIS process so it starts under the signed-in user's
+///   account instead of the administrator account used for UAC.
 fn elevate_install() -> bool {
+    if crate::platform::can_elevate_same_user() {
+        return match crate::platform::relaunch_elevated(&["--install".to_string()]) {
+            Ok(()) => true,
+            Err(error) => {
+                message(
+                    &format!("Reverse Controller was not installed: administrator approval was not granted ({error})."),
+                    &format!("لم يُثبَّت Reverse Controller: لم تُمنح موافقة المسؤول ({error})."),
+                    MB_OK | MB_ICONWARNING,
+                );
+                false
+            }
+        };
+    }
+
     let args = vec!["--install".to_string(), "--no-launch".to_string()];
     match crate::platform::relaunch_elevated_and_wait(&args) {
         Ok(0) => {

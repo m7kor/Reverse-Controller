@@ -155,8 +155,8 @@ impl SettingsApp {
             &format!("v{}", env!("CARGO_PKG_VERSION")),
             |ui| {
                 ui.label(egui::RichText::new(t(
-                    "🔒 Private: no internet connection, no telemetry. Settings and learned words stay on this PC.",
-                    "🔒 خصوصية: بدون إنترنت وبدون جمع بيانات. الإعدادات والكلمات المحفوظة تبقى على هذا الجهاز.",
+                    "🔒 Private: the app itself makes no internet connection and collects no telemetry. Settings and learned words stay on this PC. Note: the optional Dictate button (Win+H) opens Windows Voice Typing, which uses Microsoft's online speech recognition.",
+                    "🔒 خصوصية: البرنامج نفسه يعمل بدون إنترنت وبدون جمع بيانات، وتبقى الإعدادات والكلمات المتعلَّمة على هذا الجهاز. ملاحظة: زر الإملاء الاختياري (Win+H) يفتح الإملاء الصوتي في ويندوز، الذي يعتمد على خدمة مايكروسوفت عبر الإنترنت.",
                     lang,
                 )).color(C_GOOD));
                 ui.add_space(6.0);
