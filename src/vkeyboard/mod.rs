@@ -345,6 +345,8 @@ fn reposition_delta(rx: f32, ry: f32, deadzone: f32, dt: f32) -> (f32, f32) {
     crate::stick::delta((rx, ry), deadzone, SPEED, dt as f64)
 }
 
+type CachedTextFocus = Option<(usize, Option<platform::TextFocus>)>;
+
 pub struct VKbdApp {
     visible: Arc<AtomicBool>,
     nav: Arc<Mutex<VkNav>>,
@@ -383,6 +385,7 @@ pub struct VKbdApp {
     window_pos: Option<(i32, i32)>,
     typing_target: usize,
     text_focus: Option<platform::TextFocus>,
+    focus_cache: Arc<Mutex<CachedTextFocus>>,
     public_text: bool,
     typed_buffer: String,
     typed_word: String,
@@ -443,6 +446,37 @@ impl VKbdApp {
         let window_pos = prefs.last_position.filter(|_| {
             prefs.remember_position && prefs.position == crate::config::KeyboardPosition::Custom
         });
+        let focus_cache: Arc<Mutex<CachedTextFocus>> = Arc::new(Mutex::new(None));
+        #[cfg(not(test))]
+        {
+            let cache_tx = focus_cache.clone();
+            let vis = visible.clone();
+            let run = running.clone();
+            let _ = std::thread::Builder::new()
+                .name("cc-vkb-focus".into())
+                .spawn(move || {
+                    while run.load(Ordering::Relaxed) {
+                        if !vis.load(Ordering::SeqCst) {
+                            if let Ok(mut g) = cache_tx.lock() {
+                                *g = None;
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                            continue;
+                        }
+                        let hwnd_before = platform::foreground_hwnd();
+                        let ctx = platform::focused_text_context();
+                        let hwnd_after = platform::foreground_hwnd();
+                        if let Ok(mut g) = cache_tx.lock() {
+                            if hwnd_before != 0 && hwnd_before == hwnd_after {
+                                *g = Some((hwnd_after, ctx));
+                            } else {
+                                *g = None;
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(120));
+                    }
+                });
+        }
         Self {
             visible,
             nav,
@@ -483,6 +517,7 @@ impl VKbdApp {
             window_pos,
             typing_target: 0,
             text_focus: None,
+            focus_cache,
             public_text: false,
             typed_buffer: String::new(),
             typed_word: String::new(),
@@ -502,6 +537,19 @@ impl VKbdApp {
             grid_nav_active: false,
             last_placed_pos: None,
             running,
+        }
+    }
+
+    fn cached_text_focus(&self, fg: usize) -> Option<platform::TextFocus> {
+        if fg == 0 {
+            return None;
+        }
+        let guard = self.focus_cache.try_lock().ok()?;
+        let (cached_hwnd, ref focus) = *guard.as_ref()?;
+        if cached_hwnd == fg {
+            focus.clone()
+        } else {
+            None
         }
     }
 
@@ -1104,7 +1152,7 @@ impl VKbdApp {
                 self.typed_buffer.clear();
                 self.typed_word.clear();
             } else {
-                self.sync_text_focus(platform::focused_text_context());
+                self.sync_text_focus(self.cached_text_focus(fg));
             }
             let expected = match act {
                 Act::ClearTyped => Some(self.typed_buffer.as_str()),
@@ -1640,9 +1688,10 @@ impl eframe::App for VKbdApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        self.sync_typing_target(platform::foreground_hwnd());
+        let fg = platform::foreground_hwnd();
+        self.sync_typing_target(fg);
         if self.visible.load(Ordering::SeqCst) {
-            self.sync_text_focus(platform::focused_text_context());
+            self.sync_text_focus(self.cached_text_focus(fg));
         } else {
             self.sync_text_focus(None);
         }
