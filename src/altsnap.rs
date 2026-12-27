@@ -130,7 +130,6 @@ extern "system" {
         lpEnumFunc: unsafe extern "system" fn(HWND, LPARAM) -> BOOL,
         lParam: LPARAM,
     ) -> BOOL;
-    fn IsWindow(hWnd: HWND) -> BOOL;
     fn PeekMessageW(lpMsg: *mut MSG, hWnd: HWND, min: u32, max: u32, remove: u32) -> BOOL;
     fn SetTimer(hWnd: HWND, id: usize, elapsed: u32, callback: *mut c_void) -> usize;
     fn KillTimer(hWnd: HWND, id: usize) -> BOOL;
@@ -770,7 +769,7 @@ pub fn get_window_at(pt: POINT) -> Option<HWND> {
 /// window a move or resize picked up) has to check that it is still there
 /// before handing it to a window operation.
 pub fn window_alive(root: HWND) -> bool {
-    !root.is_null() && unsafe { IsWindow(root) != 0 }
+    !root.is_null() && crate::win32::is_window(root)
 }
 
 /// Get valid top-level window under the pointer, ignoring desktop/shell and overlay windows.

@@ -564,7 +564,6 @@ fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
             class: *const u16,
             title: *const u16,
         ) -> *mut c_void;
-        fn IsWindow(hwnd: *mut c_void) -> i32;
     }
     #[link(name = "kernel32")]
     extern "system" {
@@ -612,7 +611,7 @@ fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
         previous = hwnd;
         let (tid, pid) = crate::win32::get_window_thread_process_id(hwnd);
         if tid == 0 || pid == 0 {
-            if unsafe { IsWindow(hwnd) } == 0 {
+            if !crate::win32::is_window(hwnd) {
                 previous = std::ptr::null_mut();
                 continue;
             }
@@ -620,7 +619,7 @@ fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
         }
         let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
         if raw.is_null() {
-            if unsafe { IsWindow(hwnd) } == 0 {
+            if !crate::win32::is_window(hwnd) {
                 previous = std::ptr::null_mut();
                 continue;
             }

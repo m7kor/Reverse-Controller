@@ -40,7 +40,7 @@ pub fn toggle_topmost(root: HWND) -> bool {
         let record_pin = |pinned: bool| {
             let mut pins = PINNED_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
             let set = pins.get_or_insert_with(std::collections::HashSet::new);
-            set.retain(|id| IsWindow(*id as HWND) != 0);
+            set.retain(|id| crate::win32::is_window(*id as HWND));
             if pinned {
                 set.insert(root as usize);
             } else {
@@ -158,7 +158,7 @@ pub fn toggle_roll_up(root: HWND) {
 /// a window that has nothing to do with it. The map would also grow for
 /// as long as the app runs.
 fn prune_dead_windows<T>(map: &mut HashMap<usize, T>) {
-    map.retain(|id, _| unsafe { IsWindow(*id as HWND) != 0 });
+    map.retain(|id, _| crate::win32::is_window(*id as HWND));
 }
 
 /// Cycle or step window transparency (opacity between 30% and 100%).

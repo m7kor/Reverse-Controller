@@ -1149,7 +1149,7 @@ fn active_monitor() -> *mut c_void {
     let target = FOREGROUND.load(std::sync::atomic::Ordering::SeqCst);
     let fg = foreground_hwnd();
     for hwnd in [target, fg] {
-        if hwnd != 0 && hwnd != ov && unsafe { IsWindow(hwnd as HWND) } != 0 {
+        if hwnd != 0 && hwnd != ov && crate::win32::is_window(hwnd as HWND) {
             let mon = unsafe { MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST) };
             if !mon.is_null() {
                 return mon;
@@ -1488,7 +1488,7 @@ extern "system" {
 
 #[cfg(feature = "gui")]
 fn is_our_overlay_window(hwnd: HWND) -> bool {
-    if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
+    if hwnd.is_null() || !crate::win32::is_window(hwnd) {
         return false;
     }
     let (_, owner_pid) = crate::win32::get_window_thread_process_id(hwnd);
@@ -1511,7 +1511,7 @@ pub fn register_native_overlay() -> bool {
     unsafe {
         let title = to_wide("CCVKbd");
         let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-        if hwnd.is_null() || IsWindow(hwnd) == 0 {
+        if hwnd.is_null() || !crate::win32::is_window(hwnd) {
             return false;
         }
         let (owner_thread, owner_pid) = crate::win32::get_window_thread_process_id(hwnd);
@@ -1574,7 +1574,7 @@ pub fn restore_foreground() {
         let fg_usize = fg as usize;
         let ov = overlay_hwnd();
         if (fg_usize == 0 || (ov != 0 && fg_usize == ov) || fg_usize != h)
-            && IsWindow(h as HWND) != 0
+            && crate::win32::is_window(h as HWND)
         {
             let cur_thread = GetCurrentThreadId();
             let fg_thread = if !fg.is_null() {
@@ -1716,10 +1716,9 @@ pub fn request_input_language(arabic: bool, target: usize) -> bool {
     crate::win32::post_message(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, hkl as LPARAM)
 }
 
+#[cfg(feature = "gui")]
 #[link(name = "user32")]
 extern "system" {
-    fn IsWindow(hwnd: HWND) -> BOOL;
-    #[cfg(feature = "gui")]
     fn AttachThreadInput(id_attach: DWORD, id_attach_to: DWORD, f_attach: BOOL) -> BOOL;
 }
 
