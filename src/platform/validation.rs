@@ -110,6 +110,27 @@ mod hotkey_tests {
     }
 
     #[test]
+    fn shell_open_target_guard_rejects_explorer_switches_and_empty_targets() {
+        assert!(safe_shell_open_target(
+            "https://github.com/m7kor/Reverse-Controller"
+        ));
+        assert!(safe_shell_open_target(
+            r"C:\Users\KH\AppData\Roaming\ReverseController\doctor.txt"
+        ));
+        assert!(!safe_shell_open_target(""));
+        assert!(!safe_shell_open_target("   "));
+        assert!(!safe_shell_open_target("/select,C:\\Windows\\notepad.exe"));
+        assert!(!safe_shell_open_target("-foo"));
+        assert!(!safe_shell_open_target(",bar"));
+        assert!(!safe_shell_open_target("https://example.com\0evil"));
+        let explorer = explorer_exe_path().expect("Windows directory has explorer.exe");
+        assert!(explorer.is_absolute());
+        assert!(explorer
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe")));
+    }
+
+    #[test]
     fn command_line_quotes_paths_with_spaces_and_escapes_quotes() {
         let args = vec![
             "--config".to_string(),

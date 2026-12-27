@@ -2757,13 +2757,55 @@ pub fn spawn_self(args: &[String]) -> Result<(), String> {
     spawn_program(&exe, args)
 }
 
+fn safe_shell_open_target(target: &str) -> bool {
+    let trimmed = target.trim();
+    !trimmed.is_empty()
+        && !trimmed.starts_with('/')
+        && !trimmed.starts_with('-')
+        && !trimmed.starts_with(',')
+        && !trimmed.contains('\0')
+}
+
+fn explorer_exe_path() -> Option<std::path::PathBuf> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetWindowsDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    }
+    use std::os::windows::ffi::OsStringExt;
+    let mut buf = [0u16; 32768];
+    let len = unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 || len >= buf.len() {
+        return None;
+    }
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])).join("explorer.exe"))
+}
+
 /// Open a folder, a file or a link with the shell.
 ///
 /// This is the Windows way of saying "show this to the user": the shell
-/// decides which program handles it. Nothing is run from a command line, so
-/// there is no quoting to get wrong and no way for a path to be read as
-/// something other than a path.
+/// decides which program handles it. When this process is elevated, the target
+/// is handed to the Windows Explorer executable so the browser, editor or
+/// folder opens under the signed-in user's normal rights rather than as admin.
 pub fn shell_open(target: &str) -> bool {
+    if !safe_shell_open_target(target) {
+        log_debug(&format!("[shell_open] rejected unsafe target: {target:?}"));
+        return false;
+    }
+    if is_elevated() {
+        let Some(explorer) = explorer_exe_path() else {
+            log_debug("[shell_open] could not locate explorer.exe for de-elevated open");
+            return false;
+        };
+        return match std::process::Command::new(&explorer).arg(target).spawn() {
+            Ok(_) => true,
+            Err(error) => {
+                log_debug(&format!(
+                    "[shell_open] explorer.exe failed for {target:?}: {error}"
+                ));
+                false
+            }
+        };
+    }
     const SW_SHOWNORMAL: i32 = 1;
     let operation = to_wide("open");
     let file = to_wide(target);
