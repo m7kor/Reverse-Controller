@@ -164,7 +164,6 @@ static EN_WORDS: &[&str] = &[
     "desktop",
     "home",
     "help",
-    "about",
     "menu",
     "window",
     "tab",
@@ -301,7 +300,6 @@ static AR_WORDS: &[&str] = &[
     "تأكيد",
     "إلغاء",
     "حفظ",
-    "تطبيق",
     "تحديث",
     "تحميل",
     "تنزيل",
@@ -330,7 +328,6 @@ static AR_WORDS: &[&str] = &[
     "مرحبا",
     "أهلا",
     "سهلا",
-    "مع",
     "سلامة",
     "عفوا",
     "أرجو",
@@ -844,6 +841,18 @@ mod tests {
         m.learn("keyboard");
         let back: WordMemory = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!(back, m);
+    }
+
+    #[test]
+    fn builtin_word_lists_have_no_duplicates() {
+        let mut seen = std::collections::HashSet::new();
+        for w in AR_WORDS {
+            assert!(seen.insert(*w), "duplicate Arabic word: {w}");
+        }
+        seen.clear();
+        for w in EN_WORDS {
+            assert!(seen.insert(*w), "duplicate English word: {w}");
+        }
     }
 
     #[test]
