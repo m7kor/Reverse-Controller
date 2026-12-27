@@ -88,7 +88,18 @@ fn print_usage() {
          --status          Print XInput controller status and exit\n  \
          --validate-config Validate the selected config without starting input\n  \
          --doctor          Write a troubleshooting report (also saved next to config.json)\n  \
-         --install         Install for this user (Start menu, Installed apps) and start\n  \
+         --import-amgp <p> Merge buttons and stick settings from an .amgp file (creates a backup)\n  \
+         --convert <in> [out] Convert an .amgp profile to a native JSON profile\n  \
+         --settings        Open the standalone Settings window\n  \
+         --page <name>     Open Settings on a specific page\n  \
+         --no-elevate      Start without requesting administrator elevation\n  \
+         --elevate         Request administrator elevation via UAC and relaunch\n  \
+         --autostart       Quiet startup mode used by Windows logon entries\n  \
+         --install-task    Register or update the Windows logon task and exit\n  \
+         --wait-instance   Wait longer for an existing instance to release its lock\n  \
+         --trace-pad       Log periodic controller diagnostics\n  \
+         --inject-pad <s>  Inject synthetic pad state (lx,ly,rx,ry[,buttons])\n  \
+         --install         Install per-machine to Program Files (Start menu, Installed apps) and start\n  \
          --uninstall       Remove the installed copy (settings are kept); --quiet skips prompts\n  \
          --help            Show this help\n"
     );
@@ -599,8 +610,8 @@ fn main() {
     if !args.iter().any(|arg| arg == "--config") {
         config_path = default_config_path();
     }
-    // A previous run that crashed or was killed may have left an injected
-    // modifier or mouse button down; clear it before taking control.
+    // Ensure this process starts with no tracked held modifiers or mouse
+    // buttons (only tracks keys/buttons owned by the current process).
     platform::release_stuck_input();
 
     // Never refuse to start over a damaged settings file: fall back to the
