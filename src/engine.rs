@@ -1595,6 +1595,8 @@ impl Engine {
                 if !self.toggle_chord_down {
                     self.toggle_chord_down = true;
                     self.toggle_chord_consumed = chord_members;
+                    self.back_start_gate.reset();
+                    self.bumper_gate.reset();
                     let next = self.toggle_enabled();
                     crate::platform::log_debug(&format!(
                         "[engine] Back+Start toggle chord -> enabled={next}"

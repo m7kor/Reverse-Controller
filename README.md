@@ -133,7 +133,7 @@ What it does:
 | **Back** | Hold for the second layer (below) |
 | **Guide** | Start menu · hold 2.5 s for best-effort wireless-controller power-off |
 
-Edit normal and second-layer bindings on **Buttons**. The emergency **Back + Start** chord stays reserved even if you change the modifier binding. **Ctrl+K** also toggles desktop control by default; change or disable it in General.
+Edit normal and second-layer bindings on **Buttons**. The emergency **Back + Start** chord stays reserved even if you change the modifier binding. The global keyboard toggle shortcut is off (empty) by default so it never steals keys like **Ctrl+K**; configure a modifier chord (such as **Ctrl+Alt+F8**) in **Advance**.
 
 ### 2. Second layer (hold Back)
 

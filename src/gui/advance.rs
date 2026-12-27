@@ -835,8 +835,8 @@ impl SettingsApp {
                         if self.hotkey_error {
                             ui.label(
                                 egui::RichText::new(t(
-                                    "Not a valid shortcut",
-                                    "اختصار غير صالح",
+                                    "Use Ctrl, Alt, Shift, or Win + a key (e.g. Ctrl+Alt+F8)",
+                                    "استخدم Ctrl أو Alt أو Shift أو Win مع مفتاح (مثل Ctrl+Alt+F8)",
                                     lang,
                                 ))
                                 .color(C_BAD),

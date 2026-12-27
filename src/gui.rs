@@ -1058,6 +1058,14 @@ impl SettingsApp {
 
     /// Persist the working config and push it into the running engine.
     fn commit(&mut self) -> bool {
+        if self.hotkey_error {
+            self.fail(
+                "Invalid toggle shortcut",
+                "اختصار تشغيل/إيقاف غير صالح",
+                "Use a chord with Ctrl, Alt, Shift, or Win (such as Ctrl+Alt+F8), or clear it / استخدم تركيبة تتضمن Ctrl أو Alt أو Shift أو Win (مثل Ctrl+Alt+F8)، أو امسحه لإيقافه",
+            );
+            return false;
+        }
         let latest = if self.config_path.exists() {
             match Config::try_load(&self.config_path) {
                 Ok(config) => config,

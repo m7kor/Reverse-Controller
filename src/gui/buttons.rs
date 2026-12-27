@@ -294,6 +294,20 @@ impl SettingsApp {
                         .size(12.0)
                         .color(C_DIM),
                     );
+                    if modifier.is_none()
+                        && self.working.altsnap.enabled
+                        && matches!(input, Input::LeftShoulder | Input::RightShoulder)
+                    {
+                        ui.label(
+                            egui::RichText::new(t(
+                                "Note: holding LB + RB together opens Window mode; quick single taps still run this action.",
+                                "ملاحظة: الضغط على LB + RB معاً يفتح وضع النوافذ؛ النقرة الفردية السريعة تبقى تشغّل هذه الوظيفة.",
+                                lang,
+                            ))
+                            .size(11.0)
+                            .color(C_WARN),
+                        );
+                    }
                 });
                 ui.separator();
 
@@ -1146,10 +1160,10 @@ impl SettingsApp {
                 lang,
             ),
             |ui| {
-                // Back + Start is handled by the engine itself, so its binding never runs.
+                // Back + Start is handled by the engine itself, so only that pair is reserved.
                 for input in INPUT_ORDER
                     .iter()
-                    .filter(|i| **i != Input::Start)
+                    .filter(|i| !(modifier == Input::Back && **i == Input::Start))
                     .chain([Input::LeftStick, Input::RightStick].iter())
                 {
                     let Some(index) = self
@@ -1197,7 +1211,7 @@ impl SettingsApp {
                 let free: Vec<Input> = INPUT_ORDER
                     .iter()
                     .copied()
-                    .filter(|i| !matches!(i, Input::Start) && *i != modifier)
+                    .filter(|i| !(modifier == Input::Back && *i == Input::Start) && *i != modifier)
                     .filter(|i| {
                         !self
                             .working
