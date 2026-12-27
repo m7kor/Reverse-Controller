@@ -924,6 +924,107 @@ fn launch(exe: &Path) -> Result<(), String> {
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PreId<'a> {
+    Numeric(u64),
+    Alpha(&'a str),
+}
+
+impl Ord for PreId<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (PreId::Numeric(a), PreId::Numeric(b)) => a.cmp(b),
+            (PreId::Numeric(_), PreId::Alpha(_)) => std::cmp::Ordering::Less,
+            (PreId::Alpha(_), PreId::Numeric(_)) => std::cmp::Ordering::Greater,
+            (PreId::Alpha(a), PreId::Alpha(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreId<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+type ParsedSemVer<'a> = ((u64, u64, u64), Option<Vec<PreId<'a>>>);
+
+fn parse_semver(version: &str) -> Option<ParsedSemVer<'_>> {
+    let s = version.trim();
+    let s = s
+        .strip_prefix('v')
+        .or_else(|| s.strip_prefix('V'))
+        .unwrap_or(s);
+    let s = s.split('+').next()?;
+    let (core, pre) = match s.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (s, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let pre_ids = match pre {
+        None => None,
+        Some(p) => {
+            if p.is_empty() {
+                return None;
+            }
+            let mut ids = Vec::new();
+            for id in p.split('.') {
+                if id.is_empty() {
+                    return None;
+                }
+                if id.bytes().all(|b| b.is_ascii_digit()) {
+                    ids.push(PreId::Numeric(id.parse::<u64>().ok()?));
+                } else {
+                    ids.push(PreId::Alpha(id));
+                }
+            }
+            Some(ids)
+        }
+    };
+    Some(((major, minor, patch), pre_ids))
+}
+
+fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let (a_core, a_pre) = parse_semver(a)?;
+    let (b_core, b_pre) = parse_semver(b)?;
+    let core_ord = a_core.cmp(&b_core);
+    if core_ord != std::cmp::Ordering::Equal {
+        return Some(core_ord);
+    }
+    Some(match (a_pre, b_pre) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (Some(ap), Some(bp)) => ap.cmp(&bp),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaunchAction {
+    LaunchInstalled,
+    OfferUpdate,
+    RunCurrent,
+}
+
+fn decide_launch_action(current: &str, installed: Option<&str>) -> LaunchAction {
+    let Some(inst) = installed else {
+        return LaunchAction::RunCurrent;
+    };
+    match compare_versions(current, inst) {
+        Some(std::cmp::Ordering::Greater) => LaunchAction::OfferUpdate,
+        Some(std::cmp::Ordering::Equal) => LaunchAction::LaunchInstalled,
+        Some(std::cmp::Ordering::Less) => LaunchAction::RunCurrent,
+        None if current == inst => LaunchAction::LaunchInstalled,
+        None => LaunchAction::RunCurrent,
+    }
+}
+
 /// At start-up: offer to install (or update) when running a downloaded copy.
 /// Returns true when this process should exit because the installed copy
 /// takes over.
@@ -934,33 +1035,36 @@ pub fn offer_on_launch() -> bool {
     let installed = installed_exe().filter(|p| p.exists());
     let version = env!("CARGO_PKG_VERSION");
     match installed {
-        Some(path) if installed_version().as_deref() == Some(version) => {
-            // Same version already installed: just use that copy.
-            match launch(&path) {
-                Ok(()) => true,
-                Err(error) => {
-                    message(
-                        &format!("Installed copy could not be launched: {error}. This downloaded copy will run instead."),
-                        &format!("تعذر تشغيل النسخة المثبتة: {error}. سيتم تشغيل النسخة المحمولة بدلاً منها."),
-                        MB_OK | MB_ICONWARNING,
-                    );
+        Some(path) => match decide_launch_action(version, installed_version().as_deref()) {
+            LaunchAction::LaunchInstalled => {
+                // Same version already installed: just use that copy.
+                match launch(&path) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        message(
+                            &format!("Installed copy could not be launched: {error}. This downloaded copy will run instead."),
+                            &format!("تعذر تشغيل النسخة المثبتة: {error}. سيتم تشغيل النسخة المحمولة بدلاً منها."),
+                            MB_OK | MB_ICONWARNING,
+                        );
+                        false
+                    }
+                }
+            }
+            LaunchAction::OfferUpdate => {
+                let answer = message(
+                    &format!("Update the installed Reverse Controller to version {version}?\n\nWindows will ask for administrator approval once.\n\nYes: update and start it.\nNo: run this copy without installing."),
+                    &format!("تحديث Reverse Controller المثبّت إلى الإصدار {version}؟\n\nسيطلب ويندوز موافقة المسؤول مرة واحدة.\n\nنعم: تحديث وتشغيل.\nلا: تشغيل هذه النسخة بدون تثبيت."),
+                    MB_YESNO | MB_ICONQUESTION,
+                );
+                if answer == IDYES {
+                    elevate_install();
+                    true
+                } else {
                     false
                 }
             }
-        }
-        Some(_) => {
-            let answer = message(
-                &format!("Update the installed Reverse Controller to version {version}?\n\nWindows will ask for administrator approval once.\n\nYes: update and start it.\nNo: run this copy without installing."),
-                &format!("تحديث Reverse Controller المثبّت إلى الإصدار {version}؟\n\nسيطلب ويندوز موافقة المسؤول مرة واحدة.\n\nنعم: تحديث وتشغيل.\nلا: تشغيل هذه النسخة بدون تثبيت."),
-                MB_YESNO | MB_ICONQUESTION,
-            );
-            if answer == IDYES {
-                elevate_install();
-                true
-            } else {
-                false
-            }
-        }
+            LaunchAction::RunCurrent => false,
+        },
         None => {
             let answer = message(
                 "Install Reverse Controller for everyone on this PC?\n\nIt is copied to Program Files, added to the Start menu and to Windows Installed apps. Windows will ask for administrator approval once; after that it starts with Windows without a prompt.\n\nNo: run this copy without installing (you won't be asked again).",
@@ -1257,6 +1361,64 @@ pub fn uninstall_command(quiet: bool) {
 mod tests {
     use super::*;
     use windows::Win32::System::Com::STGM_READ;
+
+    #[test]
+    fn launch_version_comparison_handles_semver_and_rc_prereleases() {
+        use std::cmp::Ordering;
+        assert_eq!(compare_versions("2.0.5", "2.0.4"), Some(Ordering::Greater));
+        assert_eq!(compare_versions("2.0.3", "2.0.4"), Some(Ordering::Less));
+        assert_eq!(compare_versions("2.0.4", "2.0.4"), Some(Ordering::Equal));
+        assert_eq!(
+            compare_versions("2.0.4", "2.0.4-rc.3"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_versions("2.0.4-rc.3", "2.0.4"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("2.0.4-rc.10", "2.0.4-rc.2"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_versions("v2.0.10", "2.0.9"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_versions("2.0.4-rc.1", "2.0.4-alpha.9"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(compare_versions("bad", "2.0.4"), None);
+
+        assert_eq!(
+            decide_launch_action("2.0.5", Some("2.0.4")),
+            LaunchAction::OfferUpdate
+        );
+        assert_eq!(
+            decide_launch_action("2.0.4", Some("2.0.4-rc.3")),
+            LaunchAction::OfferUpdate
+        );
+        assert_eq!(
+            decide_launch_action("2.0.4", Some("2.0.4")),
+            LaunchAction::LaunchInstalled
+        );
+        assert_eq!(
+            decide_launch_action("2.0.3", Some("2.0.4")),
+            LaunchAction::RunCurrent
+        );
+        assert_eq!(
+            decide_launch_action("2.0.4-rc.3", Some("2.0.4")),
+            LaunchAction::RunCurrent
+        );
+        assert_eq!(
+            decide_launch_action("2.0.4", None),
+            LaunchAction::RunCurrent
+        );
+        assert_eq!(
+            decide_launch_action("2.0.4", Some("unknown")),
+            LaunchAction::RunCurrent
+        );
+    }
 
     #[test]
     fn uninstall_elevation_preserves_quiet_flag_only_when_requested() {
