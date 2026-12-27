@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [2.0.9] — 2026-12-28
+
+### Settings Responsiveness & Hang Immunity
+- **Off-Thread Controller & Status Polling (`src/gui.rs`)**: Added dedicated `cc-settings-poll` worker thread (cleanly stopped on `Drop` and `on_exit`) to handle `gamepads::list_models()`, `runtime_status::read_recent()`, and `Engine::preview_pad()`. The UI thread now reads snapshots exclusively via `try_lock()`, preventing XInput/WinMM/disk I/O or lock contention from ever freezing the Settings window (`Not Responding`).
+- **Removed Active Working-Set Trims**: Removed `trim_working_set()` (`SetProcessWorkingSetSize(-1, -1)`) from Settings startup, frame 3, and every 900 frames so Windows stops paging out live GPU/UI memory while the window is interactive.
+- **OpenGL (`Glow`) Default for Settings + Automatic Fallback**: Switched the opaque Settings window to `eframe::Renderer::Glow` by default (`REVERSE_CONTROLLER_SETTINGS_RENDERER=wgpu` opts back into `wgpu`), cutting measured threads from `48–55` to `24` (`-56%`) and handles from `989` to `558` (`-43.6%`), with automatic fallback to the alternate renderer if initialization fails. Added `[settings] starting/exited renderer=...` breadcrumbs to `debug.log`.
+- **Safer Window Styling & Adaptive Repaints**: `platform::enforce_window_modern_theme` now verifies `hwnd_belongs_to_our_exe(hwnd)` and uses `DWMSBT_NONE` (`1`) instead of Mica (`2`) on the opaque Settings window. Idle live views now repaint at `125 ms` (bursting to `50 ms` only when controller input changes or during calibration/wizard).
+- **Verification**: `cargo fmt`, `cargo clippy --all-targets -D warnings` (GUI & headless), `506` GUI tests, `376` headless tests, and live Windows smoke test side-by-side with the background engine all pass.
+
 ## [2.0.8] — 2026-12-28
 
 ### Internal Refactoring (Zero Behavior Change)
