@@ -294,6 +294,9 @@ pub fn run(config_path: &Path) -> Report {
         let n = b.problems;
         let _ = writeln!(b.text, "  {n} problem(s) found — see the ✗ lines above");
     }
+    b.info(
+        "Privacy: this report may include the focused program name, profile app names, and file paths; review before sharing.",
+    );
     Report {
         text: b.text,
         problems: b.problems,
@@ -379,5 +382,16 @@ mod tests {
         let missing = Path::new("Z:\\does-not-exist\\config.json");
         assert!(check_config(&mut b, missing, Err("file not found".into())).is_some());
         assert_eq!(b.problems, 0);
+    }
+
+    #[test]
+    fn report_includes_privacy_notice() {
+        let missing = Path::new("Z:\\does-not-exist\\config.json");
+        let report = run(missing);
+        assert!(
+            report.text.contains("Privacy:"),
+            "expected privacy notice in report: {}",
+            report.text
+        );
     }
 }
