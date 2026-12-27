@@ -402,6 +402,13 @@ pub enum PendingCommand {
     ToggleDragLock,
 }
 
+/// Result of loading a profile off the 125 Hz input loop / engine lock.
+struct ProfileLoadResult {
+    stem: String,
+    bindings: Result<Vec<PadBindingDef>, String>,
+    notify_missing: bool,
+}
+
 /// The engine-level command an action implies, if any. Everything else is
 /// handled immediately inside `on_pressed`.
 fn command_for(action: &Action) -> Option<PendingCommand> {
@@ -489,6 +496,8 @@ pub struct Engine {
     /// activation). Applied at the top of `update` so the rest of the frame
     /// sees consistent state.
     pending_command: Option<PendingCommand>,
+    /// Background profile load so disk I/O never runs while the engine lock is held.
+    pending_profile_load: Option<std::sync::mpsc::Receiver<ProfileLoadResult>>,
     /// The profile the user chose (from config.json, Settings or a profile
     /// button). Auto-switching overrides it temporarily and always returns here.
     base_profile: String,
@@ -833,6 +842,7 @@ impl Engine {
             trace_pad: false,
             last_trace: std::time::Instant::now() - std::time::Duration::from_secs(10),
             pending_command: None,
+            pending_profile_load: None,
             base_profile,
             base_bindings,
             auto_profile: None,
@@ -1089,40 +1099,115 @@ impl Engine {
             .then(|| (self.base_profile.clone(), self.base_bindings.clone()))
     }
 
-    /// Switch to a saved profile by file stem, as the user's choice.
-    fn activate_named_profile(&mut self, stem: &str) -> Result<(), String> {
+    /// Switch to a saved profile by file stem off the engine lock.
+    fn queue_activate_named_profile(&mut self, stem: String) {
         if stem.is_empty() || stem == crate::profiles::DEFAULT_NAME {
             self.set_profile("", default_profile());
-            return Ok(());
+            crate::osd::show_profile(&stem);
+            self.rumble_pulse(15000, 15000, 0.06);
+            return;
         }
-        if !profile_stem_is_safe(stem) {
-            return Err(format!("invalid profile name '{stem}'"));
+        if !profile_stem_is_safe(&stem) {
+            crate::osd::show_info(
+                "⚠",
+                &crate::osd::tr("Profile not found", "الملف غير موجود"),
+                &stem,
+            );
+            crate::platform::log_debug(&format!(
+                "[engine] activate '{stem}' failed: invalid profile name"
+            ));
+            return;
         }
-        let path = crate::config::profiles_dir().join(format!("{stem}.json"));
-        let profile = crate::profiles::load(&path)?;
-        self.set_profile(stem, profile.bindings);
-        Ok(())
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending_profile_load = Some(rx);
+        let dir = crate::config::profiles_dir();
+        let _ = std::thread::Builder::new()
+            .name("cc-profile-load".into())
+            .spawn(move || {
+                let path = dir.join(format!("{stem}.json"));
+                let bindings = crate::profiles::load(&path).map(|p| p.bindings);
+                let _ = tx.send(ProfileLoadResult {
+                    stem,
+                    bindings,
+                    notify_missing: true,
+                });
+            });
     }
 
-    /// Step through Default and the saved profiles in file-name order.
-    fn cycle_profile(&mut self, forward: bool) {
-        let mut stems: Vec<String> = crate::profiles::list(&crate::config::profiles_dir())
-            .into_iter()
-            .filter(|p| !p.legacy)
-            .filter_map(|p| p.path.file_stem().map(|s| s.to_string_lossy().to_string()))
-            .collect();
-        stems.sort_by_key(|s| s.to_lowercase());
-        stems.insert(0, crate::profiles::DEFAULT_NAME.to_string());
+    /// Step through Default and the saved profiles off the engine lock.
+    fn queue_cycle_profile(&mut self, forward: bool) {
         let current = if self.base_profile.is_empty() {
-            crate::profiles::DEFAULT_NAME
+            crate::profiles::DEFAULT_NAME.to_string()
         } else {
-            self.base_profile.as_str()
+            self.base_profile.clone()
         };
-        let next = step_profile(&stems, current, forward).to_string();
-        match self.activate_named_profile(&next) {
-            Ok(()) => crate::osd::show_profile(&next),
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending_profile_load = Some(rx);
+        let dir = crate::config::profiles_dir();
+        let _ = std::thread::Builder::new()
+            .name("cc-profile-load".into())
+            .spawn(move || {
+                let mut stems: Vec<String> = crate::profiles::list(&dir)
+                    .into_iter()
+                    .filter(|p| !p.legacy)
+                    .filter_map(|p| p.path.file_stem().map(|s| s.to_string_lossy().to_string()))
+                    .collect();
+                stems.sort_by_key(|s| s.to_lowercase());
+                stems.insert(0, crate::profiles::DEFAULT_NAME.to_string());
+                let next = step_profile(&stems, &current, forward).to_string();
+                let bindings = if next == crate::profiles::DEFAULT_NAME {
+                    Ok(default_profile())
+                } else if !profile_stem_is_safe(&next) {
+                    Err(format!("invalid profile name '{next}'"))
+                } else {
+                    let path = dir.join(format!("{next}.json"));
+                    crate::profiles::load(&path).map(|p| p.bindings)
+                };
+                let _ = tx.send(ProfileLoadResult {
+                    stem: next,
+                    bindings,
+                    notify_missing: false,
+                });
+            });
+    }
+
+    fn poll_profile_load(&mut self, fullscreen_paused: bool) {
+        let result = match &self.pending_profile_load {
+            Some(rx) => match rx.try_recv() {
+                Ok(res) => {
+                    self.pending_profile_load = None;
+                    Some(res)
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending_profile_load = None;
+                    None
+                }
+            },
+            None => None,
+        };
+        let Some(res) = result else { return };
+        if fullscreen_paused {
+            return;
+        }
+        match res.bindings {
+            Ok(bindings) => {
+                self.set_profile(&res.stem, bindings);
+                crate::osd::show_profile(&res.stem);
+                self.rumble_pulse(15000, 15000, 0.06);
+            }
             Err(error) => {
-                crate::platform::log_debug(&format!("[engine] profile switch failed: {error}"))
+                if res.notify_missing {
+                    crate::osd::show_info(
+                        "⚠",
+                        &crate::osd::tr("Profile not found", "الملف غير موجود"),
+                        &res.stem,
+                    );
+                }
+                crate::platform::log_debug(&format!(
+                    "[engine] profile switch '{}' failed: {error}",
+                    res.stem
+                ));
             }
         }
     }
@@ -1268,26 +1353,8 @@ impl Engine {
             PendingCommand::ToggleEnabled => {
                 self.toggle_enabled();
             }
-            PendingCommand::ActivateProfile(name) => match self.activate_named_profile(&name) {
-                Ok(()) => {
-                    crate::osd::show_profile(&name);
-                    self.rumble_pulse(15000, 15000, 0.06);
-                }
-                Err(error) => {
-                    crate::osd::show_info(
-                        "⚠",
-                        &crate::osd::tr("Profile not found", "الملف غير موجود"),
-                        &name,
-                    );
-                    crate::platform::log_debug(&format!(
-                        "[engine] activate '{name}' failed: {error}"
-                    ));
-                }
-            },
-            PendingCommand::CycleProfile(forward) => {
-                self.cycle_profile(forward);
-                self.rumble_pulse(15000, 15000, 0.06);
-            }
+            PendingCommand::ActivateProfile(name) => self.queue_activate_named_profile(name),
+            PendingCommand::CycleProfile(forward) => self.queue_cycle_profile(forward),
             PendingCommand::ToggleDragLock => {
                 if self.drag_locked {
                     mouse::button_up(crate::mouse::MouseButton::Left);
@@ -1357,6 +1424,7 @@ impl Engine {
     /// Run one frame. Returns quickly if no pad is connected/enabled.
     pub fn update(&mut self, now: f64, dt: f64) {
         let fullscreen_paused = self.fullscreen_paused();
+        self.poll_profile_load(fullscreen_paused);
         if fullscreen_paused {
             // Commands raised by the previous desktop frame cannot spill
             // into the first native-gameplay frame.
