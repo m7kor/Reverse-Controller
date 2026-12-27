@@ -44,15 +44,15 @@ pub struct MouseSettings {
     ///
     /// This is *separate* from `modifier_zone`, which drives the cruise
     /// speed-up curve: AltSnap is about precision, cruise is about pace.
-    #[serde(default = "d_altsnap_zone")]
-    pub altsnap_zone: f32,
+    #[serde(default = "d_precision_zone", alias = "altsnap_zone")]
+    pub precision_zone: f32,
     /// Enable AltSnap. Disabled by default so stick deflection provides full, responsive speed across modern displays.
     #[serde(default)]
     pub altsnap_enabled: bool,
     /// Speed multiplier applied inside the AltSnap ring. The reference uses
     /// 55 against a base of 68 — roughly 0.8×.
-    #[serde(default = "d_altsnap_speed")]
-    pub altsnap_speed: f32,
+    #[serde(default = "d_precision_speed", alias = "altsnap_speed")]
+    pub precision_speed: f32,
     /// Quantise the right (scroll) stick to the four cardinal directions.
     #[serde(default = "d_true")]
     pub scroll_four_way: bool,
@@ -99,10 +99,10 @@ fn d_diagonal_range() -> f32 {
     // 0.0 = True 360-degree analog freedom with zero quantization or glitching.
     0.0
 }
-fn d_altsnap_zone() -> f32 {
+fn d_precision_zone() -> f32 {
     24000.0
 }
-fn d_altsnap_speed() -> f32 {
+fn d_precision_speed() -> f32 {
     1.0
 }
 fn d_accel() -> f32 {
@@ -126,9 +126,9 @@ impl Default for MouseSettings {
             modifier_zone: d_modifier_zone(),
             max_zone: d_max_zone(),
             diagonal_range: d_diagonal_range(),
-            altsnap_zone: d_altsnap_zone(),
+            precision_zone: d_precision_zone(),
             altsnap_enabled: false,
-            altsnap_speed: d_altsnap_speed(),
+            precision_speed: d_precision_speed(),
             scroll_four_way: true,
             scroll_flip_y: false,
             wheel_speed_x: 0.0,
@@ -688,9 +688,9 @@ impl Config {
             ("acceleration_threshold", m.acceleration_threshold, 1.0),
             ("modifier_zone", m.modifier_zone, 32767.0),
             ("max_zone", m.max_zone, 32767.0),
-            ("altsnap_zone", m.altsnap_zone, 32767.0),
+            ("precision_zone", m.precision_zone, 32767.0),
             ("diagonal_range", m.diagonal_range, 100.0),
-            ("altsnap_speed", m.altsnap_speed, 1.0),
+            ("precision_speed", m.precision_speed, 1.0),
             ("sniper_scale", m.sniper_scale, 1.0),
             ("smart_pointer_speed", m.smart_pointer_speed, 1.0),
         ] {
@@ -1507,6 +1507,16 @@ mod tests {
         assert_eq!(parse_hotkey("Hyper+K"), None, "unknown modifier");
         assert_eq!(parse_hotkey("Ctrl+F13"), None, "no F13");
         assert_eq!(parse_hotkey("Ctrl+KK"), None, "two trigger keys");
+    }
+
+    #[test]
+    fn legacy_altsnap_zone_and_speed_aliases_still_load() {
+        let cfg: Config =
+            serde_json::from_str(r#"{"mouse": {"altsnap_zone": 18000.0, "altsnap_speed": 0.4}}"#)
+                .expect("legacy mouse precision fields must deserialize");
+        assert_eq!(cfg.mouse.precision_zone, 18000.0);
+        assert_eq!(cfg.mouse.precision_speed, 0.4);
+        assert!(cfg.validate().is_ok());
     }
 
     #[test]

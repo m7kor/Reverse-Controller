@@ -32,7 +32,7 @@ pub(super) fn stick_curve_graph(
     let dead = dead_zone as f32;
     let cruise = mouse.modifier_zone.clamp(0.0, 32767.0);
     let max_zone = mouse.max_zone.clamp(1.0, 32767.0);
-    let fine = mouse.altsnap_zone.clamp(0.0, 32767.0);
+    let fine = mouse.precision_zone.clamp(0.0, 32767.0);
     let max_speed = ((mouse.speed + mouse.acceleration) * 1.6).max(1.0);
 
     // Zone bands.

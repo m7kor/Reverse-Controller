@@ -1627,8 +1627,8 @@ mod tests {
     fn altsnap_is_continuous_at_its_zone() {
         let mut m = ms();
         m.altsnap_enabled = true;
-        m.altsnap_speed = 0.35;
-        let z = m.altsnap_zone;
+        m.precision_speed = 0.35;
+        let z = m.precision_zone;
         let below = altsnap_factor(z - 100.0, &m);
         let at = altsnap_factor(z, &m);
         let just_above = altsnap_factor(z + 100.0, &m);
@@ -1646,7 +1646,7 @@ mod tests {
     fn altsnap_never_speeds_the_pointer_up() {
         let mut m = ms();
         m.altsnap_enabled = true;
-        m.altsnap_speed = 0.35;
+        m.precision_speed = 0.35;
         let mut prev = f32::INFINITY;
         for mag in (0..=32767).step_by(500) {
             let f = altsnap_factor(mag as f32, &m);
@@ -1654,7 +1654,10 @@ mod tests {
                 f <= 1.0 + 1e-6,
                 "AltSnap must only slow down, got {f} at {mag}"
             );
-            assert!(f >= m.altsnap_speed - 1e-3, "must not drop below the floor");
+            assert!(
+                f >= m.precision_speed - 1e-3,
+                "must not drop below the floor"
+            );
             assert!(f <= prev + 1e-6, "curve must be monotonic");
             prev = f;
         }
@@ -1664,12 +1667,12 @@ mod tests {
     fn altsnap_reaches_its_floor_at_full_deflection() {
         let mut m = ms();
         m.altsnap_enabled = true;
-        m.altsnap_speed = 0.35;
+        m.precision_speed = 0.35;
         let full = altsnap_factor(32767.0, &m);
         assert!(
-            (full - m.altsnap_speed).abs() < 1e-3,
+            (full - m.precision_speed).abs() < 1e-3,
             "full deflection should hit the floor, got {full} want {}",
-            m.altsnap_speed
+            m.precision_speed
         );
     }
 

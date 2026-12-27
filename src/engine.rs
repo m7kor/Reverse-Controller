@@ -333,19 +333,19 @@ fn recently_used(
 /// Pushing the stick hard turns it into a precision tool: the per-frame step
 /// shrinks as deflection grows, so a fast drag stays smooth but can no longer
 /// skip past a small target. The curve is continuous — exactly `1.0` at
-/// `altsnap_zone` — so engaging AltSnap never causes a jump in pointer speed,
-/// and it eases down to `altsnap_speed` at full deflection.
+/// `precision_zone` — so engaging precision mode never causes a jump in pointer speed,
+/// and it eases down to `precision_speed` at full deflection.
 fn altsnap_factor(mag: f32, m: &crate::config::MouseSettings) -> f32 {
-    if !m.altsnap_enabled || m.altsnap_zone <= 0.0 {
+    if !m.altsnap_enabled || m.precision_zone <= 0.0 {
         return 1.0;
     }
-    let z = m.altsnap_zone.min(32767.0);
+    let z = m.precision_zone.min(32767.0);
     if mag <= z {
         return 1.0;
     }
     let t = ((mag - z) / (32767.0 - z).max(1.0)).clamp(0.0, 1.0);
     let s = t * t * (3.0 - 2.0 * t); // smoothstep: no kink at either end
-    1.0 + (m.altsnap_speed.clamp(0.05, 1.0) - 1.0) * s
+    1.0 + (m.precision_speed.clamp(0.05, 1.0) - 1.0) * s
 }
 
 #[derive(Clone)]

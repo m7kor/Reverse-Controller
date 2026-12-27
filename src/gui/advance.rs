@@ -210,7 +210,7 @@ impl SettingsApp {
                             &t("Of full deflection", "من أقصى ميل", lang),
                             |ui| {
                                 ui.add(
-                                    egui::Slider::new(&mut m.altsnap_zone, 1000.0..=32000.0)
+                                    egui::Slider::new(&mut m.precision_zone, 1000.0..=32000.0)
                                         .custom_formatter(|v, _| stick_pct(v)),
                                 );
                             },
@@ -222,7 +222,7 @@ impl SettingsApp {
                             &t("Of the pointer speed", "من سرعة المؤشر", lang),
                             |ui| {
                                 ui.add(
-                                    egui::Slider::new(&mut m.altsnap_speed, 0.05..=1.0)
+                                    egui::Slider::new(&mut m.precision_speed, 0.05..=1.0)
                                         .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
                                 );
                             },
