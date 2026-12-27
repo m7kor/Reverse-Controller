@@ -2433,16 +2433,36 @@ fn lang_of(arabic: bool) -> Lang {
     }
 }
 
+fn windows_fonts_dir() -> std::path::PathBuf {
+    use windows::Win32::UI::Shell::{FOLDERID_Fonts, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    if let Some(path) = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Fonts, KF_FLAG_DEFAULT, None)
+            .ok()
+            .and_then(|raw| {
+                let s = raw.to_string().ok();
+                windows::Win32::System::Com::CoTaskMemFree(Some(raw.0 as _));
+                s.map(std::path::PathBuf::from)
+            })
+    } {
+        return path;
+    }
+    if let Some(windir) = std::env::var_os("WINDIR") {
+        return std::path::PathBuf::from(windir).join("Fonts");
+    }
+    std::path::PathBuf::from(r"C:\Windows\Fonts")
+}
+
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let mut loaded: Vec<String> = Vec::new();
-    for (name, path) in [
-        ("segoe-ui", "C:\\Windows\\Fonts\\segoeui.ttf"),
-        ("tahoma", "C:\\Windows\\Fonts\\tahoma.ttf"),
-        ("segoe-sym", "C:\\Windows\\Fonts\\seguisym.ttf"),
-        ("arial", "C:\\Windows\\Fonts\\arial.ttf"),
+    let fonts_dir = windows_fonts_dir();
+    for (name, file) in [
+        ("segoe-ui", "segoeui.ttf"),
+        ("tahoma", "tahoma.ttf"),
+        ("segoe-sym", "seguisym.ttf"),
+        ("arial", "arial.ttf"),
     ] {
-        if let Ok(data) = std::fs::read(path) {
+        if let Ok(data) = std::fs::read(fonts_dir.join(file)) {
             fonts
                 .font_data
                 .insert(name.to_string(), egui::FontData::from_owned(data).into());
