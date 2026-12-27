@@ -293,18 +293,18 @@ pub fn show_volume(percent: u32, muted: bool) {
     };
 
     let title = if muted {
-        "Volume Muted".to_string()
+        tr("Volume Muted", "تم كتم الصوت")
     } else {
-        format!("Volume {pct}%")
+        tr(&format!("Volume {pct}%"), &format!("مستوى الصوت {pct}%"))
     };
 
     show_osd(OsdPayload {
         icon: icon.to_string(),
         title,
         subtitle: if muted {
-            "Sound Output Off".into()
+            tr("Sound Output Off", "مخرج الصوت متوقف")
         } else {
-            "Master Audio".into()
+            tr("Master Audio", "الصوت الرئيسي")
         },
         progress: Some(pct as f32 / 100.0),
         progress_color: color,
