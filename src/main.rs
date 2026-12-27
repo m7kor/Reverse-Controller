@@ -282,7 +282,7 @@ fn main() {
                                             "[main] refusing to overwrite unreadable config {}: {e}",
                                             config_path.display()
                                         );
-                                        return;
+                                        std::process::exit(1);
                                     }
                                 }
                             } else {
@@ -303,7 +303,7 @@ fn main() {
                                             config_path.display(),
                                             backup.display()
                                         );
-                                        return;
+                                        std::process::exit(1);
                                     }
                                 }
                             }
@@ -313,6 +313,7 @@ fn main() {
                                     "[main] failed to save imported config to {}: {e}",
                                     config_path.display()
                                 );
+                                std::process::exit(1);
                             } else {
                                 println!(
                                     "[main] merged {} binding(s) (stick settings updated: {}) from {} into {}",
@@ -329,8 +330,14 @@ fn main() {
                                 }
                             }
                         }
-                        Err(e) => eprintln!("[main] failed to parse {}: {e}", amgp_path.display()),
+                        Err(e) => {
+                            eprintln!("[main] failed to parse {}: {e}", amgp_path.display());
+                            std::process::exit(1);
+                        }
                     }
+                } else {
+                    eprintln!("[main] Usage: ReverseController.exe --import-amgp <input.amgp>");
+                    std::process::exit(2);
                 }
                 return;
             }
@@ -353,10 +360,14 @@ fn main() {
                             in_path.display(),
                             out_path.display()
                         ),
-                        Err(e) => eprintln!("[converter] Conversion error: {e}"),
+                        Err(e) => {
+                            eprintln!("[converter] Conversion error: {e}");
+                            std::process::exit(1);
+                        }
                     }
                 } else {
                     eprintln!("[converter] Usage: ReverseController.exe --convert <input.amgp> [output.json/ccp]");
+                    std::process::exit(2);
                 }
                 return;
             }
@@ -505,7 +516,10 @@ fn main() {
         let cfg = Config::default();
         match cfg.save(&config_path) {
             Ok(_) => println!("[main] wrote default config to {}", config_path.display()),
-            Err(e) => eprintln!("[main] failed to write config: {e}"),
+            Err(e) => {
+                eprintln!("[main] failed to write config: {e}");
+                std::process::exit(1);
+            }
         }
         return;
     }
