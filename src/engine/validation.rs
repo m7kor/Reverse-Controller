@@ -1956,4 +1956,139 @@ mod auto_reload_regressions {
         assert_eq!(e.auto_profile(), None);
         assert_eq!(e.config.active_profile, "Manual");
     }
+
+    #[test]
+    fn chord_gate_absorbs_staggered_chord_and_preserves_quick_tap_and_hold() {
+        let both = B_LEFT_SHOULDER | B_RIGHT_SHOULDER;
+        let mut gate = ChordGate::new(both);
+
+        // Staggered chord: LB then RB inside the 65 ms window.
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.008, true), 0);
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.020, true), 0);
+        assert_eq!(gate.filter(both, 0.008, true), both);
+
+        // Quick tap: LB pressed and released before the window ends must emit a one-frame pulse.
+        gate.reset();
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.008, true), 0);
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.016, true), 0);
+        assert_eq!(gate.filter(0, 0.008, true), B_LEFT_SHOULDER);
+        assert_eq!(gate.filter(0, 0.008, true), 0);
+
+        // Hold past the 65 ms window: passes through and stays held.
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.008, true), 0);
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.040, true), 0);
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.030, true), B_LEFT_SHOULDER);
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.008, true), B_LEFT_SHOULDER);
+    }
+
+    #[test]
+    fn staggered_lb_then_rb_enters_window_mode_without_firing_lb() {
+        let cfg = Config {
+            disable_in_fullscreen: false,
+            ..Config::default()
+        };
+        let mut e = Engine::new(w32::XInputApi::load().unwrap(), cfg);
+        for entry in &mut e.digital {
+            if entry.def.input == Input::LeftShoulder && entry.def.modifier.is_none() {
+                entry.def.action = Action::DoNothing;
+            }
+        }
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_LEFT_SHOULDER,
+            ..Default::default()
+        }));
+        e.update(0.0, 0.008);
+        assert!(!e.window_layer);
+        assert!(
+            e.digital
+                .iter()
+                .all(|d| !(d.def.input == Input::LeftShoulder && d.is_down)),
+            "LB must wait for the chord window before firing"
+        );
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_LEFT_SHOULDER | B_RIGHT_SHOULDER,
+            ..Default::default()
+        }));
+        e.update(0.016, 0.008);
+        assert!(e.window_layer, "staggered LB+RB enters window mode");
+        assert!(e
+            .digital
+            .iter()
+            .all(|d| !(d.def.input == Input::LeftShoulder && d.is_down)));
+    }
+
+    #[test]
+    fn staggered_start_then_back_toggles_without_firing_start() {
+        let mut cfg = Config {
+            disable_in_fullscreen: false,
+            ..Config::default()
+        };
+        cfg.controller.haptic_feedback = false;
+        let mut e = Engine::new(w32::XInputApi::load().unwrap(), cfg);
+        for entry in &mut e.digital {
+            if entry.def.input == Input::Start && entry.def.modifier.is_none() {
+                entry.def.action = Action::DoNothing;
+            }
+        }
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_START,
+            ..Default::default()
+        }));
+        e.update(0.0, 0.008);
+        assert!(e.is_enabled());
+        assert!(
+            e.digital
+                .iter()
+                .all(|d| !(d.def.input == Input::Start && d.is_down)),
+            "Start must wait for the chord window before firing"
+        );
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_START | B_BACK,
+            ..Default::default()
+        }));
+        e.update(0.016, 0.008);
+        assert!(!e.is_enabled(), "staggered Start+Back toggles engine off");
+        assert!(e
+            .digital
+            .iter()
+            .all(|d| !(d.def.input == Input::Start && d.is_down)));
+    }
+
+    #[test]
+    fn quick_lb_tap_fires_once_on_release() {
+        let cfg = Config {
+            disable_in_fullscreen: false,
+            ..Config::default()
+        };
+        let mut e = Engine::new(w32::XInputApi::load().unwrap(), cfg);
+        for entry in &mut e.digital {
+            if entry.def.input == Input::LeftShoulder && entry.def.modifier.is_none() {
+                entry.def.action = Action::DoNothing;
+            }
+        }
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_LEFT_SHOULDER,
+            ..Default::default()
+        }));
+        e.update(0.0, 0.008);
+        e.update(0.016, 0.008);
+        assert!(e
+            .digital
+            .iter()
+            .all(|d| !(d.def.input == Input::LeftShoulder && d.is_down)));
+        // Releasing quickly emits the tap pulse on the release frame.
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
+        e.update(0.024, 0.008);
+        assert!(
+            e.digital.iter().any(|d| d.def.input == Input::LeftShoulder
+                && d.def.modifier.is_none()
+                && d.is_down),
+            "quick LB tap must not be lost"
+        );
+        e.update(0.032, 0.008);
+        assert!(e
+            .digital
+            .iter()
+            .all(|d| !(d.def.input == Input::LeftShoulder && d.is_down)));
+    }
 }

@@ -80,6 +80,8 @@ impl Engine {
         self.window_suppress_buttons = 0;
         self.window_drag_armed = false;
         self.window_resize_armed = false;
+        self.bumper_gate.reset();
+        self.back_start_gate.reset();
         if self.drag_locked {
             mouse::button_up(crate::mouse::MouseButton::Left);
             self.drag_locked = false;

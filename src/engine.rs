@@ -597,6 +597,8 @@ pub struct Engine {
     /// Chord members already consumed by Back+Start stay unavailable until
     /// each physical member has actually been released.
     toggle_chord_consumed: u16,
+    bumper_gate: ChordGate,
+    back_start_gate: ChordGate,
     nav_grid_active: bool,
     nav_mouse_down: bool,
     last_cursor_pos: Option<(i32, i32)>,
@@ -891,6 +893,8 @@ impl Engine {
             recent_window: None,
             toggle_chord_down: false,
             toggle_chord_consumed: 0,
+            bumper_gate: ChordGate::new(B_LEFT_SHOULDER | B_RIGHT_SHOULDER),
+            back_start_gate: ChordGate::new(B_BACK | B_START),
             nav_grid_active: false,
             nav_mouse_down: false,
             last_cursor_pos: None,
@@ -1543,6 +1547,7 @@ impl Engine {
             self.guide_hold_powered_off = false;
             self.toggle_chord_down = false;
             self.toggle_chord_consumed = 0;
+            self.back_start_gate.reset();
         }
 
         // Exactly one mode owns this frame. Resolve it before performing any
@@ -1797,14 +1802,43 @@ impl Engine {
             return;
         }
 
+        // --- Chord gates: briefly hold LB/RB and Back/Start single presses so a
+        // staggered chord never fires the first button's binding before the
+        // second arrives. Quick taps are emitted on release so none are lost.
+        let mod_active = self.current_mods != 0 || self.next_mods != 0;
+        let buttons = self
+            .bumper_gate
+            .filter(buttons, dt, window_control && !mod_active);
+        let back_is_mod = self.digital.iter().any(|e| {
+            e.def.input == Input::Back
+                && e.def.modifier.is_none()
+                && matches!(e.def.action, Action::Modifier(_))
+        });
+        let dispatch_buttons = self.back_start_gate.filter(
+            buttons,
+            dt,
+            shortcuts_allowed && self.toggle_chord_consumed == 0,
+        );
+        let mod_buttons = if back_is_mod {
+            buttons
+        } else {
+            dispatch_buttons
+        };
+
         // --- Modifier production (double-buffered, 1-frame delay) ---
         self.current_mods = self.next_mods;
         let trigger_threshold = self.config.controller.trigger_threshold;
         let mut produced: u8 = 0;
         for e in &self.digital {
             if let Action::Modifier(m) = &e.def.action {
-                let active =
-                    input_active(e.def.input, buttons, lt, rt, trigger_threshold, e.is_down);
+                let active = input_active(
+                    e.def.input,
+                    mod_buttons,
+                    lt,
+                    rt,
+                    trigger_threshold,
+                    e.is_down,
+                );
                 let gate = modifier_bit(e.def.modifier);
                 if active && (gate == 0 || (self.current_mods & gate) == gate) {
                     produced |= modifier_bit(Some(*m));
@@ -1822,7 +1856,19 @@ impl Engine {
         for e in &mut self.digital {
             let this_mod = modifier_bit(e.def.modifier);
             let not_consumed_yet = consumed_button != Some(e.def.input) || consumed_mod == this_mod;
-            let active = input_active(e.def.input, buttons, lt, rt, trigger_threshold, e.is_down);
+            let entry_buttons = if matches!(e.def.action, Action::Modifier(_)) {
+                mod_buttons
+            } else {
+                dispatch_buttons
+            };
+            let active = input_active(
+                e.def.input,
+                entry_buttons,
+                lt,
+                rt,
+                trigger_threshold,
+                e.is_down,
+            );
             let gate_ok = this_mod == 0 || (self.current_mods & this_mod) != 0;
             let should = not_consumed_yet && active && gate_ok;
             if should {
@@ -1944,6 +1990,81 @@ struct KeyboardStickChord {
     pending: u16,
     elapsed: f64,
     wait_release: bool,
+}
+
+/// Delays individual members of a two-button chord briefly so a staggered
+/// press enters the chord instead of firing the first button's binding.
+/// Quick single taps are emitted as a one-frame pulse on release so they are
+/// never lost.
+#[derive(Default)]
+struct ChordGate {
+    members: u16,
+    pending: u16,
+    elapsed: f64,
+    passed_through: u16,
+}
+
+impl ChordGate {
+    const WINDOW_SECS: f64 = 0.065;
+
+    fn new(members: u16) -> Self {
+        Self {
+            members,
+            ..Default::default()
+        }
+    }
+
+    fn reset(&mut self) {
+        self.pending = 0;
+        self.elapsed = 0.0;
+        self.passed_through = 0;
+    }
+
+    fn filter(&mut self, buttons: u16, dt: f64, active: bool) -> u16 {
+        if !active {
+            self.reset();
+            return buttons;
+        }
+        let held = buttons & self.members;
+        self.passed_through &= held;
+        if held == self.members {
+            self.pending = 0;
+            self.elapsed = 0.0;
+            self.passed_through = 0;
+            return buttons;
+        }
+        if held == 0 {
+            if self.pending != 0 {
+                let tap = self.pending;
+                self.pending = 0;
+                self.elapsed = 0.0;
+                return (buttons & !self.members) | tap;
+            }
+            return buttons;
+        }
+        if self.passed_through & held == held {
+            return buttons;
+        }
+        if self.pending == 0 {
+            self.pending = held;
+            self.elapsed = 0.0;
+            return buttons & !self.members;
+        }
+        if self.pending == held {
+            self.elapsed += dt.max(0.0);
+            if self.elapsed >= Self::WINDOW_SECS {
+                self.pending = 0;
+                self.elapsed = 0.0;
+                self.passed_through = held;
+                return buttons;
+            }
+            return buttons & !self.members;
+        }
+        let tap = self.pending;
+        self.pending = held;
+        self.elapsed = 0.0;
+        (buttons & !self.members) | tap
+    }
 }
 impl KeyboardStickChord {
     fn update(&mut self, buttons: u16, newly: u16, dt: f64) -> Option<u16> {

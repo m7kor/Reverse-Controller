@@ -28,6 +28,8 @@ impl Engine {
         self.window_suppress_buttons = 0;
         self.window_drag_armed = false;
         self.window_resize_armed = false;
+        self.bumper_gate.reset();
+        self.back_start_gate.reset();
         self.rumble_pulse(12000, 14000, 0.05);
         crate::osd::show_info(
             "▣",
@@ -53,6 +55,8 @@ impl Engine {
         self.window_layer = false;
         self.window_prev_buttons = 0;
         self.window_suppress_buttons = buttons;
+        self.bumper_gate.reset();
+        self.back_start_gate.reset();
     }
 
     pub(super) fn release_layer_entry(&mut self) {
