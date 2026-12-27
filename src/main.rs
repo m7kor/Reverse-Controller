@@ -135,6 +135,7 @@ fn main() {
         // Release builds abort right after this hook; let go of anything the
         // app was holding so no key or button stays stuck system-wide.
         platform::release_stuck_input();
+        altsnap::restore_modified_windows();
         if platform::navigation_changed_here() {
             platform::restore_windows_gamepad_navigation();
         }
@@ -1214,6 +1215,7 @@ fn main() {
         std::thread::sleep(Duration::from_millis(3500));
         platform::log_debug("[main] run_watch safety net timeout expired, exiting");
         platform::release_stuck_input();
+        altsnap::restore_modified_windows();
         if platform::navigation_changed_here() {
             platform::restore_windows_gamepad_navigation();
         }
@@ -1290,6 +1292,7 @@ fn main() {
     platform::log_debug("[main] bye");
     println!("[main] bye");
     platform::release_stuck_input();
+    altsnap::restore_modified_windows();
     // Put the gamepad-navigation setting back: while the app is not running,
     // Windows should behave the way the user configured it.
     if platform::navigation_changed_here() {

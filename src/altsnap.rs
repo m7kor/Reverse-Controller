@@ -202,6 +202,7 @@ pub enum ResizeQuadrant {
 static ROLLED_WINDOWS: Mutex<Option<HashMap<usize, i32>>> = Mutex::new(None);
 static SNAP_TARGET_CACHE: Mutex<Vec<(usize, RECT)>> = Mutex::new(Vec::new());
 static WINDOW_OPACITY: Mutex<Option<HashMap<usize, u8>>> = Mutex::new(None);
+static PINNED_WINDOWS: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::new(None);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 
 pub static ALTSNAP_ENABLED: AtomicBool = AtomicBool::new(true);
@@ -1228,6 +1229,16 @@ pub fn toggle_topmost(root: HWND) -> bool {
         // same-thread request is synchronous, so inspect the actual style
         // before announcing success. A foreign GUI thread must remain async:
         // its returned BOOL only acknowledges queuing, not completion.
+        let record_pin = |pinned: bool| {
+            let mut pins = PINNED_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+            let set = pins.get_or_insert_with(std::collections::HashSet::new);
+            set.retain(|id| IsWindow(*id as HWND) != 0);
+            if pinned {
+                set.insert(root as usize);
+            } else {
+                set.remove(&(root as usize));
+            }
+        };
         if !asynchronous {
             let observed = GetWindowLongPtrW(root, GWL_EXSTYLE) as usize & WS_EX_TOPMOST != 0;
             if observed == is_topmost {
@@ -1237,6 +1248,7 @@ pub fn toggle_topmost(root: HWND) -> bool {
                 return is_topmost;
             }
         } else {
+            record_pin(!is_topmost);
             crate::osd::show_info(
                 "📌",
                 &crate::osd::tr("Pin change requested", "طُلب تغيير تثبيت النافذة"),
@@ -1247,6 +1259,7 @@ pub fn toggle_topmost(root: HWND) -> bool {
             );
             return !is_topmost;
         }
+        record_pin(!is_topmost);
         if is_topmost {
             crate::osd::show_info(
                 "📌",
@@ -1469,6 +1482,78 @@ pub fn set_window_opacity(root: HWND, alpha: u8) -> bool {
                 | SWP_ASYNCWINDOWPOS,
         );
         true
+    }
+}
+
+/// Restore rolled-up height, modified opacity, and topmost flags for windows
+/// that this process changed. Windows that were already topmost externally are
+/// never touched.
+pub fn restore_modified_windows() {
+    let rolled: Vec<(usize, i32)> = {
+        let mut guard = ROLLED_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .take()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default()
+    };
+    for (id, orig_h) in rolled {
+        let root = id as HWND;
+        if !window_alive(root) {
+            continue;
+        }
+        unsafe {
+            let mut rect: RECT = std::mem::zeroed();
+            if GetWindowRect(root, &mut rect) != 0 && rect.right > rect.left {
+                let _ = SetWindowPos(
+                    root,
+                    std::ptr::null_mut(),
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    orig_h,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | window_pos_async_flag(root),
+                );
+            }
+        }
+    }
+
+    let opaque: Vec<usize> = {
+        let mut guard = WINDOW_OPACITY.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .take()
+            .map(|m| m.into_keys().collect())
+            .unwrap_or_default()
+    };
+    for id in opaque {
+        let root = id as HWND;
+        if window_alive(root) {
+            let _ = set_window_opacity(root, 255);
+        }
+    }
+
+    let pinned: Vec<usize> = {
+        let mut guard = PINNED_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .take()
+            .map(|s| s.into_iter().collect())
+            .unwrap_or_default()
+    };
+    for id in pinned {
+        let root = id as HWND;
+        if !window_alive(root) {
+            continue;
+        }
+        unsafe {
+            let _ = SetWindowPos(
+                root,
+                HWND_NOTOPMOST as HWND,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | window_pos_async_flag(root),
+            );
+        }
     }
 }
 

@@ -423,6 +423,105 @@ mod tests {
     }
 
     #[test]
+    fn restore_modified_windows_restores_roll_opacity_and_only_owned_pins() {
+        extern "system" {
+            fn CreateWindowExW(
+                ex_style: DWORD,
+                class: *const u16,
+                name: *const u16,
+                style: DWORD,
+                x: i32,
+                y: i32,
+                width: i32,
+                height: i32,
+                parent: HWND,
+                menu: *mut c_void,
+                module: *mut c_void,
+                param: *mut c_void,
+            ) -> HWND;
+            fn DestroyWindow(hwnd: HWND) -> BOOL;
+        }
+        struct HiddenWindow(HWND);
+        impl Drop for HiddenWindow {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+        let make = |label: &str| {
+            let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
+            let title = format!("{label}\0").encode_utf16().collect::<Vec<_>>();
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    title.as_ptr(),
+                    0x00CF_0000,
+                    100,
+                    120,
+                    450,
+                    320,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    GetModuleHandleW(std::ptr::null()),
+                    std::ptr::null_mut(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            HiddenWindow(hwnd)
+        };
+        let owned = make("RC_RestoreOwned");
+        let external = make("RC_RestoreExternal");
+        let mut initial = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(owned.0, &mut initial) }, 0);
+        let orig_h = initial.bottom - initial.top;
+
+        // Roll up and adjust opacity on `owned`.
+        toggle_roll_up(owned.0);
+        cycle_transparency(owned.0, 20);
+        // Externally pin `external` (without going through toggle_topmost).
+        unsafe {
+            SetWindowPos(
+                external.0,
+                HWND_TOPMOST as HWND,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        let external_was_topmost =
+            unsafe { GetWindowLongPtrW(external.0, GWL_EXSTYLE) } as usize & WS_EX_TOPMOST != 0;
+
+        // Pin `owned` through toggle_topmost.
+        let owned_pinned = toggle_topmost(owned.0);
+
+        restore_modified_windows();
+
+        let mut restored = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(owned.0, &mut restored) }, 0);
+        assert_eq!(restored.bottom - restored.top, orig_h, "height restored");
+        assert!(!owns_layered_style(owned.0), "layered style restored");
+        if owned_pinned {
+            assert_eq!(
+                unsafe { GetWindowLongPtrW(owned.0, GWL_EXSTYLE) } as usize & WS_EX_TOPMOST,
+                0,
+                "owned topmost pin must be removed on shutdown"
+            );
+        }
+        if external_was_topmost {
+            assert_ne!(
+                unsafe { GetWindowLongPtrW(external.0, GWL_EXSTYLE) } as usize & WS_EX_TOPMOST,
+                0,
+                "externally pinned window must remain topmost"
+            );
+        }
+        assert!(ROLLED_WINDOWS.lock().unwrap().is_none());
+        assert!(WINDOW_OPACITY.lock().unwrap().is_none());
+        assert!(PINNED_WINDOWS.lock().unwrap().is_none());
+    }
+
+    #[test]
     fn test_detect_resize_quadrant() {
         let rect = RECT {
             left: 100,
