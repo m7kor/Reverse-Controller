@@ -364,6 +364,36 @@ pub fn get_hook_thread_id() -> u32 {
 /// Edges that would leave the two windows touching are preferred over
 /// lining one edge up with the other, which is how the drag has always
 /// behaved.
+/// Margin reserved when deciding whether a window is small enough relative
+/// to a work area axis to snap to its edges without getting trapped.
+pub(crate) fn snap_axis_margin(snap_dist: i32) -> i32 {
+    snap_dist.saturating_mul(3)
+}
+
+/// True when `vis_len` fits comfortably inside `work_len` with room for edge snapping.
+pub(crate) fn fits_for_edge_snap(vis_len: i32, work_len: i32, snap_dist: i32) -> bool {
+    vis_len < work_len.saturating_sub(snap_axis_margin(snap_dist))
+}
+
+/// Snap a visible interval `[vis_pos, vis_pos + vis_len]` to `[wa_min, wa_max]`
+/// when within `snap_dist`, returning the new outer coordinate (offset by `border_lead`).
+pub(crate) fn snap_edge_outer(
+    vis_pos: i32,
+    vis_len: i32,
+    wa_min: i32,
+    wa_max: i32,
+    border_lead: i32,
+    snap_dist: i32,
+) -> Option<i32> {
+    if (vis_pos - wa_min).abs() <= snap_dist {
+        Some(wa_min - border_lead)
+    } else if (vis_pos + vis_len - wa_max).abs() <= snap_dist {
+        Some(wa_max - vis_len - border_lead)
+    } else {
+        None
+    }
+}
+
 fn magnetic_snap_x(
     vis_x: i32,
     vis_w: i32,
@@ -1959,25 +1989,24 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                                 let vis_h = height - borders.1 - borders.3;
 
                                 // Prevent horizontal edge trap: only snap if window fits with room to spare
-                                let margin = snap_dist.saturating_mul(3);
-                                if vis_w < work_area.2.saturating_sub(margin) {
-                                    if (vis_x - wa_x).abs() <= snap_dist {
-                                        outer_x = wa_x - borders.0;
-                                    } else if (vis_x + vis_w - wa_right).abs() <= snap_dist {
-                                        outer_x = wa_right - vis_w - borders.0;
+                                if fits_for_edge_snap(vis_w, work_area.2, snap_dist) {
+                                    if let Some(snapped) = snap_edge_outer(
+                                        vis_x, vis_w, wa_x, wa_right, borders.0, snap_dist,
+                                    ) {
+                                        outer_x = snapped;
                                     }
                                 }
 
                                 // Prevent vertical edge trap: only snap if window fits and not in unmaximize grace zone
-                                let in_unmaximize_grace =
-                                    *unmaximized && (pt.y - start_cursor.1).abs() < margin;
+                                let in_unmaximize_grace = *unmaximized
+                                    && (pt.y - start_cursor.1).abs() < snap_axis_margin(snap_dist);
                                 if !in_unmaximize_grace
-                                    && vis_h < work_area.3.saturating_sub(margin)
+                                    && fits_for_edge_snap(vis_h, work_area.3, snap_dist)
                                 {
-                                    if (vis_y - wa_y).abs() <= snap_dist {
-                                        outer_y = wa_y - borders.1;
-                                    } else if (vis_y + vis_h - wa_bottom).abs() <= snap_dist {
-                                        outer_y = wa_bottom - vis_h - borders.1;
+                                    if let Some(snapped) = snap_edge_outer(
+                                        vis_y, vis_h, wa_y, wa_bottom, borders.1, snap_dist,
+                                    ) {
+                                        outer_y = snapped;
                                     }
                                 }
 

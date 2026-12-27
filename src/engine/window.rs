@@ -762,11 +762,10 @@ impl Engine {
             );
             // A window that is already wider or taller than the screen has
             // no inside to line up from; leave that axis alone.
-            let margin = snap_dist.saturating_mul(3);
-            if vis_w < wa_w.saturating_sub(margin) {
+            if crate::altsnap::fits_for_edge_snap(vis_w, wa_w, snap_dist) {
                 display_x = mx.round() as i32 - border_left;
             }
-            if vis_h < wa_h.saturating_sub(margin) {
+            if crate::altsnap::fits_for_edge_snap(vis_h, wa_h, snap_dist) {
                 display_y = my.round() as i32 - border_top;
             }
         } else {
