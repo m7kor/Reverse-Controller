@@ -693,6 +693,21 @@ fn show_menu(hwnd: HWND) {
     }
 }
 
+fn elevate_relaunch_args(original_args: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = original_args
+        .iter()
+        .filter(|a| {
+            !matches!(
+                a.as_str(),
+                "--elevate" | "--autostart" | "--no-elevate" | "--wait-instance"
+            )
+        })
+        .cloned()
+        .collect();
+    out.push("--wait-instance".to_string());
+    out
+}
+
 fn handle_cmd(id: u16) {
     match id {
         IDM_TOGGLE => {
@@ -728,7 +743,9 @@ fn handle_cmd(id: u16) {
             with_ctx(|ctx| crate::doctor::open_report(&ctx.config_path));
         }
         IDM_ELEVATE => {
-            if let Ok(()) = crate::platform::relaunch_elevated(&[]) {
+            let original: Vec<String> = std::env::args().skip(1).collect();
+            let relaunch_args = elevate_relaunch_args(&original);
+            if let Ok(()) = crate::platform::relaunch_elevated(&relaunch_args) {
                 with_ctx(|ctx| {
                     ctx.running.store(false, Ordering::Relaxed);
                 });
@@ -900,6 +917,26 @@ mod tests {
         assert_eq!(
             dotted[6 * ICON_SIZE + 26] & 0x00FF_FFFF,
             (46 << 16) | (204 << 8) | 113
+        );
+    }
+
+    #[test]
+    fn elevate_relaunch_preserves_config_arg_and_adds_wait_flag() {
+        let args = vec![
+            "--config".to_string(),
+            r"D:\custom\config.json".to_string(),
+            "--no-elevate".to_string(),
+            "--autostart".to_string(),
+            "--trace-pad".to_string(),
+        ];
+        assert_eq!(
+            elevate_relaunch_args(&args),
+            vec![
+                "--config",
+                r"D:\custom\config.json",
+                "--trace-pad",
+                "--wait-instance"
+            ]
         );
     }
 

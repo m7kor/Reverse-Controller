@@ -198,6 +198,7 @@ fn main() {
     let mut trace_pad = false;
     let mut no_elevate = false;
     let mut from_autostart = false;
+    let mut wait_for_instance = false;
     let mut install_now = false;
     let mut uninstall_now = false;
     let mut quiet = false;
@@ -380,6 +381,7 @@ fn main() {
             "--uninstall" => uninstall_now = true,
             "--quiet" => quiet = true,
             "--no-elevate" => no_elevate = true,
+            "--wait-instance" => wait_for_instance = true,
             // Set by the Windows startup entries, so a second copy started at
             // sign-in stays quiet instead of opening Settings.
             "--autostart" => from_autostart = true,
@@ -541,9 +543,12 @@ fn main() {
     }
 
     // Probe handles are closed before retrying, and the actual owner is RAII.
+    // When relaunched by "Restart as administrator", wait longer for the old
+    // process to finish saving settings and releasing the lock.
+    let lock_attempts = if wait_for_instance { 50 } else { 6 };
     let _instance_guard = match win32::acquire_named_instance(
         "Local\\ControllerCompanionRust_InstanceLock",
-        6,
+        lock_attempts,
         Duration::from_millis(100),
     ) {
         Ok(guard) => guard,
