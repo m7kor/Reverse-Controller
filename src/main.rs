@@ -115,6 +115,16 @@ fn set_timer_resolution(period: u32) {
 }
 
 fn main() {
+    // Restrict dynamic DLL loading to System32 so a planted DLL next to a
+    // portable executable (e.g. in Downloads) cannot be loaded as administrator.
+    unsafe {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+        }
+        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
     // Before anything can create a window: the window-management code needs
     // the cursor position and the window rectangles to be in the same units.
     platform::set_dpi_awareness();

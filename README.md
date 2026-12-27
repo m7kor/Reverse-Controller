@@ -47,7 +47,7 @@
 
 Requires **Windows 10/11 x64**, a controller exposed by Windows through XInput or the Windows joystick API, and graphics drivers capable of running the WGPU settings interface. Hardware compatibility depends on the device and its driver; a matching controller name alone is not a guarantee.
 
-This MSVC build imports `VCRUNTIME140.dll`. Install the **x64 Microsoft Visual C++ v14 Redistributable** from [Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) if it is missing. This prerequisite applies to both the standalone EXE and portable ZIP.
+The MSVC release build links the C runtime statically (`+crt-static`), so no separate Visual C++ Redistributable (`VCRUNTIME140.dll`) installation is required. This applies to both the standalone EXE and portable ZIP.
 
 ### Release downloads
 

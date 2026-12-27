@@ -34,7 +34,7 @@
 
 المتطلبات: **Windows 10/11 بنواة x64**، ويد تحكم يتعرف عليها ويندوز عبر XInput أو واجهة عصا التحكم، وتعريف رسومي يدعم واجهة الإعدادات المبنية على WGPU. يختلف توافق الأيادي بحسب الجهاز وتعريفه.
 
-هذه النسخة تعتمد على `VCRUNTIME140.dll`. إذا كان مفقوداً، ثبّت **Microsoft Visual C++ v14 Redistributable بنواة x64** من [Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). هذا المتطلب ينطبق على EXE المستقل والحزمة المحمولة.
+تربط نسخة MSVC وقت تشغيل C ثابتاً (`+crt-static`)، لذلك لا تحتاج إلى تثبيت **Microsoft Visual C++ Redistributable** (`VCRUNTIME140.dll`) بشكل منفصل. ينطبق ذلك على EXE المستقل والحزمة المحمولة.
 
 ### ملفات الإصدار
 
