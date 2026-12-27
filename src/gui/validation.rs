@@ -1030,7 +1030,7 @@ mod page_flash_regressions {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1000.0, 900.0),
+                egui::vec2(1000.0, 2000.0),
             )),
             ..Default::default()
         };

@@ -2165,10 +2165,12 @@ mod auto_reload_regressions {
             if b.input == Input::LeftThumb && b.modifier.is_none() {
                 b.action = Action::Modifier(Modifier::Back);
             }
-            if b.input == Input::Start && b.modifier == Some(Modifier::Back) {
-                b.action = Action::DoNothing;
-            }
         }
+        cfg.bindings.push(PadBindingDef {
+            input: Input::Start,
+            modifier: Some(Modifier::Back),
+            action: Action::DoNothing,
+        });
         let mut e = Engine::new(w32::XInputApi::load().unwrap(), cfg);
 
         // Hold L3 (so double-buffered modifier activates), then hold Start past the chord window.

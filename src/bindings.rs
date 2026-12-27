@@ -180,7 +180,6 @@ pub fn default_profile() -> Vec<PadBindingDef> {
                 repeat: false,
             },
         ),
-        dm(I::Start, back, A::ToggleEnabled),
         dm(I::LeftThumb, back, A::ToggleDragLock),
         dm(I::RightStick, back, A::WindowDrag),
         dm(I::LeftStick, back, A::WindowResize),

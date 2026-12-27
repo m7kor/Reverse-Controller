@@ -113,7 +113,7 @@ fn check_config(b: &mut Builder, path: &Path, loaded: Result<Config, String>) ->
     let risky = crate::config::risky_elevated_combos(&config.bindings);
     if !risky.is_empty() {
         b.warn(format!(
-            "Elevated config contains system-shell shortcuts in writable config.json: {}",
+            "System-shell shortcuts in writable config.json (run elevated if started as administrator): {}",
             risky.join(", ")
         ));
     }

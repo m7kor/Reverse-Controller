@@ -525,12 +525,11 @@ pub(super) fn second_layer_card(
         );
         return CalloutRequest::None;
     }
-    if input == Input::Start {
-        let badge = format!("{}{}", ctx.second_prefix, input_short(input));
+    if input == Input::Start && ctx.modifier == Input::Back {
         blueprint_info_card(
             ui,
             ctx.lang,
-            &badge,
+            "Back + Start",
             &t(
                 "Turns desktop control on/off",
                 "يشغّل/يوقف التحكم المكتبي",
