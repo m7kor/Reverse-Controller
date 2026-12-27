@@ -855,6 +855,11 @@ pub fn is_iconic(hwnd: *mut std::ffi::c_void) -> bool {
     unsafe { IsIconic(hwnd) != 0 }
 }
 
+/// Shared `kernel32::CloseHandle` wrapper to avoid repeating raw extern blocks.
+pub fn close_handle(handle: *mut std::ffi::c_void) -> bool {
+    unsafe { CloseHandle(handle) != 0 }
+}
+
 pub fn is_zoomed(hwnd: *mut std::ffi::c_void) -> bool {
     #[link(name = "user32")]
     extern "system" {

@@ -1791,7 +1791,6 @@ pub fn caret_screen_pos() -> Option<(i32, i32)> {
 #[link(name = "kernel32")]
 extern "system" {
     fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
-    fn CloseHandle(h: HANDLE) -> BOOL;
     fn QueryFullProcessImageNameW(h: HANDLE, flags: DWORD, exe: *mut u16, size: *mut DWORD)
         -> BOOL;
 }
@@ -1867,7 +1866,7 @@ pub fn foreground_process_name() -> Option<String> {
         let mut buf = [0u16; 512];
         let mut size = buf.len() as DWORD;
         let ok = QueryFullProcessImageNameW(proc, 0, buf.as_mut_ptr(), &mut size);
-        CloseHandle(proc);
+        let _ = crate::win32::close_handle(proc);
         if ok == 0 {
             return None;
         }
@@ -2339,7 +2338,6 @@ pub(crate) fn hwnd_belongs_to_our_exe(hwnd: HWND) -> bool {
             buf: *mut u16,
             size: *mut u32,
         ) -> i32;
-        fn CloseHandle(h: *mut c_void) -> i32;
     }
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     unsafe {
@@ -2350,7 +2348,7 @@ pub(crate) fn hwnd_belongs_to_our_exe(hwnd: HWND) -> bool {
         let mut buf = [0u16; 32768];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0;
-        CloseHandle(h);
+        let _ = crate::win32::close_handle(h);
         if !ok {
             return false;
         }
@@ -2568,7 +2566,6 @@ pub fn is_elevated() -> bool {
             token_information_length: DWORD,
             return_length: *mut DWORD,
         ) -> BOOL;
-        fn CloseHandle(handle: HANDLE) -> BOOL;
     }
     #[link(name = "kernel32")]
     extern "system" {
@@ -2599,7 +2596,7 @@ pub fn is_elevated() -> bool {
             std::mem::size_of::<TokenElevation>() as DWORD,
             &mut return_length,
         );
-        CloseHandle(token);
+        let _ = crate::win32::close_handle(token);
         success != 0 && elevation.token_is_elevated != 0
     }
 }
@@ -2622,7 +2619,6 @@ pub fn can_elevate_same_user() -> bool {
             token_information_length: DWORD,
             return_length: *mut DWORD,
         ) -> BOOL;
-        fn CloseHandle(handle: HANDLE) -> BOOL;
     }
     #[link(name = "kernel32")]
     extern "system" {
@@ -2647,7 +2643,7 @@ pub fn can_elevate_same_user() -> bool {
             std::mem::size_of::<DWORD>() as DWORD,
             &mut return_length,
         );
-        CloseHandle(token);
+        let _ = crate::win32::close_handle(token);
         success != 0 && elevation_type == TOKEN_ELEVATION_TYPE_LIMITED
     }
 }
@@ -2733,7 +2729,6 @@ pub fn relaunch_elevated_and_wait(args: &[String]) -> Result<u32, String> {
     extern "system" {
         fn WaitForSingleObject(handle: HANDLE, ms: DWORD) -> DWORD;
         fn GetExitCodeProcess(handle: HANDLE, exit_code: *mut DWORD) -> BOOL;
-        fn CloseHandle(handle: HANDLE) -> BOOL;
     }
 
     let exe = std::env::current_exe().map_err(|e| format!("{e}"))?;
@@ -2777,7 +2772,7 @@ pub fn relaunch_elevated_and_wait(args: &[String]) -> Result<u32, String> {
         WaitForSingleObject(info.hProcess, INFINITE);
         let mut exit_code: DWORD = 1;
         let ok = GetExitCodeProcess(info.hProcess, &mut exit_code);
-        CloseHandle(info.hProcess);
+        let _ = crate::win32::close_handle(info.hProcess);
         if ok == 0 {
             return Err(format!(
                 "could not read installer exit code: {}",
