@@ -125,6 +125,16 @@ fn set_timer_resolution(period: u32) {
     }
 }
 
+fn should_auto_elevate(
+    elevated: bool,
+    no_elevate: bool,
+    is_cli_helper: bool,
+    from_autostart: bool,
+    installed: bool,
+) -> bool {
+    !elevated && !no_elevate && !is_cli_helper && !from_autostart && installed
+}
+
 fn main() {
     // Restrict dynamic DLL loading to System32 so a planted DLL next to a
     // portable executable (e.g. in Downloads) cannot be loaded as administrator.
@@ -486,14 +496,39 @@ fn main() {
     {
         return;
     }
-    // Automatic Administrator elevation for a normal launch. The logon task
-    // (`--autostart`) is already elevated, and the per-user fallback entry
-    // must never raise a consent prompt at sign-in.
-    if !elevated && !no_elevate && !is_cli_helper && !from_autostart {
-        println!("[main] Elevating process to run as Administrator...");
+    if elevated_wrong_user
+        && !install_now
+        && !uninstall_now
+        && !is_cli_helper
+        && !validate_config
+        && !doctor
+    {
+        platform::log_debug(
+            "[main] refusing to run elevated under a different account than the signed-in session user",
+        );
+        eprintln!(
+            "[main] refusing to run elevated under a different account than the signed-in session user"
+        );
+        install::warn_wrong_account();
+        std::process::exit(1);
+    }
+    // Automatic Administrator elevation applies only to the protected
+    // per-machine installed copy. Uninstalled portable copies run unelevated
+    // unless the user explicitly passes `--elevate` or picks "Restart as
+    // administrator" from the tray menu.
+    if should_auto_elevate(
+        elevated,
+        no_elevate,
+        is_cli_helper,
+        from_autostart,
+        install::running_installed(),
+    ) {
+        println!("[main] Elevating installed copy to run as Administrator...");
         if let Ok(()) = platform::relaunch_elevated(&args) {
             return;
         }
+    } else if !elevated && !no_elevate && !is_cli_helper && !from_autostart {
+        platform::log_debug("[main] skipping automatic elevation for uninstalled portable copy");
     }
 
     // Ensure Windows built-in XAML/UWP gamepad navigation hijacking is disabled
@@ -616,7 +651,16 @@ fn main() {
 
     // Never refuse to start over a damaged settings file: fall back to the
     // last good copy (or defaults) and tell the user once the OSD is up.
-    let (config, load_outcome) = config::load_resilient(&config_path);
+    let (mut config, load_outcome) = config::load_resilient(&config_path);
+    let hotkey_migrated = config.migrate_legacy_hotkey();
+    if hotkey_migrated {
+        platform::log_debug("[main] migrated legacy Ctrl+K global hotkey to disabled (empty)");
+        if !elevated_wrong_user
+            && !matches!(load_outcome, config::LoadOutcome::RecoveryDeferred { .. })
+        {
+            let _ = config.save(&config_path);
+        }
+    }
     match &load_outcome {
         config::LoadOutcome::RestoredBackup { broken }
         | config::LoadOutcome::ResetToDefaults { broken } => {
@@ -680,6 +724,30 @@ fn main() {
     osd::set_language(&config.gui_language);
     snap_overlay::spawn();
     sound::set_sfx_enabled(config.keyboard.mechanical_sfx);
+    if hotkey_migrated {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(900));
+            osd::show_info(
+                "⌨",
+                &osd::tr("Ctrl+K shortcut cleared", "تم إيقاف اختصار Ctrl+K"),
+                &osd::tr(
+                    "Set a custom toggle hotkey in Advance settings",
+                    "يمكنك تعيين اختصار جديد من الإعدادات المتقدمة",
+                ),
+            );
+        });
+    }
+    if elevated {
+        let risky = config::risky_elevated_combos(&config.bindings);
+        if !risky.is_empty() {
+            let msg = format!(
+                "[main] WARNING: elevated process loaded risky system shortcuts from config.json: {}",
+                risky.join(", ")
+            );
+            platform::log_debug(&msg);
+            eprintln!("{msg}");
+        }
+    }
     match &load_outcome {
         config::LoadOutcome::RestoredBackup { .. } => {
             std::thread::spawn(|| {
@@ -1365,6 +1433,16 @@ fn parse_inject_spec(spec: &str) -> Option<(i16, i16, i16, i16, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_copies_do_not_auto_elevate() {
+        assert!(should_auto_elevate(false, false, false, false, true));
+        assert!(!should_auto_elevate(false, false, false, false, false));
+        assert!(!should_auto_elevate(true, false, false, false, true));
+        assert!(!should_auto_elevate(false, true, false, false, true));
+        assert!(!should_auto_elevate(false, false, true, false, true));
+        assert!(!should_auto_elevate(false, false, false, true, true));
+    }
 
     #[test]
     fn inject_spec_parses_four_axes() {

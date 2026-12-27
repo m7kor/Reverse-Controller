@@ -110,6 +110,13 @@ fn check_config(b: &mut Builder, path: &Path, loaded: Result<Config, String>) ->
     if !has_pointer {
         b.problem("No stick moves the mouse pointer");
     }
+    let risky = crate::config::risky_elevated_combos(&config.bindings);
+    if !risky.is_empty() {
+        b.warn(format!(
+            "Elevated config contains system-shell shortcuts in writable config.json: {}",
+            risky.join(", ")
+        ));
+    }
     Some(config)
 }
 

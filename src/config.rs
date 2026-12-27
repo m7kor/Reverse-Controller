@@ -491,6 +491,9 @@ pub struct Config {
     /// System-wide hotkey that toggles input on and off. Empty means "off" (default).
     #[serde(default = "d_default_hotkey")]
     pub toggle_hotkey: String,
+    /// Tracks whether the one-time legacy `Ctrl+K` default migration has run.
+    #[serde(default)]
+    pub hotkey_ctrl_k_migrated: bool,
     /// Minimalist floating OSD / HUD overlay for volume, battery, profiles, and snapping.
     #[serde(default = "d_true")]
     pub osd_enabled: bool,
@@ -575,6 +578,7 @@ impl Default for Config {
             active_profile: String::new(),
             auto_profile_switch: true,
             toggle_hotkey: d_default_hotkey(),
+            hotkey_ctrl_k_migrated: true,
             osd_enabled: true,
             keyboard: KeyboardPrefs::default(),
             mouse: MouseSettings::default(),
@@ -648,6 +652,21 @@ impl Config {
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
         let text = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
         crate::storage::write_atomic(path, &text)
+    }
+
+    /// One-time migration: clears the old default `Ctrl+K` global hotkey so it
+    /// stops hijacking browsers and editors. Returns `true` if cleared.
+    /// Once marked migrated, a user who deliberately re-selects `Ctrl+K` keeps it.
+    pub fn migrate_legacy_hotkey(&mut self) -> bool {
+        if self.hotkey_ctrl_k_migrated {
+            return false;
+        }
+        self.hotkey_ctrl_k_migrated = true;
+        if self.toggle_hotkey.trim().eq_ignore_ascii_case("ctrl+k") {
+            self.toggle_hotkey.clear();
+            return true;
+        }
+        false
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -736,6 +755,31 @@ impl Config {
             .iter()
             .any(|e| e.trim().eq_ignore_ascii_case(trimmed))
     }
+}
+
+/// Return bindings that trigger privileged system shell chords (`Win+R`,
+/// `Win+X`, `Win+Pause`) — useful for auditing user-writable configs when
+/// the engine runs elevated.
+pub fn risky_elevated_combos(bindings: &[PadBindingDef]) -> Vec<String> {
+    use crate::actions::Action;
+    use crate::keys::Key;
+    let mut found = Vec::new();
+    for b in bindings {
+        if let Action::Combo(keys) = &b.action {
+            let has_win = keys.iter().any(|k| matches!(k, Key::LWin | Key::RWin));
+            if !has_win {
+                continue;
+            }
+            if keys.contains(&Key::R) {
+                found.push(format!("{:?} -> Win+R", b.input));
+            } else if keys.contains(&Key::X) {
+                found.push(format!("{:?} -> Win+X", b.input));
+            } else if keys.contains(&Key::Pause) {
+                found.push(format!("{:?} -> Win+Pause", b.input));
+            }
+        }
+    }
+    found
 }
 
 /// Bindings that share an input and layer. Only the first one in the table
@@ -1142,6 +1186,31 @@ mod tests {
     }
 
     #[test]
+    fn risky_elevated_combos_flags_win_r_and_win_x() {
+        let bindings = vec![
+            PadBindingDef {
+                input: crate::bindings::Input::A,
+                modifier: None,
+                action: crate::actions::Action::Combo(vec![
+                    crate::keys::Key::LWin,
+                    crate::keys::Key::R,
+                ]),
+            },
+            PadBindingDef {
+                input: crate::bindings::Input::B,
+                modifier: None,
+                action: crate::actions::Action::Combo(vec![
+                    crate::keys::Key::LWin,
+                    crate::keys::Key::D,
+                ]),
+            },
+        ];
+        let found = risky_elevated_combos(&bindings);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("Win+R"));
+    }
+
+    #[test]
     fn configuration_validates_altsnap_and_trigger_bounds() {
         let mut cfg = Config::default();
         cfg.altsnap.snap_distance = i32::MAX;
@@ -1438,6 +1507,33 @@ mod tests {
         assert_eq!(parse_hotkey("Hyper+K"), None, "unknown modifier");
         assert_eq!(parse_hotkey("Ctrl+F13"), None, "no F13");
         assert_eq!(parse_hotkey("Ctrl+KK"), None, "two trigger keys");
+    }
+
+    #[test]
+    fn legacy_ctrl_k_hotkey_migrates_once_and_respects_user_reselection() {
+        let mut old: Config =
+            serde_json::from_str(r#"{"toggle_hotkey": "Ctrl+K"}"#).expect("old config parses");
+        assert!(!old.hotkey_ctrl_k_migrated);
+        assert!(old.migrate_legacy_hotkey());
+        assert!(old.toggle_hotkey.is_empty());
+        assert!(old.hotkey_ctrl_k_migrated);
+
+        // User explicitly sets Ctrl+K again after migration: must be kept.
+        old.toggle_hotkey = "Ctrl+K".into();
+        assert!(!old.migrate_legacy_hotkey());
+        assert_eq!(old.toggle_hotkey, "Ctrl+K");
+
+        // Fresh config starts already migrated.
+        let fresh = Config::default();
+        assert!(fresh.hotkey_ctrl_k_migrated);
+        assert!(fresh.toggle_hotkey.is_empty());
+
+        // Custom old hotkey is left untouched.
+        let mut custom: Config =
+            serde_json::from_str(r#"{"toggle_hotkey": "Ctrl+Alt+F8"}"#).unwrap();
+        assert!(!custom.migrate_legacy_hotkey());
+        assert_eq!(custom.toggle_hotkey, "Ctrl+Alt+F8");
+        assert!(custom.hotkey_ctrl_k_migrated);
     }
 
     #[test]

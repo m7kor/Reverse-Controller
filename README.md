@@ -62,7 +62,9 @@ The EXE and portable ZIP run the same program. There is no separate MSI or setup
 
 1. Download `ReverseController.exe` (or the portable zip) from [Releases](https://github.com/m7kor/Reverse-Controller/releases/latest).
 2. Run it. It offers to install for everyone on the PC: Windows asks for administrator approval once, then the app lives in `%ProgramFiles%\Reverse Controller`, appears in the Start menu, and can be removed from **Settings → Apps → Installed apps**. Installing there is deliberate: the elevated logon task only ever points at a folder normal users cannot write to.
-3. Choose **No** to run it as a portable copy instead (you won't be asked again). A portable copy still works; "Start with Windows" uses a normal per-user entry in that case.
+3. Choose **No** to run it as a portable copy instead (you won't be asked again). A portable copy still works without automatic elevation; "Start with Windows" uses a normal per-user entry in that case. Use **Restart as administrator** from the tray (or `--elevate`) only if you need to control elevated windows.
+
+> **Security note:** Settings (`config.json` and `profiles/`) live in `%APPDATA%` (user-writable) even when the installed copy runs elevated. Avoid leaving untrusted software running under your account, and review any `Win+R` / `Win+X` / `Win+Pause` shortcuts flagged by `--doctor` or startup logs. Code signing requires an owner-provided Authenticode certificate; release CI attests build provenance for both the ZIP and standalone EXE.
 4. On the first start, Settings opens on **Getting started**: a one-minute tutorial that ticks off each step as you do it on the controller.
 
 A downloaded copy can offer to update an installed copy when its version differs (one administrator prompt). If you previously chose portable mode, use Settings → General or `--install` to install/update explicitly. Quit the app from the tray before replacing a portable EXE. Uninstall through Windows Installed apps or `--uninstall [--quiet]`; user settings are kept.

@@ -118,6 +118,14 @@ fn message(en: &str, ar: &str, kind: u32) -> i32 {
     }
 }
 
+pub fn warn_wrong_account() {
+    message(
+        "Reverse Controller was started elevated under a different administrator account than the signed-in Windows user.\n\nTo avoid writing settings or startup entries to the wrong account, please close this window and run Reverse Controller as your normal signed-in user (or install it once using your administrator password).",
+        "تم تشغيل Reverse Controller بصلاحيات مسؤول بحساب مختلف عن المستخدم المسجّل دخوله في ويندوز.\n\nلتجنب كتابة الإعدادات أو مهام بدء التشغيل في الحساب الخطأ، يُرجى إغلاق هذه النافذة وتشغيل البرنامج من حسابك العادي (أو تثبيته مرة واحدة بكلمة سر المسؤول).",
+        MB_OK | MB_ICONWARNING,
+    );
+}
+
 /// `%ProgramFiles%\Reverse Controller`.
 pub fn install_dir() -> Option<PathBuf> {
     use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
