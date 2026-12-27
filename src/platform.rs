@@ -1589,7 +1589,7 @@ pub fn restore_foreground() {
             if cur_thread != 0 && fg_thread != 0 && cur_thread != fg_thread {
                 AttachThreadInput(cur_thread, fg_thread, 1);
             }
-            SetForegroundWindow(h as HWND);
+            crate::win32::set_foreground_window(h as HWND);
             if cur_thread != 0 && fg_thread != 0 && cur_thread != fg_thread {
                 AttachThreadInput(cur_thread, fg_thread, 0);
             }
@@ -1725,8 +1725,6 @@ pub fn request_input_language(arabic: bool, target: usize) -> bool {
 #[link(name = "user32")]
 extern "system" {
     fn IsWindow(hwnd: HWND) -> BOOL;
-    #[cfg(feature = "gui")]
-    fn SetForegroundWindow(hwnd: HWND) -> BOOL;
     #[cfg(feature = "gui")]
     fn AttachThreadInput(id_attach: DWORD, id_attach_to: DWORD, f_attach: BOOL) -> BOOL;
 }
@@ -2369,7 +2367,7 @@ pub fn focus_window_titled(title: &str) -> bool {
         if IsIconic(hwnd) != 0 {
             ShowWindowAsync(hwnd, SW_RESTORE);
         }
-        SetForegroundWindow(hwnd);
+        crate::win32::set_foreground_window(hwnd);
     }
     true
 }

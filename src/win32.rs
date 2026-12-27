@@ -855,6 +855,15 @@ pub fn is_iconic(hwnd: *mut std::ffi::c_void) -> bool {
     unsafe { IsIconic(hwnd) != 0 }
 }
 
+/// Shared `user32::SetForegroundWindow` wrapper to avoid repeating raw extern blocks.
+pub fn set_foreground_window(hwnd: *mut std::ffi::c_void) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetForegroundWindow(hwnd: *mut std::ffi::c_void) -> i32;
+    }
+    unsafe { SetForegroundWindow(hwnd) != 0 }
+}
+
 /// Shared `user32::PostMessageW` wrapper to avoid repeating raw extern blocks.
 pub fn post_message(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> bool {
     #[link(name = "user32")]

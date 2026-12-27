@@ -125,7 +125,6 @@ extern "system" {
     fn GetClassNameW(hWnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32;
     fn GetCursorPos(lpPoint: *mut POINT) -> BOOL;
     fn GetAsyncKeyState(vKey: i32) -> i16;
-    fn SetForegroundWindow(hWnd: HWND) -> BOOL;
     fn GetDesktopWindow() -> HWND;
     fn GetWindowPlacement(hWnd: HWND, lpwndpl: *mut WINDOWPLACEMENT) -> BOOL;
     fn EnumWindows(
@@ -1328,7 +1327,7 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                 return 1;
             }
             if let Some(hwnd) = get_window_at(pt) {
-                SetForegroundWindow(hwnd);
+                crate::win32::set_foreground_window(hwnd);
                 let wa = crate::platform::work_area_at(pt.x, pt.y);
                 let (win_x, win_y, win_w, win_h, unmaximized) = if IsZoomed(hwnd) != 0 {
                     let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
@@ -1423,7 +1422,7 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                 return 1;
             }
             if let Some(hwnd) = get_window_at(pt) {
-                SetForegroundWindow(hwnd);
+                crate::win32::set_foreground_window(hwnd);
                 let was_zoomed = IsZoomed(hwnd) != 0;
                 let mut rect: RECT = std::mem::zeroed();
                 if GetWindowRect(hwnd, &mut rect) != 0 {

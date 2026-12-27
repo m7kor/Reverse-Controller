@@ -156,7 +156,6 @@ extern "system" {
     pub(crate) fn PostQuitMessage(code: i32) -> ();
     fn CreatePopupMenu() -> HMENU;
     fn AppendMenuW(menu: HMENU, flags: u32, id: usize, text: *const u16) -> i32;
-    fn SetForegroundWindow(hwnd: HWND) -> i32;
     fn TrackPopupMenuEx(
         menu: HMENU,
         flags: u32,
@@ -674,7 +673,7 @@ fn show_menu(hwnd: HWND) {
         let quit_txt = to_wide(&pick("Quit", "إنهاء البرنامج"));
         AppendMenuW(menu, MF_STRING, IDM_QUIT as usize, quit_txt.as_ptr());
 
-        SetForegroundWindow(hwnd);
+        crate::win32::set_foreground_window(hwnd);
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
         let cmd = TrackPopupMenuEx(

@@ -553,7 +553,6 @@ impl Engine {
                 unsafe {
                     #[link(name = "user32")]
                     extern "system" {
-                        fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
                         fn ShowWindowAsync(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
                         fn GetWindowRect(
                             hWnd: *mut std::ffi::c_void,
@@ -564,7 +563,7 @@ impl Engine {
                             lpwndpl: *mut crate::altsnap::WINDOWPLACEMENT,
                         ) -> i32;
                     }
-                    SetForegroundWindow(hwnd);
+                    crate::win32::set_foreground_window(hwnd);
                     let zoomed = crate::win32::is_zoomed(hwnd);
                     let (win_x, win_y, win_w, win_h) = if zoomed {
                         let mut wp: crate::altsnap::WINDOWPLACEMENT = std::mem::zeroed();
@@ -912,7 +911,6 @@ impl Engine {
             unsafe {
                 #[link(name = "user32")]
                 extern "system" {
-                    fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
                     fn ShowWindowAsync(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
                     fn GetWindowPlacement(
                         hWnd: *mut std::ffi::c_void,
@@ -923,7 +921,7 @@ impl Engine {
                         lpRect: *mut crate::altsnap::RECT,
                     ) -> i32;
                 }
-                SetForegroundWindow(hwnd);
+                crate::win32::set_foreground_window(hwnd);
                 let zoomed = crate::win32::is_zoomed(hwnd);
                 let rect_now = if zoomed {
                     let mut wp: crate::altsnap::WINDOWPLACEMENT = std::mem::zeroed();
