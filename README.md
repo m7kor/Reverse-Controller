@@ -15,7 +15,7 @@
   <p dir="ltr">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange?style=flat-square" alt="PolyForm Noncommercial license"></a>
   </p>
-  <p><strong>Published v2.0.3 · Local v2.0.4-rc.3 candidate · Noncommercial use only</strong></p>
+  <p><strong>v2.0.4 · Noncommercial use only</strong></p>
   <p>
     <a href="https://github.com/m7kor/Reverse-Controller/releases/latest"><strong>Download for Windows</strong></a>
     &nbsp;·&nbsp; <a href="CHANGELOG.md">Changelog</a>
@@ -54,7 +54,7 @@ The MSVC release build links the C runtime statically (`+crt-static`), so no sep
 | Asset | Contents / purpose |
 | :--- | :--- |
 | `ReverseController.exe` | Standalone Windows x64 application with a built-in install/update/uninstall option |
-| `ReverseController-v2.0.3-windows-x64.zip` | The same EXE, English and Arabic guides, noncommercial license, third-party notices, and changelog |
+| `ReverseController-v2.0.4-windows-x64.zip` | The same EXE, English and Arabic guides, noncommercial license, third-party notices, and changelog |
 
 The EXE and portable ZIP run the same program. There is no separate MSI or setup executable. GitHub's automatic **Source code** archives contain source, not a built Windows application.
 
@@ -77,7 +77,7 @@ Compare the SHA-256 hash of your file with the digest published in the release n
 
 ```powershell
 Get-FileHash .\ReverseController.exe -Algorithm SHA256
-Get-FileHash .\ReverseController-v2.0.3-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\ReverseController-v2.0.4-windows-x64.zip -Algorithm SHA256
 ```
 
 Extract the ZIP before running the EXE. The ZIP includes `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES.txt`; keep these when sharing the package for a permitted noncommercial purpose.
