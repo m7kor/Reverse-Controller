@@ -2211,4 +2211,107 @@ mod auto_reload_regressions {
             "Back + Start must remain reserved even when modifier is rebound to L3"
         );
     }
+
+    #[test]
+    fn chord_gate_timing_boundary_matrix() {
+        let both = B_LEFT_SHOULDER | B_RIGHT_SHOULDER;
+        let mut gate = ChordGate::new(both);
+        // Just before 65ms: still absorbed.
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.001, true), 0);
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.063, true), 0);
+        // Reaching 65ms: passes through cleanly and remains held.
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.002, true), B_LEFT_SHOULDER);
+        assert_eq!(gate.filter(B_LEFT_SHOULDER, 0.010, true), B_LEFT_SHOULDER);
+
+        // Staggered LB then RB at 50ms enters Window Mode with zero stray LB,
+        // and releasing LB while RB stays held exits Window Mode cleanly with
+        // RB suppressed until neutral.
+        let mut cfg = Config {
+            disable_in_fullscreen: false,
+            ..Config::default()
+        };
+        cfg.controller.haptic_feedback = false;
+        let mut e = Engine::new(w32::XInputApi::load().unwrap(), cfg);
+        for d in &mut e.digital {
+            if matches!(d.def.input, Input::LeftShoulder | Input::RightShoulder)
+                && d.def.modifier.is_none()
+            {
+                d.def.action = Action::DoNothing;
+            }
+        }
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_LEFT_SHOULDER,
+            ..Default::default()
+        }));
+        e.update(0.0, 0.050);
+        assert!(!e.window_layer);
+        assert!(e
+            .digital
+            .iter()
+            .all(|d| !(d.def.input == Input::LeftShoulder && d.is_down)));
+
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: both,
+            ..Default::default()
+        }));
+        e.update(0.058, 0.008);
+        assert!(e.window_layer);
+
+        // Release LB while keeping RB held: Window Mode exits, RB must not fire.
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_RIGHT_SHOULDER,
+            ..Default::default()
+        }));
+        e.update(0.066, 0.008);
+        assert!(!e.window_layer);
+        assert!(e
+            .digital
+            .iter()
+            .all(|d| !(d.def.input == Input::RightShoulder && d.is_down)));
+    }
+
+    #[test]
+    fn disconnect_and_reconnect_clears_gates_mods_and_window_layer() {
+        let mut cfg = Config {
+            disable_in_fullscreen: false,
+            ..Config::default()
+        };
+        cfg.controller.haptic_feedback = false;
+        let mut e = Engine::new(w32::XInputApi::load().unwrap(), cfg);
+        for d in &mut e.digital {
+            if d.def.input == Input::A && d.def.modifier.is_none() {
+                d.def.action = Action::DoNothing;
+            }
+        }
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_LEFT_SHOULDER | B_RIGHT_SHOULDER | B_BACK,
+            ..Default::default()
+        }));
+        e.update(0.0, 0.008);
+        assert!(e.window_layer);
+
+        // Simulate Bluetooth sleep/disconnect mid-chord.
+        e.set_injected_gamepad(None);
+        e.was_connected = false;
+        e.release_all_if_needed();
+        assert!(!e.window_layer);
+        assert_eq!(e.bumper_gate.pending, 0);
+        assert_eq!(e.back_start_gate.pending, 0);
+        assert_eq!(e.current_mods, 0);
+        assert_eq!(e.next_mods, 0);
+
+        // Reconnect: first neutral frame clears the window/disconnect barrier,
+        // then a fresh button press works with zero stuck state.
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD::default()));
+        e.update(0.992, 0.008);
+        e.set_injected_gamepad(Some(w32::XINPUT_GAMEPAD {
+            wButtons: B_A,
+            ..Default::default()
+        }));
+        e.update(1.0, 0.008);
+        assert!(e
+            .digital
+            .iter()
+            .any(|d| d.def.input == Input::A && d.def.modifier.is_none() && d.is_down));
+    }
 }

@@ -1047,4 +1047,108 @@ mod page_flash_regressions {
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    fn relative_luminance(c: egui::Color32) -> f64 {
+        let lin = |ch: u8| {
+            let s = ch as f64 / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    }
+
+    fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f64 {
+        let la = relative_luminance(a);
+        let lb = relative_luminance(b);
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn theme_palette_meets_wcag_contrast_ratios() {
+        for (name, bg) in [
+            ("C_BG", C_BG),
+            ("C_SIDEBAR", C_SIDEBAR),
+            ("C_CARD", C_CARD),
+            ("C_CARD_ELEVATED", C_CARD_ELEVATED),
+        ] {
+            let text_cr = contrast_ratio(C_TEXT, bg);
+            assert!(
+                text_cr >= 7.0,
+                "C_TEXT on {name} contrast {text_cr:.2} < 7.0 (AAA)"
+            );
+            let dim_cr = contrast_ratio(C_DIM, bg);
+            assert!(
+                dim_cr >= 4.5,
+                "C_DIM on {name} contrast {dim_cr:.2} < 4.5 (AA)"
+            );
+        }
+        let accent_btn_cr = contrast_ratio(C_ON_ACCENT, C_ACCENT);
+        assert!(
+            accent_btn_cr >= 7.0,
+            "C_ON_ACCENT on C_ACCENT contrast {accent_btn_cr:.2} < 7.0 (AAA)"
+        );
+        for (name, fg) in [
+            ("C_ACCENT", C_ACCENT),
+            ("C_GOOD", C_GOOD),
+            ("C_WARN", C_WARN),
+            ("C_BAD", C_BAD),
+            ("C_INFO", C_INFO),
+            ("C_WINDOW", C_WINDOW),
+        ] {
+            let cr = contrast_ratio(fg, C_CARD);
+            assert!(cr >= 4.5, "{name} on C_CARD contrast {cr:.2} < 4.5 (AA)");
+        }
+    }
+
+    #[test]
+    fn sidebar_nav_rects_never_overlap_and_mirror_cleanly_in_rtl() {
+        let dir = std::env::temp_dir().join(format!("cc-gui-nav-geom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.json");
+        let engine = Arc::new(Mutex::new(Engine::new(
+            crate::win32::XInputApi::load().unwrap(),
+            Config::default(),
+        )));
+        let mut app = SettingsApp::new(engine, config_path, None);
+        let ctx = egui::Context::default();
+        for lang in [GuiLang::En, GuiLang::Ar] {
+            app.lang = lang;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 760.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| app.render_settings(ui));
+            assert_eq!(app.nav_test_rects.len(), SettingsPage::ALL.len());
+            for (i, (p1, r1)) in app.nav_test_rects.iter().enumerate() {
+                assert!(
+                    r1.height() >= 32.0,
+                    "{lang:?} {p1:?} nav target too short: {}",
+                    r1.height()
+                );
+                if lang == GuiLang::En {
+                    assert!(r1.left() < 260.0, "LTR nav {p1:?} must sit on left: {r1:?}");
+                } else {
+                    assert!(
+                        r1.right() > 740.0,
+                        "RTL nav {p1:?} must mirror to right: {r1:?}"
+                    );
+                }
+                for (p2, r2) in &app.nav_test_rects[i + 1..] {
+                    assert!(
+                        !r1.intersects(*r2),
+                        "{lang:?} nav rects overlap: {p1:?} {r1:?} vs {p2:?} {r2:?}"
+                    );
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
