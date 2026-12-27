@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [2.0.6] — 2026-12-27
+
+### Fixes & Hardening
+- **Mouse Hook Dead-Detection Fix**: Replaced the sticky `cursor_moved_while_silent` flag in `src/altsnap.rs` with `update_dead_hook_state` comparing `cb_before` and `cb_after` timestamps across each poll window, eliminating false-positive `WH_MOUSE_LL` reinstalls after normal mouse stops while still catching genuinely frozen callbacks within `1500 ms`.
+- **Legacy Config Preservation on Startup**: Added `Config::sanitize_legacy` and `Config::try_load_sanitized` in `src/config.rs` so `load_resilient` clears invalid modifierless legacy hotkeys (e.g. `F1`) and clamps out-of-range values (`snap_distance`, `transparency_step`, `trigger_threshold`) with logged warnings instead of discarding the user's whole config. `try_load` / `validate` remain strict for `--validate-config`, `--doctor`, and GUI Save.
+- **Standard-User Auto-Elevation Fix**: Added `platform::can_elevate_same_user()` (`TokenElevationTypeLimited`) so installed copies do not auto-elevate for non-admin accounts into a second-admin-account UAC deadlock; manual elevation remains available from the tray.
+- **Elevated Shell-Combo Protection**: Added opt-in `allow_risky_elevated_combos` (default `false`) in `Config` and **Settings → Advance**. Privileged system-shell chords (`Win+R`, `Win+X`, `Win+Pause`) are now blocked while elevated with an OSD notice unless explicitly enabled.
+- **Password-Field Learning Defense in Depth**: Added `FOCUS_CACHE_MAX_AGE = 250 ms` timestamp expiry on `CachedTextFocus` and guarded `AcceptPrediction` learning with `self.public_text`.
+- **Code Structure**: Extracted `parse_cli_args`, `spawn_text_click_watcher`, `spawn_hotkey_listener`, `spawn_engine_loop`, `spawn_watchdog`, and `spawn_run_watch_safety_net` from `main()` (reduced from `1064` to `632` lines).
+- **Verification**: `cargo fmt`, `cargo clippy --all-targets -D warnings` (GUI & headless), `501` GUI tests, and `373` headless tests all pass.
+
 ## [2.0.5] — 2026-12-27
 
 ### Highlights
