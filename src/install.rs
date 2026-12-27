@@ -564,7 +564,6 @@ fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
             class: *const u16,
             title: *const u16,
         ) -> *mut c_void;
-        fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
         fn IsWindow(hwnd: *mut c_void) -> i32;
     }
     #[link(name = "kernel32")]
@@ -611,8 +610,8 @@ fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
             break;
         }
         previous = hwnd;
-        let mut pid = 0;
-        if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid == 0 {
+        let (tid, pid) = crate::win32::get_window_thread_process_id(hwnd);
+        if tid == 0 || pid == 0 {
             if unsafe { IsWindow(hwnd) } == 0 {
                 previous = std::ptr::null_mut();
                 continue;

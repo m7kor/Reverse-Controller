@@ -15,10 +15,7 @@ pub(super) fn find_target_hwnd(title: &str) -> HWND {
     if hwnd.is_null() {
         return std::ptr::null_mut();
     }
-    let mut pid: u32 = 0;
-    unsafe {
-        GetWindowThreadProcessId(hwnd, &mut pid);
-    }
+    let (_, pid) = crate::win32::get_window_thread_process_id(hwnd);
     if pid == std::process::id() {
         hwnd
     } else {

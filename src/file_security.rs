@@ -142,7 +142,6 @@ pub fn session_user_sid() -> Option<String> {
     #[link(name = "user32")]
     extern "system" {
         fn GetShellWindow() -> Ptr;
-        fn GetWindowThreadProcessId(hwnd: Ptr, pid: *mut u32) -> u32;
     }
     #[link(name = "kernel32")]
     extern "system" {
@@ -155,8 +154,8 @@ pub fn session_user_sid() -> Option<String> {
         if shell.is_null() {
             return None;
         }
-        let mut pid = 0u32;
-        if GetWindowThreadProcessId(shell, &mut pid) == 0 || pid == 0 {
+        let (tid, pid) = crate::win32::get_window_thread_process_id(shell);
+        if tid == 0 || pid == 0 {
             return None;
         }
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);

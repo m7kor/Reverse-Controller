@@ -735,8 +735,7 @@ fn point_is_text_field(pt: POINT, was_ibeam: bool) -> bool {
         {
             return false;
         }
-        let mut pid: DWORD = 0;
-        GetWindowThreadProcessId(under, &mut pid);
+        let (_, pid) = crate::win32::get_window_thread_process_id(under);
         if pid == std::process::id() {
             return false;
         }
@@ -920,7 +919,6 @@ extern "system" {
     fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
     fn MonitorFromWindow(hwnd: HWND, flags: DWORD) -> *mut c_void;
     fn GetMonitorInfoW(mon: *mut c_void, info: *mut MONITORINFO) -> BOOL;
-    fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut DWORD) -> DWORD;
     fn GetSystemMetrics(index: i32) -> i32;
     fn GetGUIThreadInfo(idThread: DWORD, gui: *mut GUITHREADINFO) -> BOOL;
     #[cfg(feature = "gui")]
@@ -991,7 +989,7 @@ const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
 /// watchers never stall behind a busy window.
 #[cfg(feature = "gui")]
 fn async_flag(hwnd: HWND) -> u32 {
-    let owner = unsafe { GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) };
+    let (owner, _) = crate::win32::get_window_thread_process_id(hwnd);
     if owner != 0 && owner != unsafe { GetCurrentThreadId() } {
         SWP_ASYNCWINDOWPOS
     } else {
@@ -1493,8 +1491,7 @@ fn is_our_overlay_window(hwnd: HWND) -> bool {
     if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
         return false;
     }
-    let mut owner_pid = 0;
-    unsafe { GetWindowThreadProcessId(hwnd, &mut owner_pid) };
+    let (_, owner_pid) = crate::win32::get_window_thread_process_id(hwnd);
     if owner_pid != std::process::id() {
         return false;
     }
@@ -1517,8 +1514,7 @@ pub fn register_native_overlay() -> bool {
         if hwnd.is_null() || IsWindow(hwnd) == 0 {
             return false;
         }
-        let mut owner_pid = 0;
-        let owner_thread = GetWindowThreadProcessId(hwnd, &mut owner_pid);
+        let (owner_thread, owner_pid) = crate::win32::get_window_thread_process_id(hwnd);
         if owner_pid != std::process::id() || owner_thread != GetCurrentThreadId() {
             return false;
         }
@@ -1582,7 +1578,7 @@ pub fn restore_foreground() {
         {
             let cur_thread = GetCurrentThreadId();
             let fg_thread = if !fg.is_null() {
-                GetWindowThreadProcessId(fg, std::ptr::null_mut())
+                crate::win32::get_window_thread_process_id(fg).0
             } else {
                 0
             };
@@ -1608,8 +1604,7 @@ pub fn active_input_language() -> Option<crate::vkeyboard::Lang> {
         if hwnd.is_null() {
             return None;
         }
-        let mut pid: DWORD = 0;
-        let tid = GetWindowThreadProcessId(hwnd, &mut pid);
+        let (tid, _) = crate::win32::get_window_thread_process_id(hwnd);
         if tid == 0 {
             return None;
         }
@@ -1634,8 +1629,7 @@ pub fn active_input_hkl() -> usize {
     unsafe {
         let hwnd = GetForegroundWindow();
         if !hwnd.is_null() {
-            let mut pid: DWORD = 0;
-            let tid = GetWindowThreadProcessId(hwnd, &mut pid);
+            let (tid, _) = crate::win32::get_window_thread_process_id(hwnd);
             if tid != 0 {
                 let hkl = GetKeyboardLayout(tid);
                 if hkl != 0 {
@@ -1762,7 +1756,7 @@ pub fn caret_screen_pos() -> Option<(i32, i32)> {
         if !has_caret {
             let fg = GetForegroundWindow();
             if !fg.is_null() {
-                let tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+                let (tid, _) = crate::win32::get_window_thread_process_id(fg);
                 if tid != 0 && GetGUIThreadInfo(tid, &mut gi) != 0 && !gi.hwndCaret.is_null() {
                     has_caret = true;
                 }
@@ -1851,8 +1845,7 @@ pub fn foreground_process_name() -> Option<String> {
         if hwnd.is_null() {
             return None;
         }
-        let mut pid: DWORD = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
+        let (_, pid) = crate::win32::get_window_thread_process_id(hwnd);
         if pid == 0 {
             return None;
         }
@@ -2313,10 +2306,7 @@ pub(crate) fn hwnd_belongs_to_our_exe(hwnd: HWND) -> bool {
     if hwnd.is_null() {
         return false;
     }
-    let mut pid: u32 = 0;
-    unsafe {
-        GetWindowThreadProcessId(hwnd, &mut pid);
-    }
+    let (_, pid) = crate::win32::get_window_thread_process_id(hwnd);
     if pid == 0 {
         return false;
     }

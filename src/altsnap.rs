@@ -102,7 +102,6 @@ extern "system" {
     fn UnhookWindowsHookEx(hhk: *mut c_void) -> BOOL;
     fn CallNextHookEx(hhk: *mut c_void, nCode: i32, wParam: usize, lParam: isize) -> isize;
     fn GetCurrentThreadId() -> u32;
-    fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut u32) -> u32;
     fn GetWindowLongPtrW(hWnd: HWND, nIndex: i32) -> isize;
     fn SetWindowLongPtrW(hWnd: HWND, nIndex: i32, dwNewLong: isize) -> isize;
     fn SetLayeredWindowAttributes(hwnd: HWND, crKey: u32, bAlpha: u8, dwFlags: u32) -> BOOL;
@@ -516,7 +515,7 @@ fn window_rect_for_drag(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
 /// unconditional SWP_ASYNCWINDOWPOS made native pin/roll state observable
 /// only after the test (or a subsequent controller action) had already read it.
 fn window_pos_async_flag(hwnd: HWND) -> u32 {
-    let owner = unsafe { GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) };
+    let (owner, _) = crate::win32::get_window_thread_process_id(hwnd);
     if owner != 0 && owner != unsafe { GetCurrentThreadId() } {
         SWP_ASYNCWINDOWPOS
     } else {
