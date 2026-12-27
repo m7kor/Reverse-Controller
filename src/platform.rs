@@ -1780,7 +1780,6 @@ pub fn caret_screen_pos() -> Option<(i32, i32)> {
 
 #[link(name = "kernel32")]
 extern "system" {
-    fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
     fn QueryFullProcessImageNameW(h: HANDLE, flags: DWORD, exe: *mut u16, size: *mut DWORD)
         -> BOOL;
 }
@@ -1848,7 +1847,7 @@ pub fn foreground_process_name() -> Option<String> {
         if pid == 0 {
             return None;
         }
-        let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let proc = crate::win32::open_process(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
         if proc.is_null() {
             return None;
         }
@@ -2317,7 +2316,6 @@ pub(crate) fn hwnd_belongs_to_our_exe(hwnd: HWND) -> bool {
     };
     #[link(name = "kernel32")]
     extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
         fn QueryFullProcessImageNameW(
             proc_handle: *mut c_void,
             flags: u32,
@@ -2327,7 +2325,7 @@ pub(crate) fn hwnd_belongs_to_our_exe(hwnd: HWND) -> bool {
     }
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let h = crate::win32::open_process(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
         if h.is_null() {
             return false;
         }

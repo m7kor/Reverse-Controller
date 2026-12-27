@@ -884,6 +884,15 @@ pub fn post_message(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam
     unsafe { PostMessageW(hwnd, msg, wparam, lparam) != 0 }
 }
 
+/// Shared `kernel32::OpenProcess` wrapper to avoid repeating raw extern blocks.
+pub fn open_process(access: u32, inherit: bool, pid: u32) -> *mut std::ffi::c_void {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+    }
+    unsafe { OpenProcess(access, i32::from(inherit), pid) }
+}
+
 /// Shared `kernel32::GetCurrentProcess` wrapper returning the current process pseudo-handle.
 pub fn get_current_process() -> *mut std::ffi::c_void {
     #[link(name = "kernel32")]

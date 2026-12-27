@@ -567,7 +567,6 @@ fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
     }
     #[link(name = "kernel32")]
     extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
         fn QueryFullProcessImageNameW(
             handle: *mut c_void,
             flags: u32,
@@ -617,7 +616,8 @@ fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
             }
             return Err("could not identify a running program window".into());
         }
-        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
+        let raw =
+            crate::win32::open_process(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, false, pid);
         if raw.is_null() {
             if !crate::win32::is_window(hwnd) {
                 previous = std::ptr::null_mut();

@@ -142,10 +142,6 @@ pub fn session_user_sid() -> Option<String> {
     extern "system" {
         fn GetShellWindow() -> Ptr;
     }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Ptr;
-    }
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const TOKEN_QUERY: u32 = 0x0008;
     unsafe {
@@ -157,7 +153,7 @@ pub fn session_user_sid() -> Option<String> {
         if tid == 0 || pid == 0 {
             return None;
         }
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let process = crate::win32::open_process(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
         if process.is_null() {
             return None;
         }
