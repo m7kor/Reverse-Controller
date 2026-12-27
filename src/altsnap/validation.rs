@@ -423,6 +423,14 @@ mod tests {
     }
 
     #[test]
+    fn dead_hook_detection_requires_cursor_movement_and_elapsed_silence() {
+        assert!(!hook_appears_dead(false, 5000));
+        assert!(!hook_appears_dead(true, 1000));
+        assert!(hook_appears_dead(true, 1500));
+        assert!(hook_appears_dead(true, 3000));
+    }
+
+    #[test]
     fn restore_modified_windows_restores_roll_opacity_and_only_owned_pins() {
         extern "system" {
             fn CreateWindowExW(

@@ -21,8 +21,8 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 type HWND = *mut c_void;
 type BOOL = i32;
@@ -204,6 +204,37 @@ static SNAP_TARGET_CACHE: Mutex<Vec<(usize, RECT)>> = Mutex::new(Vec::new());
 static WINDOW_OPACITY: Mutex<Option<HashMap<usize, u8>>> = Mutex::new(None);
 static PINNED_WINDOWS: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::new(None);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static LAST_HOOK_CALLBACK_MS: AtomicU64 = AtomicU64::new(0);
+static OPACITY_TX: OnceLock<mpsc::SyncSender<(usize, u8)>> = OnceLock::new();
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetTickCount64() -> u64;
+}
+
+/// Queue a transparency step onto a background worker so the low-level mouse
+/// hook never blocks on mutexes or cross-process window style changes.
+fn queue_cycle_transparency(hwnd: HWND, step_percent: u8) {
+    let tx = OPACITY_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<(usize, u8)>(32);
+        let _ = std::thread::Builder::new()
+            .name("cc-altsnap-opacity".into())
+            .spawn(move || {
+                while let Ok((id, step)) = rx.recv() {
+                    cycle_transparency(id as HWND, step);
+                }
+            });
+        tx
+    });
+    let _ = tx.try_send((hwnd as usize, step_percent));
+}
+
+/// Heuristic for detecting silent WH_MOUSE_LL removal by Windows: the physical
+/// pointer moved while the hook callback timestamp remained frozen.
+fn hook_appears_dead(cursor_moved: bool, silent_ms: u64) -> bool {
+    const DEAD_HOOK_SILENCE_MS: u64 = 1500;
+    cursor_moved && silent_ms >= DEAD_HOOK_SILENCE_MS
+}
 
 pub static ALTSNAP_ENABLED: AtomicBool = AtomicBool::new(true);
 /// When false (default) the hook only acts on mouse input this app injected,
@@ -1659,6 +1690,7 @@ fn hook_should_handle(injected: bool, allow_physical: bool) -> bool {
 }
 
 unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: isize) -> isize {
+    LAST_HOOK_CALLBACK_MS.store(GetTickCount64(), Ordering::Relaxed);
     if code < 0 || lparam == 0 {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
@@ -1839,7 +1871,7 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
         WM_MOUSEWHEEL if mod_down => {
             if let Some(hwnd) = get_window_at(pt) {
                 let step = ALTSNAP_TRANSPARENCY_STEP.load(Ordering::Relaxed);
-                cycle_transparency(hwnd, step);
+                queue_cycle_transparency(hwnd, step);
                 return 1;
             }
         }
@@ -2263,6 +2295,9 @@ pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::confi
                     ));
                 }
                 let mut next_hook_retry = std::time::Instant::now();
+                let mut last_cursor: Option<(i32, i32)> = None;
+                let mut last_seen_cb: u64 = GetTickCount64();
+                let mut cursor_moved_while_silent = false;
 
                 while running.load(Ordering::Relaxed) {
                     let wanted = hook_wanted(
@@ -2271,7 +2306,40 @@ pub fn start_mouse_hook(running: Arc<AtomicBool>, config: Arc<Mutex<crate::confi
                         ALTSNAP_DESKTOP_ACTIVE.load(Ordering::Relaxed),
                     );
                     let retry_ready = std::time::Instant::now() >= next_hook_retry;
+                    if wanted && !hook.is_null() {
+                        let now_ms = GetTickCount64();
+                        let cb_ms = LAST_HOOK_CALLBACK_MS.load(Ordering::Relaxed);
+                        if cb_ms != last_seen_cb {
+                            last_seen_cb = cb_ms;
+                            cursor_moved_while_silent = false;
+                        }
+                        let mut cur = POINT::default();
+                        if GetCursorPos(&mut cur) != 0 {
+                            let pos = (cur.x, cur.y);
+                            if last_cursor.is_some_and(|prev| prev != pos) {
+                                cursor_moved_while_silent = true;
+                            }
+                            last_cursor = Some(pos);
+                        }
+                        if hook_appears_dead(
+                            cursor_moved_while_silent,
+                            now_ms.saturating_sub(last_seen_cb),
+                        ) {
+                            crate::platform::log_debug(
+                                "[altsnap] WH_MOUSE_LL appears silently removed; reinstalling",
+                            );
+                            let _ = UnhookWindowsHookEx(hook);
+                            hook = std::ptr::null_mut();
+                            cursor_moved_while_silent = false;
+                            last_seen_cb = now_ms;
+                            LAST_HOOK_CALLBACK_MS.store(now_ms, Ordering::Relaxed);
+                        }
+                    }
                     if wanted && hook.is_null() && retry_ready {
+                        let now_ms = GetTickCount64();
+                        LAST_HOOK_CALLBACK_MS.store(now_ms, Ordering::Relaxed);
+                        last_seen_cb = now_ms;
+                        cursor_moved_while_silent = false;
                         hook = SetWindowsHookExW(WH_MOUSE_LL, altsnap_mouse_proc, hmod, 0);
                         if hook.is_null() {
                             let err = GetLastError();
