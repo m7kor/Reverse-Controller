@@ -28,6 +28,47 @@ impl SettingsApp {
                         toggle(ui, &mut self.working.auto_profile_switch);
                     },
                 );
+                row(
+                    ui,
+                    lang,
+                    &t(
+                        "Browser & Media presets",
+                        "بروفايلات المتصفح والميديا الجاهزة",
+                        lang,
+                    ),
+                    &t(
+                        "Adds Browser (Chrome, Edge, Firefox, Brave, Opera) and Media Player (VLC, mpv, MPC-HC) rules without overwriting yours",
+                        "يضيف بروفايل المتصفح ومشغل الفيديو مع ربط تلقائي دون استبدال بروفايلاتك",
+                        lang,
+                    ),
+                    |ui| {
+                        if ui
+                            .button(t("Add presets", "إضافة البروفايلات", lang))
+                            .clicked()
+                        {
+                            match crate::profiles::install_recommended_auto_profiles(
+                                &self.profiles_dir,
+                            ) {
+                                Ok(count) => {
+                                    self.refresh_profiles();
+                                    let _ = self.persist_now(|c| c.auto_profile_switch = true);
+                                    if count == 0 {
+                                        self.say(
+                                            "Browser & Media profiles already exist; auto-switch enabled",
+                                            "بروفايلات المتصفح والميديا موجودة مسبقاً؛ تم تفعيل التبديل التلقائي",
+                                        );
+                                    } else {
+                                        self.say(
+                                            &format!("Added {count} preset profile(s) and enabled auto-switch"),
+                                            &format!("تمت إضافة {count} بروفايل وتفعيل التبديل التلقائي"),
+                                        );
+                                    }
+                                }
+                                Err(e) => self.fail("Could not add presets", "تعذرت إضافة البروفايلات", e),
+                            }
+                        }
+                    },
+                );
             },
         );
 

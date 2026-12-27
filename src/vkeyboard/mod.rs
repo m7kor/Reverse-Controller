@@ -793,10 +793,18 @@ impl VKbdApp {
         })
     }
 
-    /// Remember the word just finished, if the user allows learning.
+    /// Remember the word just finished (and its preceding word pair), if the
+    /// user allows learning.
     fn commit_word(&mut self) {
         if self.public_text && self.prefs.learn_words && !self.typed_word.is_empty() {
             crate::predict::learn(&self.typed_word);
+            let before = self
+                .typed_buffer
+                .strip_suffix(self.typed_word.as_str())
+                .unwrap_or("");
+            if let Some(prev) = toolbar::previous_word(before) {
+                crate::predict::learn_pair(prev, &self.typed_word);
+            }
         }
     }
 
@@ -981,6 +989,13 @@ impl VKbdApp {
                 };
                 self.dirty = true;
             }
+            Act::Dictate => {
+                crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
+                crate::engine::trigger_haptic(9000, 12000, 0.03);
+                self.release_oneshots();
+                self.press_with(NavKey::LWin, NavKey::H);
+                self.typed_word.clear();
+            }
             Act::Paste => {
                 crate::sound::play_sfx(crate::sound::SoundEffect::RadialSnap);
                 crate::engine::trigger_haptic(9000, 12000, 0.03);
@@ -1049,14 +1064,38 @@ impl VKbdApp {
                 self.typed_word.clear();
             }
             Act::AcceptPrediction(token) => {
+                let is_ar = self.lang == Lang::Ar;
                 if self.typed_word.is_empty() {
+                    if !self.typed_buffer.ends_with(' ') {
+                        return;
+                    }
+                    let Some(prev) = toolbar::previous_word(&self.typed_buffer) else {
+                        return;
+                    };
+                    let prev_owned = prev.to_owned();
+                    let Some(word) =
+                        crate::predict::resolve_next_prediction(&prev_owned, is_ar, token)
+                    else {
+                        return;
+                    };
+                    self.release_oneshots();
+                    crate::sound::play_sfx(crate::sound::SoundEffect::KeyClick);
+                    crate::engine::trigger_haptic(7500, 9500, 0.022);
+                    if !self.key.send_str(&word) {
+                        self.typed_buffer.clear();
+                        self.typed_word.clear();
+                        return;
+                    }
+                    if self.public_text && self.prefs.learn_words {
+                        crate::predict::learn(&word);
+                        crate::predict::learn_pair(&prev_owned, &word);
+                    }
+                    self.typed_buffer.push_str(&word);
+                    self.typed_word.clear();
                     return;
                 }
-                let Some(word) = crate::predict::resolve_prediction(
-                    &self.typed_word,
-                    self.lang == Lang::Ar,
-                    token,
-                ) else {
+                let Some(word) = crate::predict::resolve_prediction(&self.typed_word, is_ar, token)
+                else {
                     return;
                 };
                 self.release_oneshots();
@@ -1073,6 +1112,13 @@ impl VKbdApp {
                 }
                 if self.public_text && self.prefs.learn_words {
                     crate::predict::learn(&word);
+                    let before = self
+                        .typed_buffer
+                        .strip_suffix(self.typed_word.as_str())
+                        .unwrap_or("");
+                    if let Some(prev) = toolbar::previous_word(before) {
+                        crate::predict::learn_pair(prev, &word);
+                    }
                 }
                 for _ in 0..count {
                     self.typed_buffer.pop();
@@ -1150,6 +1196,7 @@ impl VKbdApp {
                 | Act::ShowDesktop
                 | Act::CloseActiveWindow
                 | Act::AcceptPrediction(_)
+                | Act::Dictate
                 | Act::Lang
         );
         // Restore target foreground BEFORE inspecting text focus so a transient
@@ -1264,15 +1311,25 @@ impl VKbdApp {
     }
 
     fn accept_top_prediction(&mut self) {
-        if !self.typed_word.is_empty() {
-            let is_ar = self.lang == Lang::Ar;
-            let preds = crate::predict::predict(&self.typed_word, is_ar, 1);
-            if let Some(top) = preds.first() {
-                self.perform_in_context(Act::AcceptPrediction(crate::predict::prediction_token(
-                    top,
-                )));
-                self.perform_in_context(Act::Space);
-            }
+        let is_ar = self.lang == Lang::Ar;
+        let top = if !self.typed_word.is_empty() {
+            crate::predict::predict(&self.typed_word, is_ar, 1)
+                .into_iter()
+                .next()
+        } else if self.typed_buffer.ends_with(' ') {
+            toolbar::previous_word(&self.typed_buffer).and_then(|prev| {
+                crate::predict::predict_next(prev, is_ar, 1)
+                    .into_iter()
+                    .next()
+            })
+        } else {
+            None
+        };
+        if let Some(word) = top {
+            self.perform_in_context(Act::AcceptPrediction(crate::predict::prediction_token(
+                &word,
+            )));
+            self.perform_in_context(Act::Space);
         }
     }
 

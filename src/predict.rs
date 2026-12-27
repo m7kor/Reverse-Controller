@@ -3,340 +3,7 @@
 //! Provides instant word suggestions as letters are typed on the on-screen keyboard,
 //! dramatically accelerating text entry on Windows without a physical keyboard.
 
-/// English high-frequency word frequency list.
-static EN_WORDS: &[&str] = &[
-    "the",
-    "be",
-    "to",
-    "of",
-    "and",
-    "a",
-    "in",
-    "that",
-    "have",
-    "i",
-    "it",
-    "for",
-    "not",
-    "on",
-    "with",
-    "he",
-    "as",
-    "you",
-    "do",
-    "at",
-    "this",
-    "but",
-    "his",
-    "by",
-    "from",
-    "they",
-    "we",
-    "say",
-    "her",
-    "she",
-    "or",
-    "an",
-    "will",
-    "my",
-    "one",
-    "all",
-    "would",
-    "there",
-    "their",
-    "what",
-    "so",
-    "up",
-    "out",
-    "if",
-    "about",
-    "who",
-    "get",
-    "which",
-    "go",
-    "me",
-    "when",
-    "make",
-    "can",
-    "like",
-    "time",
-    "no",
-    "just",
-    "him",
-    "know",
-    "take",
-    "people",
-    "into",
-    "year",
-    "your",
-    "good",
-    "some",
-    "could",
-    "them",
-    "see",
-    "other",
-    "than",
-    "then",
-    "now",
-    "look",
-    "only",
-    "come",
-    "its",
-    "over",
-    "think",
-    "also",
-    "back",
-    "after",
-    "use",
-    "two",
-    "how",
-    "our",
-    "work",
-    "first",
-    "well",
-    "way",
-    "even",
-    "new",
-    "want",
-    "because",
-    "any",
-    "these",
-    "give",
-    "day",
-    "most",
-    "us",
-    "great",
-    "should",
-    "need",
-    "system",
-    "program",
-    "computer",
-    "windows",
-    "controller",
-    "mouse",
-    "keyboard",
-    "screen",
-    "display",
-    "setting",
-    "open",
-    "close",
-    "start",
-    "stop",
-    "search",
-    "file",
-    "folder",
-    "browser",
-    "internet",
-    "video",
-    "music",
-    "game",
-    "play",
-    "pause",
-    "volume",
-    "sound",
-    "download",
-    "upload",
-    "message",
-    "email",
-    "password",
-    "login",
-    "username",
-    "account",
-    "profile",
-    "connect",
-    "bluetooth",
-    "device",
-    "button",
-    "click",
-    "select",
-    "cancel",
-    "confirm",
-    "delete",
-    "remove",
-    "clear",
-    "save",
-    "apply",
-    "refresh",
-    "reload",
-    "update",
-    "version",
-    "install",
-    "desktop",
-    "home",
-    "help",
-    "menu",
-    "window",
-    "tab",
-    "copy",
-    "paste",
-    "cut",
-    "undo",
-    "redo",
-    "fast",
-    "slow",
-    "speed",
-    "test",
-    "check",
-    "ready",
-    "done",
-    "please",
-    "thank",
-    "thanks",
-    "hello",
-    "welcome",
-    "google",
-    "youtube",
-    "discord",
-    "steam",
-    "reddit",
-    "twitter",
-    "github",
-    "microsoft",
-];
-
-/// Arabic high-frequency vocabulary list.
-static AR_WORDS: &[&str] = &[
-    "في",
-    "من",
-    "على",
-    "إلى",
-    "أن",
-    "هذا",
-    "التي",
-    "الذي",
-    "عن",
-    "الله",
-    "ما",
-    "كان",
-    "هو",
-    "مع",
-    "لا",
-    "أو",
-    "كل",
-    "هذه",
-    "بعد",
-    "تم",
-    "بين",
-    "ذلك",
-    "قال",
-    "قد",
-    "يكون",
-    "حيث",
-    "أنه",
-    "حتى",
-    "غير",
-    "إذا",
-    "قبل",
-    "عند",
-    "أنا",
-    "أنت",
-    "نحن",
-    "كيف",
-    "لماذا",
-    "متى",
-    "أين",
-    "نعم",
-    "شكرا",
-    "السلام",
-    "عليكم",
-    "صباح",
-    "مساء",
-    "الخير",
-    "اليوم",
-    "غدا",
-    "الآن",
-    "دائما",
-    "كبير",
-    "صغير",
-    "جديد",
-    "جميل",
-    "سريع",
-    "ممتاز",
-    "تمام",
-    "إن",
-    "شاء",
-    "بسم",
-    "الحمد",
-    "لله",
-    "رب",
-    "العالمين",
-    "برنامج",
-    "كمبيوتر",
-    "ويندوز",
-    "ملف",
-    "مجلد",
-    "شاشة",
-    "صوت",
-    "فيديو",
-    "موسيقى",
-    "تطبيق",
-    "متصفح",
-    "إنترنت",
-    "بحث",
-    "فتح",
-    "إغلاق",
-    "بدء",
-    "إيقاف",
-    "إعدادات",
-    "حساب",
-    "كلمة",
-    "مرور",
-    "تسجيل",
-    "دخول",
-    "رسالة",
-    "محادثة",
-    "نسخ",
-    "لصق",
-    "قص",
-    "تراجع",
-    "تحديد",
-    "الكل",
-    "لوحة",
-    "مفاتيح",
-    "فأرة",
-    "يد",
-    "تحكم",
-    "زر",
-    "تأكيد",
-    "إلغاء",
-    "حفظ",
-    "تحديث",
-    "تحميل",
-    "تنزيل",
-    "موقع",
-    "رابط",
-    "صفحة",
-    "سطح",
-    "المكتب",
-    "نافذة",
-    "قائمة",
-    "تشغيل",
-    "ألعاب",
-    "لعبة",
-    "وضع",
-    "قناص",
-    "دقيق",
-    "سحب",
-    "نقر",
-    "مؤشر",
-    "سرعة",
-    "بطيء",
-    "عالي",
-    "منخفض",
-    "تغيير",
-    "تبديل",
-    "مرحبا",
-    "أهلا",
-    "سهلا",
-    "سلامة",
-    "عفوا",
-    "أرجو",
-    "ممكن",
-    "مهم",
-    "ضروري",
-    "طريقة",
-    "عمل",
-];
+use crate::predict_vocab::{AR_BIGRAMS, AR_WORDS, EN_BIGRAMS, EN_WORDS};
 
 /// Normalize Arabic letters (e.g. أ/إ/آ -> ا) and strip tashkeel diacritics for robust prefix matching.
 fn normalize_ar(c: char) -> Option<char> {
@@ -362,6 +29,59 @@ pub fn prediction_token(word: &str) -> u64 {
 
 pub fn resolve_prediction(prefix: &str, is_arabic: bool, token: u64) -> Option<String> {
     predict(prefix, is_arabic, 3)
+        .into_iter()
+        .find(|word| prediction_token(word) == token)
+}
+
+/// Predict the most likely next word given the previous completed word.
+/// Learned user bigrams come first, followed by built-in EN/AR continuations.
+pub fn predict_next(prev_word: &str, is_arabic: bool, max_results: usize) -> Vec<String> {
+    let trimmed = prev_word.trim_matches(|c: char| !c.is_alphanumeric());
+    if trimmed.is_empty() || max_results == 0 {
+        return Vec::new();
+    }
+    let mut matches = learned_next_matches(trimmed, is_arabic, max_results);
+    if matches.len() >= max_results {
+        return matches;
+    }
+    if is_arabic {
+        let norm_prev: String = trimmed.chars().filter_map(normalize_ar).collect();
+        if norm_prev.is_empty() {
+            return matches;
+        }
+        for &(head, nexts) in AR_BIGRAMS {
+            let norm_head: String = head.chars().filter_map(normalize_ar).collect();
+            if norm_head == norm_prev {
+                for &w in nexts {
+                    if !matches.iter().any(|s| s == w) {
+                        matches.push(w.to_owned());
+                        if matches.len() >= max_results {
+                            return matches;
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        let lower_prev = trimmed.to_lowercase();
+        for &(head, nexts) in EN_BIGRAMS {
+            if head == lower_prev {
+                for &w in nexts {
+                    if !matches.iter().any(|s| s == w) {
+                        matches.push(w.to_owned());
+                        if matches.len() >= max_results {
+                            return matches;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    matches
+}
+
+pub fn resolve_next_prediction(prev_word: &str, is_arabic: bool, token: u64) -> Option<String> {
+    predict_next(prev_word, is_arabic, 3)
         .into_iter()
         .find(|word| prediction_token(word) == token)
 }
@@ -482,6 +202,10 @@ impl Drop for LearningFileGuard {
 const MIN_COUNT_TO_SUGGEST: u32 = 2;
 /// Most distinct words remembered; the least used are forgotten first.
 const MAX_WORDS: usize = 2000;
+/// Most bigram head words remembered for next-word prediction.
+const MAX_BIGRAM_HEADS: usize = 300;
+/// Most next-word continuations remembered per head word.
+const MAX_NEXT_PER_HEAD: usize = 6;
 /// Save after this many learned words (and always on exit).
 const SAVE_EVERY: u32 = 12;
 
@@ -495,6 +219,8 @@ pub struct WordMemory {
     #[serde(default)]
     reset_revision: String,
     counts: HashMap<String, u32>,
+    #[serde(default)]
+    bigrams: HashMap<String, HashMap<String, u32>>,
 }
 
 impl WordMemory {
@@ -560,6 +286,60 @@ impl WordMemory {
             .filter(|(w, _)| {
                 let n = norm(w);
                 n.starts_with(&want) && n != want
+            })
+            .map(|(w, &c)| (w, c))
+            .collect();
+        hits.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        hits.into_iter().take(max).map(|(w, _)| w.clone()).collect()
+    }
+
+    pub fn learn_pair(&mut self, prev: &str, next: &str) -> bool {
+        let (Some(p), Some(n)) = (Self::key(prev), Self::key(next)) else {
+            return false;
+        };
+        if p == n || p.chars().any(is_arabic_char) != n.chars().any(is_arabic_char) {
+            return false;
+        }
+        if !self.bigrams.contains_key(&p) && self.bigrams.len() >= MAX_BIGRAM_HEADS {
+            if let Some(victim) = self
+                .bigrams
+                .iter()
+                .min_by(|(a, ma), (b, mb)| {
+                    let sa: u32 = ma.values().copied().sum();
+                    let sb: u32 = mb.values().copied().sum();
+                    sa.cmp(&sb).then_with(|| a.cmp(b))
+                })
+                .map(|(k, _)| k.clone())
+            {
+                self.bigrams.remove(&victim);
+            }
+        }
+        let nexts = self.bigrams.entry(p).or_default();
+        let entry = nexts.entry(n).or_insert(0);
+        *entry = entry.saturating_add(1);
+        if nexts.len() > MAX_NEXT_PER_HEAD {
+            if let Some(victim) = nexts
+                .iter()
+                .min_by(|(a, &ca), (b, &cb)| ca.cmp(&cb).then_with(|| a.cmp(b)))
+                .map(|(k, _)| k.clone())
+            {
+                nexts.remove(&victim);
+            }
+        }
+        true
+    }
+
+    pub fn next_matches(&self, prev: &str, is_arabic: bool, max: usize) -> Vec<String> {
+        let Some(head) = Self::key(prev) else {
+            return Vec::new();
+        };
+        let Some(nexts) = self.bigrams.get(&head) else {
+            return Vec::new();
+        };
+        let mut hits: Vec<(&String, u32)> = nexts
+            .iter()
+            .filter(|(w, &c)| {
+                c >= MIN_COUNT_TO_SUGGEST && w.chars().any(is_arabic_char) == is_arabic
             })
             .map(|(w, &c)| (w, c))
             .collect();
@@ -652,6 +432,25 @@ pub fn learn(word: &str) {
             let st = g.as_mut()?;
             refresh_reset(st);
             st.memory.learn(word).then(|| {
+                st.unsaved += 1;
+                st.unsaved >= SAVE_EVERY
+            })
+        })
+        .unwrap_or(false);
+    if due {
+        flush();
+    }
+}
+
+/// Remember a consecutive word pair for next-word prediction.
+pub fn learn_pair(prev: &str, next: &str) {
+    let due = MEMORY
+        .lock()
+        .ok()
+        .and_then(|mut g| {
+            let st = g.as_mut()?;
+            refresh_reset(st);
+            st.memory.learn_pair(prev, next).then(|| {
                 st.unsaved += 1;
                 st.unsaved >= SAVE_EVERY
             })
@@ -755,9 +554,54 @@ fn learned_matches(prefix: &str, is_arabic: bool, max: usize) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn learned_next_matches(prev: &str, is_arabic: bool, max: usize) -> Vec<String> {
+    MEMORY
+        .lock()
+        .ok()
+        .and_then(|mut g| {
+            let st = g.as_mut()?;
+            refresh_reset_cached(st);
+            Some(st.memory.next_matches(prev, is_arabic, max))
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expanded_dictionaries_and_next_word_bigrams_work_in_both_languages() {
+        assert!(
+            EN_WORDS.len() >= 800,
+            "EN_WORDS expected >= 800, got {}",
+            EN_WORDS.len()
+        );
+        assert!(
+            AR_WORDS.len() >= 600,
+            "AR_WORDS expected >= 600, got {}",
+            AR_WORDS.len()
+        );
+        assert!(predict_next("good", false, 3)
+            .iter()
+            .any(|w| w == "morning"));
+        assert!(predict_next("thank", false, 3).iter().any(|w| w == "you"));
+        assert!(predict_next("صباح", true, 3).iter().any(|w| w == "الخير"));
+        assert!(predict_next("السلام", true, 3).iter().any(|w| w == "عليكم"));
+    }
+
+    #[test]
+    fn word_memory_learns_and_ranks_bigrams() {
+        let mut m = WordMemory::default();
+        for _ in 0..3 {
+            assert!(m.learn_pair("open", "discord"));
+        }
+        assert!(m.learn_pair("open", "spotify"));
+        assert!(m.learn_pair("open", "spotify"));
+        assert!(m.learn_pair("open", "browser")); // only once: not suggested yet
+        assert_eq!(m.next_matches("open", false, 3), vec!["discord", "spotify"]);
+        assert!(m.next_matches("open", true, 3).is_empty());
+    }
 
     #[test]
     fn word_memory_suggests_repeated_words_most_used_first() {

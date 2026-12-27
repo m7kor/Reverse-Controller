@@ -327,9 +327,80 @@ pub fn match_process(dir: &Path, exe: &str) -> Option<ProfileEntry> {
         .map(|(_, _, entry)| entry)
 }
 
+/// Seed ready-made Browser and Media Player auto-switch profiles using the
+/// existing `BindingPreset` tables. Never overwrites a profile the user
+/// already created with the same filename. Returns how many were created.
+#[cfg(any(feature = "gui", test))]
+pub fn install_recommended_auto_profiles(dir: &Path) -> Result<usize, String> {
+    use crate::bindings::BindingPreset;
+    let specs: &[(&str, &str, &[&str], BindingPreset)] = &[
+        (
+            "Browser",
+            "Browser",
+            &[
+                "chrome.exe",
+                "msedge.exe",
+                "firefox.exe",
+                "brave.exe",
+                "opera.exe",
+            ],
+            BindingPreset::Browsing,
+        ),
+        (
+            "Media",
+            "Media Player",
+            &[
+                "vlc.exe",
+                "mpv.exe",
+                "mpc-hc64.exe",
+                "wmplayer.exe",
+                "Microsoft.Media.Player.exe",
+            ],
+            BindingPreset::MediaSofa,
+        ),
+    ];
+    let mut created = 0;
+    for &(stem, display_name, procs, preset) in specs {
+        let target = safe_profile_path(dir, stem)?;
+        if target.exists() {
+            continue;
+        }
+        let profile = Profile {
+            rule_order: 0,
+            name: Some(display_name.to_string()),
+            processes: procs.iter().map(|s| (*s).to_string()).collect(),
+            bindings: preset.bindings(),
+        };
+        save(dir, stem, &profile)?;
+        created += 1;
+    }
+    Ok(created)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recommended_auto_profiles_seed_once_and_match_apps() {
+        let dir = std::env::temp_dir().join(format!("cc-rec-profiles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let created = install_recommended_auto_profiles(&dir).unwrap();
+        assert_eq!(created, 2);
+        assert_eq!(
+            match_process(&dir, "chrome.exe").map(|p| p.name),
+            Some("Browser".to_string())
+        );
+        assert_eq!(
+            match_process(&dir, "VLC.EXE").map(|p| p.name),
+            Some("Media Player".to_string())
+        );
+        assert_eq!(install_recommended_auto_profiles(&dir).unwrap(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn rejects_names_that_escape_the_profile_directory() {

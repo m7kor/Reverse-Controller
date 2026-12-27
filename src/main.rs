@@ -56,6 +56,7 @@ mod notices;
 pub mod osd;
 mod platform;
 pub mod predict;
+mod predict_vocab;
 mod profiles;
 mod runtime_status;
 mod snap_overlay;

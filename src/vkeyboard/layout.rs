@@ -108,6 +108,8 @@ pub enum Act {
     ClearTyped,
     AcceptPrediction(u64),
     ToggleSplitMode,
+    /// Trigger Windows voice dictation (`Win+H`) into the focused target window.
+    Dictate,
 }
 
 /// Keys that auto-repeat while held.

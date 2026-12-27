@@ -733,7 +733,25 @@ mod tests {
         );
         assert_eq!(
             app.get_toolbar_actions(),
-            vec![Act::Copy, Act::Paste, Act::ShiftEnter]
+            vec![Act::Copy, Act::Paste, Act::ShiftEnter, Act::Dictate]
+        );
+    }
+
+    #[test]
+    fn toolbar_suggests_next_words_after_space_in_both_languages() {
+        let (_, en_items) = action_items("good ", "", Lang::En);
+        assert!(
+            en_items
+                .iter()
+                .any(|item| matches!(item.act, Act::AcceptPrediction(_))),
+            "expected English next-word suggestion after 'good '"
+        );
+        let (_, ar_items) = action_items("صباح ", "", Lang::Ar);
+        assert!(
+            ar_items
+                .iter()
+                .any(|item| matches!(item.act, Act::AcceptPrediction(_))),
+            "expected Arabic next-word suggestion after 'صباح '"
         );
     }
 
@@ -1007,10 +1025,10 @@ mod tests {
         );
         app.public_text = true;
         app.typed_word = "hel".to_string();
+        let expected = crate::predict::predict("hel", false, 1)[0].clone();
         app.accept_top_prediction();
         assert!(app.typed_word.is_empty());
-        assert!(app.typed_buffer.starts_with("help"));
-        assert!(app.typed_buffer.ends_with(' '));
+        assert_eq!(app.typed_buffer, format!("{expected} "));
     }
 }
 

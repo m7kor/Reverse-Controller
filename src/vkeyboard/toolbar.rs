@@ -15,13 +15,32 @@ pub struct ToolbarItem {
     pub act: Act,
 }
 
+/// Last completed word in `typed_buffer` (used for next-word prediction and
+/// bigram learning).
+pub fn previous_word(typed_buffer: &str) -> Option<&str> {
+    typed_buffer
+        .split_whitespace()
+        .rev()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .find(|w| !w.is_empty())
+}
+
 /// Shared visible action order for pointer and controller navigation.
 /// The removed text-preview capsule has no hidden clear-button column.
-pub fn action_items(_typed_buffer: &str, typed_word: &str, lang: Lang) -> (bool, Vec<ToolbarItem>) {
+pub fn action_items(typed_buffer: &str, typed_word: &str, lang: Lang) -> (bool, Vec<ToolbarItem>) {
     let is_ar = lang == Lang::Ar;
+    let suggestions: Vec<String> = if !typed_word.is_empty() {
+        crate::predict::predict(typed_word, is_ar, 3)
+    } else if typed_buffer.ends_with(' ') {
+        previous_word(typed_buffer)
+            .map(|prev| crate::predict::predict_next(prev, is_ar, 3))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     // With word suggestions on screen the shortcuts shrink to their icons so
     // the suggestions keep enough room to be read.
-    let compact = !typed_word.is_empty();
+    let compact = !suggestions.is_empty();
     let label = |icon: &str, en: &str, arabic: &str| -> String {
         if compact {
             icon.to_string()
@@ -33,17 +52,15 @@ pub fn action_items(_typed_buffer: &str, typed_word: &str, lang: Lang) -> (bool,
     };
 
     let mut items = Vec::new();
-    if !typed_word.is_empty() {
-        for p in &crate::predict::predict(typed_word, is_ar, 3) {
-            items.push(ToolbarItem {
-                label: if is_ar {
-                    crate::arabic::reshape_ar(p)
-                } else {
-                    p.to_string()
-                },
-                act: Act::AcceptPrediction(crate::predict::prediction_token(p)),
-            });
-        }
+    for p in &suggestions {
+        items.push(ToolbarItem {
+            label: if is_ar {
+                crate::arabic::reshape_ar(p)
+            } else {
+                p.to_string()
+            },
+            act: Act::AcceptPrediction(crate::predict::prediction_token(p)),
+        });
     }
     items.push(ToolbarItem {
         label: label("📄", "Copy", "نسخ"),
@@ -56,6 +73,10 @@ pub fn action_items(_typed_buffer: &str, typed_word: &str, lang: Lang) -> (bool,
     items.push(ToolbarItem {
         label: label("↵", "New Line", "سطر جديد"),
         act: Act::ShiftEnter,
+    });
+    items.push(ToolbarItem {
+        label: label("🎤", "Dictate", "إملاء"),
+        act: Act::Dictate,
     });
 
     (false, items)
