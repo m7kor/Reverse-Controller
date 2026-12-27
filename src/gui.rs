@@ -505,6 +505,41 @@ struct SettingsApp {
     binding_recording: bool,
     /// Repeat flag used by the recorder and the "Repeat while held" checkbox.
     binding_record_repeat: bool,
+    /// Shared state populated by the background Settings poller so the UI
+    /// thread never blocks on XInput, WinMM, or runtime-status disk reads.
+    #[cfg(not(test))]
+    poll_state: Arc<Mutex<SettingsPollState>>,
+    poll_running: Arc<AtomicBool>,
+    last_pad_signature: Option<(u16, i16, i16, i16, i16, u8, u8)>,
+    last_pad_changed: Instant,
+}
+
+#[cfg(not(test))]
+struct SettingsPollState {
+    need_pad: bool,
+    slot: u32,
+    runtime_status: Option<(Instant, crate::runtime_status::RuntimeStatus)>,
+    preview: Option<(crate::win32::XINPUT_GAMEPAD, String)>,
+    other_pads: Option<Vec<crate::gamepads::Device>>,
+}
+
+#[cfg(not(test))]
+impl Default for SettingsPollState {
+    fn default() -> Self {
+        Self {
+            need_pad: true,
+            slot: 0,
+            runtime_status: None,
+            preview: None,
+            other_pads: None,
+        }
+    }
+}
+
+impl Drop for SettingsApp {
+    fn drop(&mut self) {
+        self.poll_running.store(false, Ordering::Relaxed);
+    }
 }
 
 impl SettingsApp {
@@ -534,6 +569,63 @@ impl SettingsApp {
                     .find(|p| format!("{p:?}").eq_ignore_ascii_case(want.trim()))
             })
             .unwrap_or(SettingsPage::Tutorial);
+        #[cfg(not(test))]
+        let poll_state = Arc::new(Mutex::new(SettingsPollState {
+            slot: working.controller.controller_index,
+            ..Default::default()
+        }));
+        let poll_running = Arc::new(AtomicBool::new(true));
+        #[cfg(not(test))]
+        let other_pads = {
+            let state = poll_state.clone();
+            let running = poll_running.clone();
+            let eng = engine.clone();
+            let status_path = crate::runtime_status::path_for_config(&config_path);
+            let _ = std::thread::Builder::new()
+                .name("cc-settings-poll".into())
+                .spawn(move || {
+                    // Enumerate non-XInput devices once off the UI thread so
+                    // opening Settings never stalls on WinMM driver queries.
+                    let devices = crate::gamepads::list_models();
+                    if let Ok(mut g) = state.lock() {
+                        g.other_pads = Some(devices);
+                    }
+                    let mut last_status = Instant::now() - Duration::from_secs(1);
+                    while running.load(Ordering::Relaxed) {
+                        if last_status.elapsed() >= Duration::from_millis(250) {
+                            last_status = Instant::now();
+                            let snap = crate::runtime_status::read_recent(&status_path);
+                            if let Ok(mut g) = state.lock() {
+                                if let Some(s) = snap {
+                                    g.runtime_status = Some((Instant::now(), s));
+                                } else if g
+                                    .runtime_status
+                                    .as_ref()
+                                    .is_some_and(|(at, _)| at.elapsed() >= Duration::from_secs(3))
+                                {
+                                    g.runtime_status = None;
+                                }
+                            }
+                        }
+                        let (need_pad, slot) = state
+                            .lock()
+                            .map(|g| (g.need_pad, g.slot))
+                            .unwrap_or((false, 0));
+                        if need_pad {
+                            let preview = eng.try_lock().ok().and_then(|mut e| e.preview_pad(slot));
+                            if let Ok(mut g) = state.lock() {
+                                g.preview = preview;
+                            }
+                            std::thread::sleep(Duration::from_millis(40));
+                        } else {
+                            std::thread::sleep(Duration::from_millis(120));
+                        }
+                    }
+                });
+            Vec::new()
+        };
+        #[cfg(test)]
+        let other_pads = Vec::new();
         SettingsApp {
             engine,
             hotkey_text: working.toggle_hotkey.clone(),
@@ -566,7 +658,7 @@ impl SettingsApp {
             allow_close: false,
             tutorial: [false; TUTORIAL_STEPS],
             wizard: None,
-            other_pads: crate::gamepads::list_models(),
+            other_pads,
             last_pad_poll: Instant::now() - Duration::from_secs(1),
             last_preview: None,
             buttons_layer_tab: ButtonsLayerTab::Base,
@@ -577,6 +669,11 @@ impl SettingsApp {
             action_group_filter: None,
             binding_recording: false,
             binding_record_repeat: false,
+            #[cfg(not(test))]
+            poll_state,
+            poll_running,
+            last_pad_signature: None,
+            last_pad_changed: Instant::now() - Duration::from_secs(10),
         }
     }
 
@@ -853,22 +950,6 @@ impl SettingsApp {
     }
 
     fn live(&mut self) -> Live {
-        if self.last_status_check.elapsed() >= Duration::from_millis(250) {
-            let path = crate::runtime_status::path_for_config(&self.config_path);
-            if let Some(snapshot) = crate::runtime_status::read_recent(&path) {
-                self.runtime_status = Some(snapshot);
-                self.last_status_seen = Instant::now();
-            } else if self.last_status_seen.elapsed() >= Duration::from_secs(3) {
-                self.runtime_status = None;
-            }
-            self.last_status_check = Instant::now();
-        }
-        let snapshot = self.runtime_status.clone();
-        let slot = snapshot
-            .as_ref()
-            .map_or(self.working.controller.controller_index, |s| {
-                s.controller_index
-            });
         let live_view = matches!(
             self.page,
             SettingsPage::Controller
@@ -877,22 +958,78 @@ impl SettingsApp {
                 | SettingsPage::Pointer
         );
         let need_pad = live_view || self.calibration.is_some() || self.wizard.is_some();
-        let preview = if need_pad {
-            if self.last_pad_poll.elapsed() >= Duration::from_millis(33) {
-                self.last_pad_poll = Instant::now();
-                self.last_preview = self
-                    .engine
-                    .lock()
-                    .ok()
-                    .and_then(|mut e| e.preview_pad(slot));
+
+        #[cfg(not(test))]
+        {
+            if let Ok(mut g) = self.poll_state.try_lock() {
+                g.need_pad = need_pad;
+                if let Some(devices) = g.other_pads.take() {
+                    self.other_pads = devices;
+                }
+                if let Some((seen, ref snap)) = g.runtime_status {
+                    self.runtime_status = Some(snap.clone());
+                    self.last_status_seen = seen;
+                } else if self.last_status_seen.elapsed() >= Duration::from_secs(3) {
+                    self.runtime_status = None;
+                }
+                self.last_preview = if need_pad { g.preview.clone() } else { None };
+                let slot = self
+                    .runtime_status
+                    .as_ref()
+                    .map_or(self.working.controller.controller_index, |s| {
+                        s.controller_index
+                    });
+                g.slot = slot;
             }
+            let _ = &self.last_status_check;
+            let _ = &self.last_pad_poll;
+        }
+        #[cfg(test)]
+        {
+            if self.last_status_check.elapsed() >= Duration::from_millis(250) {
+                let path = crate::runtime_status::path_for_config(&self.config_path);
+                if let Some(snapshot) = crate::runtime_status::read_recent(&path) {
+                    self.runtime_status = Some(snapshot);
+                    self.last_status_seen = Instant::now();
+                } else if self.last_status_seen.elapsed() >= Duration::from_secs(3) {
+                    self.runtime_status = None;
+                }
+                self.last_status_check = Instant::now();
+            }
+            let slot = self
+                .runtime_status
+                .as_ref()
+                .map_or(self.working.controller.controller_index, |s| {
+                    s.controller_index
+                });
+            if need_pad {
+                if self.last_pad_poll.elapsed() >= Duration::from_millis(33) {
+                    self.last_pad_poll = Instant::now();
+                    self.last_preview = self
+                        .engine
+                        .try_lock()
+                        .ok()
+                        .and_then(|mut e| e.preview_pad(slot));
+                }
+            } else {
+                self.last_preview = None;
+            }
+        }
+
+        let snapshot = self.runtime_status.clone();
+        let slot = snapshot
+            .as_ref()
+            .map_or(self.working.controller.controller_index, |s| {
+                s.controller_index
+            });
+        let preview = if need_pad {
             self.last_preview.clone()
         } else {
             None
         };
         let (connected, enabled, battery, profile) = self
             .engine
-            .lock()
+            .try_lock()
             .map(|e| {
                 let name = e.config().active_profile.clone();
                 (
@@ -907,11 +1044,33 @@ impl SettingsApp {
                 )
             })
             .unwrap_or((
-                false,
-                false,
+                preview.is_some(),
+                self.working.enabled,
                 None,
-                crate::profiles::DEFAULT_NAME.to_string(),
+                if self.working.active_profile.is_empty() {
+                    crate::profiles::DEFAULT_NAME.to_string()
+                } else {
+                    self.working.active_profile.clone()
+                },
             ));
+        if let Some((ref pad, _)) = preview {
+            let sig = (
+                pad.wButtons,
+                pad.sThumbLX,
+                pad.sThumbLY,
+                pad.sThumbRX,
+                pad.sThumbRY,
+                pad.bLeftTrigger,
+                pad.bRightTrigger,
+            );
+            if self.last_pad_signature != Some(sig) {
+                self.last_pad_signature = Some(sig);
+                self.last_pad_changed = Instant::now();
+            }
+        } else if self.last_pad_signature.is_some() {
+            self.last_pad_signature = None;
+            self.last_pad_changed = Instant::now();
+        }
         let (pad, local_name) = match preview {
             Some((pad, name)) => (Some(pad), name),
             None => (None, String::new()),
@@ -1613,9 +1772,6 @@ impl SettingsApp {
             THEMED.store(true, Ordering::Relaxed);
         }
         self.frame_count = self.frame_count.saturating_add(1);
-        if !cfg!(test) && (self.frame_count == 3 || self.frame_count.is_multiple_of(900)) {
-            crate::platform::trim_working_set();
-        }
 
         // Ask before closing with unsaved edits.
         if ctx.input(|i| i.viewport().close_requested()) && self.is_dirty() && !self.allow_close {
@@ -1759,7 +1915,8 @@ impl SettingsApp {
         self.confirm_dialog(ctx);
         self.action_studio(ctx);
 
-        // Redraw continuously only while something live is on screen.
+        // Redraw briskly only during calibration, wizard, or active pad input;
+        // settle down when idle so the Settings window stays cool and responsive.
         let live_view = matches!(
             self.page,
             SettingsPage::Controller
@@ -1767,8 +1924,11 @@ impl SettingsApp {
                 | SettingsPage::Buttons
                 | SettingsPage::Pointer
         ) && live.pad.is_some();
-        if self.calibration.is_some() || live_view || self.wizard.is_some() {
+        let active_pad = live_view && self.last_pad_changed.elapsed() < Duration::from_millis(400);
+        if self.calibration.is_some() || self.wizard.is_some() || active_pad {
             ctx.request_repaint_after(Duration::from_millis(50));
+        } else if live_view {
+            ctx.request_repaint_after(Duration::from_millis(125));
         } else {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
@@ -1786,6 +1946,7 @@ impl eframe::App for SettingsApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.poll_running.store(false, Ordering::Relaxed);
         SETTINGS_OPEN.store(false, Ordering::Relaxed);
     }
 }
@@ -1798,17 +1959,31 @@ pub(crate) fn graphics_renderer() -> eframe::Renderer {
     }
 }
 
+/// Settings uses OpenGL (`Glow`) by default because it is opaque and needs
+/// far fewer threads/handles than DX12 `wgpu` on Windows (and avoids DX12
+/// swap-chain stalls when the transparent overlay uses `wgpu`).
+pub(crate) fn settings_graphics_renderer() -> eframe::Renderer {
+    let want_wgpu = std::env::var("REVERSE_CONTROLLER_SETTINGS_RENDERER")
+        .or_else(|_| std::env::var("REVERSE_CONTROLLER_RENDERER"))
+        .is_ok_and(|v| v.eq_ignore_ascii_case("wgpu"));
+    if want_wgpu {
+        eframe::Renderer::Wgpu
+    } else {
+        eframe::Renderer::Glow
+    }
+}
+
 const SETTINGS_TITLE: &str = "Reverse Controller — Settings";
 
-/// Run the settings GUI window directly (used when invoked with --settings in a dedicated process).
-pub fn run_settings_standalone(
+fn launch_settings_with_renderer(
+    renderer: eframe::Renderer,
     engine: Arc<Mutex<Engine>>,
     config_path: PathBuf,
     page: Option<&str>,
-) {
-    crate::platform::attach_to_interactive_desktop();
+) -> eframe::Result<()> {
+    crate::platform::log_debug(&format!("[settings] starting renderer={renderer:?}"));
     let options = eframe::NativeOptions {
-        renderer: graphics_renderer(),
+        renderer,
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 740.0])
             .with_min_inner_size([780.0, 560.0])
@@ -1820,8 +1995,6 @@ pub fn run_settings_standalone(
             ),
         ..Default::default()
     };
-    let eng = engine.clone();
-    let path = config_path.clone();
     let page = page.map(|p| p.to_string());
     let result = eframe::run_native(
         SETTINGS_TITLE,
@@ -1829,16 +2002,43 @@ pub fn run_settings_standalone(
         Box::new(move |cc| {
             crate::vkeyboard::install_fonts(&cc.egui_ctx);
             apply_theme(&cc.egui_ctx);
-            crate::platform::trim_working_set();
             Ok(Box::new(SettingsApp::new(
-                eng.clone(),
-                path.clone(),
+                engine.clone(),
+                config_path.clone(),
                 page.as_deref(),
             )))
         }),
     );
-    if let Err(e) = result {
-        eprintln!("[gui] eframe error: {e}");
+    crate::platform::log_debug(&format!(
+        "[settings] exited renderer={renderer:?} ok={}",
+        result.is_ok()
+    ));
+    result
+}
+
+/// Run the settings GUI window directly (used when invoked with --settings in a dedicated process).
+pub fn run_settings_standalone(
+    engine: Arc<Mutex<Engine>>,
+    config_path: PathBuf,
+    page: Option<&str>,
+) {
+    crate::platform::attach_to_interactive_desktop();
+    let primary = settings_graphics_renderer();
+    if let Err(e) =
+        launch_settings_with_renderer(primary, engine.clone(), config_path.clone(), page)
+    {
+        let msg = format!("[gui] primary renderer {primary:?} failed: {e}");
+        crate::platform::log_debug(&msg);
+        eprintln!("{msg}");
+        let fallback = match primary {
+            eframe::Renderer::Glow => eframe::Renderer::Wgpu,
+            eframe::Renderer::Wgpu => eframe::Renderer::Glow,
+        };
+        if let Err(e2) = launch_settings_with_renderer(fallback, engine, config_path, page) {
+            let msg2 = format!("[gui] fallback renderer {fallback:?} failed: {e2}");
+            crate::platform::log_debug(&msg2);
+            eprintln!("{msg2}");
+        }
     }
 }
 

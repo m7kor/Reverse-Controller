@@ -1036,11 +1036,11 @@ pub fn set_app_icon(hwnd: HWND) {
 /// Apply Windows 11 immersive dark mode, rounded corners, and Mica backdrop to a standard application window.
 #[cfg(feature = "gui")]
 pub fn enforce_window_modern_theme(title: &str) -> bool {
+    let hwnd = find_target_hwnd(title);
+    if hwnd.is_null() || !hwnd_belongs_to_our_exe(hwnd) {
+        return false;
+    }
     unsafe {
-        let hwnd = find_target_hwnd(title);
-        if hwnd.is_null() {
-            return false;
-        }
         set_app_icon(hwnd);
         let dark_mode: BOOL = 1;
         let _ = DwmSetWindowAttribute(
@@ -1056,12 +1056,14 @@ pub fn enforce_window_modern_theme(title: &str) -> bool {
             &corner_round as *const _ as *const c_void,
             std::mem::size_of::<u32>() as DWORD,
         );
-        // Enable Windows 11 Mica Backdrop (DWMWA_SYSTEMBACKDROP_TYPE = 38, DWMSBT_MAINWINDOW = 2)
-        let backdrop_mica: u32 = 2;
+        // The Settings window is opaque (`with_transparent(false)`). Requesting
+        // DWMSBT_NONE avoids allocating an unused Mica backdrop surface that can
+        // stall DWM composition alongside a second GPU-accelerated overlay.
+        let backdrop_none: u32 = 1;
         let _ = DwmSetWindowAttribute(
             hwnd,
             38, // DWMWA_SYSTEMBACKDROP_TYPE
-            &backdrop_mica as *const _ as *const c_void,
+            &backdrop_none as *const _ as *const c_void,
             std::mem::size_of::<u32>() as DWORD,
         );
         true
