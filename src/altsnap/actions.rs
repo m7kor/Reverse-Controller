@@ -420,7 +420,5 @@ pub fn close_window(root: HWND) {
     if root.is_null() {
         return;
     }
-    unsafe {
-        PostMessageW(root, WM_CLOSE, 0, 0);
-    }
+    crate::win32::post_message(root, WM_CLOSE, 0, 0);
 }

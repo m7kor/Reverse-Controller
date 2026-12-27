@@ -565,7 +565,6 @@ fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
             title: *const u16,
         ) -> *mut c_void;
         fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
-        fn PostMessageW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
         fn IsWindow(hwnd: *mut c_void) -> i32;
     }
     #[link(name = "kernel32")]
@@ -640,13 +639,11 @@ fn stop_running_copy(targets: &[PathBuf]) -> Result<(), String> {
         if !matches_running_installed_copy(&running, targets) {
             continue;
         }
-        let signalled = unsafe {
-            // The previously released copy accepts the original Quit command.
-            // Current copies handle WM_CLOSE and reject remote menu commands.
-            let old = PostMessageW(hwnd, 0x0111, 1004, 0);
-            let current = PostMessageW(hwnd, 0x0010, 0, 0);
-            old != 0 || current != 0
-        };
+        // The previously released copy accepts the original Quit command.
+        // Current copies handle WM_CLOSE and reject remote menu commands.
+        let old = crate::win32::post_message(hwnd, 0x0111, 1004, 0);
+        let current = crate::win32::post_message(hwnd, 0x0010, 0, 0);
+        let signalled = old || current;
         if !signalled {
             return Err(format!("could not ask installed process {pid} to stop"));
         }

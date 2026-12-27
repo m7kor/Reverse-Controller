@@ -27,7 +27,6 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 type HWND = *mut c_void;
 type BOOL = i32;
 type DWORD = u32;
-type WPARAM = usize;
 type LPARAM = isize;
 
 #[repr(C)]
@@ -125,7 +124,6 @@ extern "system" {
     fn GetAncestor(hwnd: HWND, gaFlags: u32) -> HWND;
     fn GetClassNameW(hWnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32;
     fn GetCursorPos(lpPoint: *mut POINT) -> BOOL;
-    fn PostMessageW(hWnd: HWND, Msg: u32, wParam: WPARAM, lParam: LPARAM) -> BOOL;
     fn GetAsyncKeyState(vKey: i32) -> i16;
     fn SetForegroundWindow(hWnd: HWND) -> BOOL;
     fn GetDesktopWindow() -> HWND;

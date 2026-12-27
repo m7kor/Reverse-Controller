@@ -855,6 +855,15 @@ pub fn is_iconic(hwnd: *mut std::ffi::c_void) -> bool {
     unsafe { IsIconic(hwnd) != 0 }
 }
 
+/// Shared `user32::PostMessageW` wrapper to avoid repeating raw extern blocks.
+pub fn post_message(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn PostMessageW(hwnd: *mut std::ffi::c_void, msg: u32, w: usize, l: isize) -> i32;
+    }
+    unsafe { PostMessageW(hwnd, msg, wparam, lparam) != 0 }
+}
+
 /// Shared `kernel32::CloseHandle` wrapper to avoid repeating raw extern blocks.
 pub fn close_handle(handle: *mut std::ffi::c_void) -> bool {
     unsafe { CloseHandle(handle) != 0 }

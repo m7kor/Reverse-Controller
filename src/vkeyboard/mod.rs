@@ -115,15 +115,8 @@ pub fn request_vkeyboard_shutdown() {
     request_vkeyboard_repaint();
     let hwnd = platform::overlay_hwnd();
     if hwnd != 0 {
-        #[link(name = "user32")]
-        extern "system" {
-            fn PostMessageW(hwnd: *mut std::ffi::c_void, msg: u32, w: usize, l: isize) -> i32;
-        }
         // Never block on the graphics thread from its shutdown/join path.
-        if unsafe {
-            PostMessageW(hwnd as *mut _, 0x0010 /* WM_CLOSE */, 0, 0)
-        } == 0
-        {
+        if !crate::win32::post_message(hwnd as *mut _, 0x0010 /* WM_CLOSE */, 0, 0) {
             platform::log_debug("[vkeyboard] native overlay WM_CLOSE post failed");
         }
     }

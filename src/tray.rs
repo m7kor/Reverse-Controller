@@ -154,7 +154,6 @@ extern "system" {
     pub(crate) fn TranslateMessage(msg: *const MSG) -> i32;
     pub(crate) fn DispatchMessageW(msg: *const MSG) -> LRESULT;
     pub(crate) fn PostQuitMessage(code: i32) -> ();
-    pub(crate) fn PostMessageW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> i32;
     fn CreatePopupMenu() -> HMENU;
     fn AppendMenuW(menu: HMENU, flags: u32, id: usize, text: *const u16) -> i32;
     fn SetForegroundWindow(hwnd: HWND) -> i32;
@@ -687,7 +686,7 @@ fn show_menu(hwnd: HWND) {
             std::ptr::null_mut(),
         );
         DestroyMenu(menu);
-        PostMessageW(hwnd, WM_NULL, 0, 0);
+        crate::win32::post_message(hwnd, WM_NULL, 0, 0);
         handle_cmd(cmd as u16);
     }
 }

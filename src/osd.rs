@@ -76,7 +76,7 @@ struct PAINTSTRUCT {
 }
 
 use crate::tray::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostMessageW, RegisterClassExW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassExW,
     TranslateMessage, MSG, WNDCLASSEXW,
 };
 
@@ -635,9 +635,7 @@ fn show_osd(payload: OsdPayload) {
     }
     let hwnd = OSD_HWND.load(Ordering::SeqCst) as HWND;
     if !hwnd.is_null() {
-        unsafe {
-            PostMessageW(hwnd, WM_OSD_UPDATE, 0, 0);
-        }
+        crate::win32::post_message(hwnd, WM_OSD_UPDATE, 0, 0);
     }
 }
 

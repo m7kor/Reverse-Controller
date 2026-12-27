@@ -1695,7 +1695,6 @@ pub fn request_input_language(arabic: bool, target: usize) -> bool {
     #[link(name = "user32")]
     extern "system" {
         fn GetKeyboardLayoutList(count: i32, list: *mut usize) -> i32;
-        fn PostMessageW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> BOOL;
     }
     const WM_INPUTLANGCHANGEREQUEST: u32 = 0x0050;
 
@@ -1720,7 +1719,7 @@ pub fn request_input_language(arabic: bool, target: usize) -> bool {
     if hwnd.is_null() {
         return false;
     }
-    unsafe { PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, hkl as LPARAM) != 0 }
+    crate::win32::post_message(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, hkl as LPARAM)
 }
 
 #[link(name = "user32")]

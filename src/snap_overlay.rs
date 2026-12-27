@@ -64,7 +64,7 @@ struct PAINTSTRUCT {
 }
 
 use crate::tray::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostMessageW, RegisterClassExW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassExW,
     TranslateMessage, MSG, WNDCLASSEXW,
 };
 
@@ -148,9 +148,7 @@ fn post(value: Option<Outline>) {
     }
     let hwnd = OVERLAY_HWND.load(Ordering::SeqCst);
     if hwnd != 0 {
-        unsafe {
-            PostMessageW(hwnd as HWND, WM_SNAP_UPDATE, 0, 0);
-        }
+        crate::win32::post_message(hwnd as HWND, WM_SNAP_UPDATE, 0, 0);
     }
 }
 
