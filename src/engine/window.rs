@@ -573,7 +573,7 @@ impl Engine {
                     extern "system" {
                         fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
                         fn IsZoomed(hWnd: *mut std::ffi::c_void) -> i32;
-                        fn ShowWindow(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
+                        fn ShowWindowAsync(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
                         fn GetWindowRect(
                             hWnd: *mut std::ffi::c_void,
                             lpRect: *mut crate::altsnap::RECT,
@@ -606,7 +606,7 @@ impl Engine {
                                 rh = nh;
                             }
                         }
-                        ShowWindow(hwnd, 9 /* SW_RESTORE */);
+                        ShowWindowAsync(hwnd, 9 /* SW_RESTORE */);
                         let pt = crate::win32::get_cursor_pos().unwrap_or((500, 300));
                         let (wa_x, wa_y, wa_w, _wa_h) = crate::platform::work_area_at(pt.0, pt.1);
                         let ratio_x = if wa_w > 0 {
@@ -951,7 +951,11 @@ impl Engine {
                 extern "system" {
                     fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
                     fn IsZoomed(hWnd: *mut std::ffi::c_void) -> i32;
-                    fn ShowWindow(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
+                    fn ShowWindowAsync(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
+                    fn GetWindowPlacement(
+                        hWnd: *mut std::ffi::c_void,
+                        lpwndpl: *mut crate::altsnap::WINDOWPLACEMENT,
+                    ) -> i32;
                     fn GetWindowRect(
                         hWnd: *mut std::ffi::c_void,
                         lpRect: *mut crate::altsnap::RECT,
@@ -959,19 +963,48 @@ impl Engine {
                 }
                 SetForegroundWindow(hwnd);
                 let zoomed = IsZoomed(hwnd) != 0;
-                if zoomed {
-                    ShowWindow(hwnd, 9 /* SW_RESTORE */);
-                }
-                let mut rect = crate::altsnap::RECT::default();
-                if GetWindowRect(hwnd, &mut rect) == 0 {
-                    return;
-                }
-                let rect_now = (
-                    rect.left,
-                    rect.top,
-                    rect.right - rect.left,
-                    rect.bottom - rect.top,
-                );
+                let rect_now = if zoomed {
+                    let mut wp: crate::altsnap::WINDOWPLACEMENT = std::mem::zeroed();
+                    wp.length = std::mem::size_of::<crate::altsnap::WINDOWPLACEMENT>() as u32;
+                    let normal = if GetWindowPlacement(hwnd, &mut wp) != 0 {
+                        let r = wp.rcNormalPosition;
+                        (r.right > r.left && r.bottom > r.top).then_some((
+                            r.left,
+                            r.top,
+                            r.right - r.left,
+                            r.bottom - r.top,
+                        ))
+                    } else {
+                        None
+                    };
+                    ShowWindowAsync(hwnd, 9 /* SW_RESTORE */);
+                    match normal {
+                        Some(n) => n,
+                        None => {
+                            let mut rect = crate::altsnap::RECT::default();
+                            if GetWindowRect(hwnd, &mut rect) == 0 {
+                                return;
+                            }
+                            (
+                                rect.left,
+                                rect.top,
+                                rect.right - rect.left,
+                                rect.bottom - rect.top,
+                            )
+                        }
+                    }
+                } else {
+                    let mut rect = crate::altsnap::RECT::default();
+                    if GetWindowRect(hwnd, &mut rect) == 0 {
+                        return;
+                    }
+                    (
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                    )
+                };
                 let borders = crate::altsnap::window_borders(hwnd);
                 let (wa_x, wa_y, wa_w, wa_h) = crate::platform::work_area_at(
                     rect_now.0 + rect_now.2 / 2,
