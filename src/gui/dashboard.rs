@@ -404,20 +404,84 @@ impl SettingsApp {
             tutorial_progress(&pad, &mut self.tutorial);
         }
         let done = self.tutorial.iter().filter(|d| **d).count();
-        card(ui, lang, &t("Welcome to Reverse Controller", "أهلاً بك في Reverse Controller", lang), &t(
-            "Your controller now works as a mouse and keyboard. Try each step below; it ticks itself off when you do it.",
-            "يد التحكم تعمل الآن كماوس وكيبورد. جرّب كل خطوة بالأسفل، وستُعلَّم تلقائياً عند تنفيذها.",
+        let pct = (done as f32 / TUTORIAL_STEPS as f32 * 100.0).round() as u32;
+        card(
+            ui,
             lang,
-        ), |ui| {
-            if live.pad.is_none() {
-                ui.label(egui::RichText::new(t("Connect a controller to begin.", "وصّل يد التحكم للبدء.", lang)).color(C_WARN));
-            }
-            ui.add(
-                egui::ProgressBar::new(done as f32 / TUTORIAL_STEPS as f32)
-                    .fill(C_ACCENT)
-                    .text(format!("{done} / {TUTORIAL_STEPS}")),
-            );
-        });
+            &t(
+                "Welcome to Reverse Controller",
+                "أهلاً بك في Reverse Controller",
+                lang,
+            ),
+            &t_wrapped(
+                "Your controller now works as a mouse and keyboard. Try each step below; it ticks itself off automatically.",
+                "يد التحكم تعمل الآن كماوس وكيبورد. جرّب كل خطوة بالأسفل، وستُعلَّم تلقائياً عند تنفيذها.",
+                lang,
+                68,
+            ),
+            |ui| {
+                let rtl = lang == GuiLang::Ar;
+                let row_layout = if rtl {
+                    egui::Layout::right_to_left(egui::Align::Center)
+                } else {
+                    egui::Layout::left_to_right(egui::Align::Center)
+                };
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 24.0),
+                    row_layout,
+                    |ui| {
+                        pill(
+                            ui,
+                            &format!("{done} / {TUTORIAL_STEPS}  ·  {pct}%"),
+                            if done == TUTORIAL_STEPS {
+                                C_GOOD
+                            } else {
+                                C_ACCENT
+                            },
+                        );
+                        if live.pad.is_none() {
+                            pill(
+                                ui,
+                                &t(
+                                    "Connect a controller to begin",
+                                    "وصّل يد التحكم للبدء",
+                                    lang,
+                                ),
+                                C_WARN,
+                            );
+                        } else {
+                            pill(
+                                ui,
+                                &t("Controller ready", "يد التحكم جاهزة", lang),
+                                C_GOOD,
+                            );
+                        }
+                    },
+                );
+                ui.add_space(6.0);
+                let bar_w = ui.available_width();
+                let (bar_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(bar_w, 8.0), egui::Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(bar_rect, 4.0, C_CARD_ELEVATED);
+                let frac = (done as f32 / TUTORIAL_STEPS as f32).clamp(0.0, 1.0);
+                if frac > 0.0 {
+                    let fill_rect = egui::Rect::from_min_size(
+                        bar_rect.min,
+                        egui::vec2(bar_rect.width() * frac, bar_rect.height()),
+                    );
+                    painter.rect_filled(
+                        fill_rect,
+                        4.0,
+                        if done == TUTORIAL_STEPS {
+                            C_GOOD
+                        } else {
+                            C_ACCENT
+                        },
+                    );
+                }
+            },
+        );
         let steps: [(&str, &str, &str, &str, &[PadGlyph]); TUTORIAL_STEPS] = [
             (
                 "Move the pointer",
@@ -488,8 +552,6 @@ impl SettingsApp {
             |ui| {
                 for (i, (en, ar_title, en_help, ar_help, combo)) in steps.iter().enumerate() {
                     let ok = self.tutorial[i];
-                    let mark = if ok { "✅" } else { "⬜" };
-                    let title = format!("{mark}  {}. {}", i + 1, t(en, ar_title, lang));
                     let rtl = lang == GuiLang::Ar;
                     let outer_layout = if rtl {
                         egui::Layout::right_to_left(egui::Align::Center)
@@ -506,33 +568,85 @@ impl SettingsApp {
                     } else {
                         egui::Align::Min
                     };
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 58.0),
-                        outer_layout,
-                        |ui| {
-                            ui.with_layout(egui::Layout::top_down(align), |ui| {
-                                ui.label(egui::RichText::new(title).strong().color(C_TEXT));
-                                ui.horizontal(|ui| {
-                                    render_pad_combo(ui, combo, style);
-                                    ui.add_space(6.0);
-                                    ui.label(
-                                        egui::RichText::new(t(en_help, ar_help, lang))
-                                            .small()
-                                            .color(C_DIM),
+                    let row_fill = if ok {
+                        C_GOOD.gamma_multiply(0.06)
+                    } else {
+                        C_CARD_ELEVATED.gamma_multiply(0.55)
+                    };
+                    let row_border = if ok {
+                        C_GOOD.gamma_multiply(0.28)
+                    } else {
+                        C_HAIRLINE
+                    };
+                    egui::Frame::NONE
+                        .fill(row_fill)
+                        .stroke(egui::Stroke::new(1.0_f32, row_border))
+                        .corner_radius(egui::CornerRadius::same(11))
+                        .inner_margin(egui::Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), 44.0),
+                                outer_layout,
+                                |ui| {
+                                    // Crisp numbered status orb instead of raw emoji checkbox.
+                                    let (orb_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(28.0, 28.0),
+                                        egui::Sense::hover(),
                                     );
-                                });
-                            });
-                            ui.with_layout(right_layout, |ui| {
-                                if ok {
-                                    pill(ui, &t("Done", "تم", lang), C_GOOD);
-                                } else {
-                                    pill(ui, &t("Try it", "جرّبها", lang), C_DIM);
-                                }
-                            });
-                        },
-                    );
+                                    let painter = ui.painter();
+                                    let orb_fill = if ok {
+                                        C_GOOD.gamma_multiply(0.2)
+                                    } else {
+                                        C_CARD
+                                    };
+                                    let orb_stroke = if ok { C_GOOD } else { C_CARD_BORDER };
+                                    painter.circle_filled(orb_rect.center(), 13.0, orb_fill);
+                                    painter.circle_stroke(
+                                        orb_rect.center(),
+                                        13.0,
+                                        egui::Stroke::new(1.2_f32, orb_stroke),
+                                    );
+                                    painter.text(
+                                        orb_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        if ok {
+                                            "✓".to_string()
+                                        } else {
+                                            format!("{}", i + 1)
+                                        },
+                                        egui::FontId::proportional(12.5),
+                                        if ok { C_GOOD } else { C_DIM },
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.with_layout(egui::Layout::top_down(align), |ui| {
+                                        ui.label(
+                                            egui::RichText::new(t(en, ar_title, lang))
+                                                .strong()
+                                                .size(14.0)
+                                                .color(if ok { C_GOOD } else { C_TEXT }),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            render_pad_combo(ui, combo, style);
+                                            ui.add_space(6.0);
+                                            ui.label(
+                                                egui::RichText::new(t(en_help, ar_help, lang))
+                                                    .size(12.0)
+                                                    .color(C_DIM),
+                                            );
+                                        });
+                                    });
+                                    ui.with_layout(right_layout, |ui| {
+                                        if ok {
+                                            pill(ui, &t("Done", "تم", lang), C_GOOD);
+                                        } else {
+                                            pill(ui, &t("Try it", "جرّبها", lang), C_INFO);
+                                        }
+                                    });
+                                },
+                            );
+                        });
                     if i + 1 < steps.len() {
-                        ui.separator();
+                        ui.add_space(6.0);
                     }
                 }
             },
@@ -596,17 +710,27 @@ impl SettingsApp {
                     } else {
                         egui::Layout::left_to_right(egui::Align::Center)
                     };
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 32.0),
-                        layout,
-                        |ui| {
-                            render_pad_combo(ui, combo, style);
-                            ui.add_space(10.0);
-                            ui.label(egui::RichText::new(t(en, ar_str, lang)).color(C_TEXT));
-                        },
-                    );
+                    egui::Frame::NONE
+                        .fill(C_CARD_ELEVATED.gamma_multiply(0.5))
+                        .corner_radius(egui::CornerRadius::same(9))
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), 28.0),
+                                layout,
+                                |ui| {
+                                    render_pad_combo(ui, combo, style);
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        egui::RichText::new(t(en, ar_str, lang))
+                                            .size(13.5)
+                                            .color(C_TEXT),
+                                    );
+                                },
+                            );
+                        });
                     if idx + 1 < items.len() {
-                        ui.add_space(2.0);
+                        ui.add_space(4.0);
                     }
                 }
             },

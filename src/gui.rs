@@ -992,69 +992,103 @@ impl SettingsApp {
             egui::Align::Min
         };
         ui.with_layout(egui::Layout::top_down(align), |ui| {
-            ui.add_space(14.0);
-            ui.label(
-                egui::RichText::new("🎮 Reverse Controller")
-                    .size(18.0)
-                    .strong()
-                    .color(C_ACCENT),
+            ui.add_space(16.0);
+            let rtl = self.lang == GuiLang::Ar;
+            let brand_layout = if rtl {
+                egui::Layout::right_to_left(egui::Align::Center)
+            } else {
+                egui::Layout::left_to_right(egui::Align::Center)
+            };
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 32.0),
+                brand_layout,
+                |ui| {
+                    let (orb, _) =
+                        ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                    ui.painter()
+                        .circle_filled(orb.center(), 7.5, C_ACCENT.gamma_multiply(0.18));
+                    ui.painter().circle_filled(orb.center(), 4.5, C_ACCENT);
+                    ui.label(
+                        egui::RichText::new("Reverse Controller")
+                            .size(16.5)
+                            .strong()
+                            .color(C_TEXT),
+                    );
+                },
             );
-            ui.label(
-                egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                    .small()
-                    .color(C_DIM),
-            );
+            pill(ui, &format!("v{}", env!("CARGO_PKG_VERSION")), C_DIM);
             ui.add_space(12.0);
             for (idx, page) in SettingsPage::ALL.iter().copied().enumerate() {
                 if page == SettingsPage::Buttons {
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
                     ui.label(
                         egui::RichText::new(self.tr("CONTROLS", "التحكم"))
                             .size(10.5)
                             .strong()
-                            .color(C_DIM),
+                            .color(C_DIM.gamma_multiply(0.8)),
                     );
-                    ui.add_space(3.0);
+                    ui.add_space(4.0);
                 } else if page == SettingsPage::Profiles {
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
                     ui.label(
                         egui::RichText::new(self.tr("SYSTEM", "النظام"))
                             .size(10.5)
                             .strong()
-                            .color(C_DIM),
+                            .color(C_DIM.gamma_multiply(0.8)),
                     );
-                    ui.add_space(3.0);
+                    ui.add_space(4.0);
                 } else if idx > 0 {
                     ui.add_space(2.0);
                 }
 
                 let selected = self.page == page;
-                let text = if self.lang == GuiLang::Ar {
+                let text = if rtl {
                     format!("{}  {}", page.title(self.lang), page.icon())
                 } else {
                     format!("{}  {}", page.icon(), page.title(self.lang))
                 };
-                let label_color = if selected { C_ON_ACCENT } else { C_TEXT };
+                let label_color = if selected { C_TEXT } else { C_DIM };
                 let avail_w = ui.available_width();
                 let (rect, response) =
-                    ui.allocate_exact_size(egui::vec2(avail_w, 34.0), egui::Sense::click());
+                    ui.allocate_exact_size(egui::vec2(avail_w, 36.0), egui::Sense::click());
                 if ui.is_rect_visible(rect) {
                     let fill = if selected {
-                        C_ACCENT
+                        C_ACCENT.gamma_multiply(0.14)
                     } else if response.hovered() {
-                        C_CARD
+                        C_CARD_ELEVATED
                     } else {
                         egui::Color32::TRANSPARENT
                     };
-                    ui.painter()
-                        .rect_filled(rect, egui::CornerRadius::same(8), fill);
-                    let galley = ui.painter().layout_no_wrap(
-                        text,
-                        egui::FontId::proportional(14.5),
-                        label_color,
-                    );
-                    let pad_x = 12.0;
-                    let text_pos = if self.lang == GuiLang::Ar {
+                    let p = ui.painter();
+                    p.rect_filled(rect, egui::CornerRadius::same(9), fill);
+                    if selected {
+                        p.rect_stroke(
+                            rect,
+                            egui::CornerRadius::same(9),
+                            egui::Stroke::new(1.0_f32, C_ACCENT.gamma_multiply(0.32)),
+                            egui::StrokeKind::Inside,
+                        );
+                        // Reading-edge amber accent bar (left in LTR, right in RTL).
+                        let bar_x = if rtl {
+                            rect.right() - 4.0
+                        } else {
+                            rect.left() + 1.0
+                        };
+                        let bar = egui::Rect::from_min_max(
+                            egui::pos2(bar_x, rect.top() + 8.0),
+                            egui::pos2(bar_x + 3.0, rect.bottom() - 8.0),
+                        );
+                        p.rect_filled(bar, 2.0, C_ACCENT);
+                    }
+                    let text_color = if response.hovered() && !selected {
+                        C_TEXT
+                    } else {
+                        label_color
+                    };
+                    let galley =
+                        p.layout_no_wrap(text, egui::FontId::proportional(14.0), text_color);
+                    let pad_x = 13.0;
+                    let text_pos = if rtl {
                         egui::pos2(
                             rect.right() - pad_x - galley.size().x,
                             rect.center().y - galley.size().y * 0.5,
@@ -1062,7 +1096,7 @@ impl SettingsApp {
                     } else {
                         egui::pos2(rect.left() + pad_x, rect.center().y - galley.size().y * 0.5)
                     };
-                    ui.painter().galley(text_pos, galley, label_color);
+                    p.galley(text_pos, galley, text_color);
                 }
                 #[cfg(test)]
                 self.nav_test_rects.push((page, rect));
@@ -1077,10 +1111,10 @@ impl SettingsApp {
             }
             ui.add_space(14.0);
             egui::Frame::NONE
-                .fill(C_CARD)
+                .fill(C_CARD_ELEVATED.gamma_multiply(0.65))
                 .stroke(egui::Stroke::new(1.0_f32, C_CARD_BORDER))
-                .corner_radius(egui::CornerRadius::same(10))
-                .inner_margin(egui::Margin::same(8))
+                .corner_radius(egui::CornerRadius::same(12))
+                .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let (text, color) = self.mode_text(live);
@@ -1190,10 +1224,10 @@ impl SettingsApp {
                 });
             ui.add_space(8.0);
             egui::Frame::NONE
-                .fill(C_CARD)
+                .fill(C_CARD_ELEVATED.gamma_multiply(0.65))
                 .stroke(egui::Stroke::new(1.0_f32, C_CARD_BORDER))
-                .corner_radius(egui::CornerRadius::same(10))
-                .inner_margin(egui::Margin::same(8))
+                .corner_radius(egui::CornerRadius::same(12))
+                .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(
@@ -1265,11 +1299,20 @@ impl SettingsApp {
             egui::Align::Min
         };
         let dirty = self.is_dirty();
-        ui.add_space(10.0);
-        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 52.0), outer, |ui| {
+        ui.add_space(12.0);
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 56.0), outer, |ui| {
             ui.with_layout(egui::Layout::top_down(align), |ui| {
-                ui.heading(self.page.title(self.lang));
-                ui.label(egui::RichText::new(self.page.subtitle(self.lang)).color(C_DIM));
+                ui.heading(
+                    egui::RichText::new(self.page.title(self.lang))
+                        .size(23.5)
+                        .strong()
+                        .color(C_TEXT),
+                );
+                ui.label(
+                    egui::RichText::new(self.page.subtitle(self.lang))
+                        .size(12.5)
+                        .color(C_DIM),
+                );
             });
             ui.with_layout(inner, |ui| {
                 let (label, color) = if live.enabled {
@@ -1283,12 +1326,11 @@ impl SettingsApp {
                         C_BAD,
                     )
                 };
-                let button = egui::Button::new(
-                    egui::RichText::new(label)
-                        .strong()
-                        .color(egui::Color32::WHITE),
-                )
-                .fill(color.gamma_multiply(0.75));
+                let button =
+                    egui::Button::new(egui::RichText::new(label).size(12.5).strong().color(color))
+                        .fill(color.gamma_multiply(0.14))
+                        .stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(0.5)))
+                        .corner_radius(egui::CornerRadius::same(20));
                 if ui
                     .add(button)
                     .on_hover_text(self.tr(
@@ -1351,29 +1393,46 @@ impl SettingsApp {
             egui::Layout::right_to_left(egui::Align::Center)
         };
         let dirty = self.is_dirty();
-        ui.add_space(6.0);
-        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 36.0), outer, |ui| {
+        ui.add_space(8.0);
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 38.0), outer, |ui| {
             if dirty {
-                ui.label(
-                    egui::RichText::new(self.tr("● Unsaved changes", "● تغييرات غير محفوظة"))
-                        .color(C_ACCENT)
-                        .strong(),
+                pill(
+                    ui,
+                    &self.tr("● Unsaved changes", "● تغييرات غير محفوظة"),
+                    C_ACCENT,
                 );
             } else if !self.status.is_empty() {
                 let color = if self.status_error { C_BAD } else { C_GOOD };
-                ui.label(egui::RichText::new(&self.status).color(color));
+                pill(ui, &self.status, color);
             } else {
                 ui.label(
-                    egui::RichText::new(self.tr("All changes saved", "كل التغييرات محفوظة"))
+                    egui::RichText::new(self.tr("● All changes saved", "● كل التغييرات محفوظة"))
+                        .size(12.5)
                         .color(C_DIM),
                 );
             }
             ui.with_layout(inner, |ui| {
-                if ui.button(self.tr("Close", "إغلاق")).clicked() {
+                let close_btn = egui::Button::new(
+                    egui::RichText::new(self.tr("Close", "إغلاق"))
+                        .size(13.0)
+                        .color(C_TEXT),
+                )
+                .fill(C_CARD_ELEVATED)
+                .stroke(egui::Stroke::new(1.0_f32, C_CARD_BORDER))
+                .corner_radius(egui::CornerRadius::same(9));
+                if ui.add(close_btn).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 if dirty {
-                    if ui.button(self.tr("Discard", "تجاهل التغييرات")).clicked() {
+                    let discard_btn = egui::Button::new(
+                        egui::RichText::new(self.tr("Discard", "تجاهل التغييرات"))
+                            .size(13.0)
+                            .color(C_DIM),
+                    )
+                    .fill(egui::Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::new(1.0_f32, C_CARD_BORDER))
+                    .corner_radius(egui::CornerRadius::same(9));
+                    if ui.add(discard_btn).clicked() {
                         self.working = self.baseline.clone();
                         self.hotkey_text = self.working.toggle_hotkey.clone();
                         self.hotkey_error = false;
@@ -1389,7 +1448,7 @@ impl SettingsApp {
                 }
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
