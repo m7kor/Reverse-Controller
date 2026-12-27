@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [2.0.7] — 2026-12-28
+
+### Typing & Auto-Switch Improvements
+- **Expanded Bilingual Dictionaries & Next-Word Bigrams**: Replaced the small inline prediction lists (`187` EN / `140` AR words) with `src/predict_vocab.rs` containing **`1,657` unique English words** and **`875` unique Arabic words**, plus built-in `EN_BIGRAMS` / `AR_BIGRAMS` next-word continuations and learned user bigrams (persisted inside `WordMemory`, guarded by `public_text`, and cleared on "Forget all"). After typing a word and a space, the on-screen keyboard toolbar now suggests up to 3 likely next words.
+- **OSK Voice Dictation Shortcut (`Win+H`)**: Added `🎤 Dictate` / `🎤 إملاء` to the on-screen keyboard toolbar. Restores foreground focus to the target app before triggering Windows Voice Typing, with an honest tooltip and updated **Settings → General** privacy note clarifying that while Reverse Controller itself makes no internet connections, `Win+H` uses Microsoft's online speech recognition service.
+- **Ready-Made Browser & Media Auto-Switch Profiles**: Added `install_recommended_auto_profiles` and a one-click **Add presets** button in **Settings → Profiles** creating `Browser` (`chrome.exe`, `msedge.exe`, `firefox.exe`, `brave.exe`, `opera.exe`) and `Media Player` (`vlc.exe`, `mpv.exe`, `mpc-hc64.exe`, `wmplayer.exe`, `Microsoft.Media.Player.exe`) profiles from existing presets without overwriting user profiles.
+
+### Fixes, Security & Cleanup
+- **Legacy Config Persistence**: `load_resilient` now saves a one-time `.legacy.bak` copy and persists the sanitized config (and refreshes `.bak`) so strict callers never fail; `gui.rs` (`persist_now` / `commit`), the config watcher, and exit save now load existing disk state via `try_load_sanitized` while keeping `save()`, `--validate-config`, and `--doctor` strict.
+- **Admin-Only Elevated Shell-Combo Policy**: While elevated, `allow_risky_elevated_combos` in user-writable `config.json` is now ignored. Opt-in is exclusively controlled via `HKLM\SOFTWARE\ReverseController\AllowRiskyElevatedCombos = 1` (DWORD) or `--allow-risky-elevated-combos`. Expanded blocking to cover `Win+R`, `Win+X`, `Win+Pause`, `Win+E`, `Win+S`, `Win+Q`, `Win+I`, `Win+U`, and `Ctrl+Shift+Esc`. Replaced the mutable toggle in **Settings → Advance** with a read-only policy status indicator.
+- **Installer Elevation & Account Routing**: Added `platform::relaunch_elevated_and_wait` (`ShellExecuteExW`). Admin users (`can_elevate_same_user() == true`) run `--install` directly with **one** UAC prompt; standard users run `--install --no-launch` and launch the installed app from their own signed-in session without triggering the wrong-account warning.
+- **Focus Cache Expiry Fix**: Fixed the `100 ms` vs. `120 ms` poll race by introducing `FOCUS_CACHE_POLL_INTERVAL = 120 ms` and raising `FOCUS_CACHE_MAX_AGE = 350 ms` with a regression test enforcing `MAX_AGE >= 2 * POLL_INTERVAL`.
+- **Chord Gate & Overlay Performance**: Widened `ChordGate::WINDOW_SECS` from `65 ms` to `110 ms` for reliable staggered `LB+RB` / `Back+Start` chords; replaced per-frame `bring_to_top` in the on-screen keyboard with `maybe_bring_to_top` (on show, foreground change, or every `500 ms`).
+- **Win32 Consolidation**: Centralized `set_window_pos`, `is_window`, `is_iconic`, `is_zoomed`, `HWND_TOPMOST`, and `SWP_*` in `src/win32.rs`, removing duplicate manual `SetWindowPos` / `IsZoomed` / `IsWindow` / `IsIconic` extern declarations across `src/engine/window.rs`, `src/osd.rs`, and `src/snap_overlay.rs`.
+- **Verification**: `cargo fmt`, `cargo clippy --all-targets -D warnings` (GUI & headless), `506` GUI tests, and `376` headless tests all pass.
+
 ## [2.0.6] — 2026-12-27
 
 ### Fixes & Hardening
