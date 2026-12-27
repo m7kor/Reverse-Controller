@@ -5,6 +5,21 @@ use super::input_core::{abort_failed_press, advance_digital, DigitalTransition, 
 use super::output::{deliver_chord, deliver_clicks, Delivery, NativeLeftClick};
 use super::*;
 
+static BLOCK_RISKY_ELEVATED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn set_block_risky_elevated(block: bool) {
+    BLOCK_RISKY_ELEVATED.store(block, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(super) fn combo_blocked_while_elevated(
+    keys: &[Key],
+    allow_risky: bool,
+    elevated: bool,
+) -> bool {
+    elevated && !allow_risky && crate::config::risky_elevated_combo_label(keys).is_some()
+}
+
 /// Dispatch the pure digital transition to the native backend.  Only this
 /// function and the one-shot window-layer caller may perform an edge action.
 /// The state machine itself never sends input to Windows.
@@ -80,7 +95,29 @@ pub(super) fn on_pressed(
             }
         }
         Action::Combo(keys) => {
-            accepted = tap_combo(key, keys);
+            if BLOCK_RISKY_ELEVATED.load(Ordering::Relaxed) {
+                if let Some(label) = crate::config::risky_elevated_combo_label(keys) {
+                    crate::platform::log_debug(&format!(
+                        "[dispatch] blocked risky elevated combo {label} (allow_risky_elevated_combos=false)"
+                    ));
+                    crate::osd::show_info(
+                        "🛡",
+                        &crate::osd::tr(
+                            &format!("{label} blocked while elevated"),
+                            &format!("تم حجب {label} بصلاحيات المسؤول"),
+                        ),
+                        &crate::osd::tr(
+                            "Enable in Advance settings if intentional",
+                            "فعّله من الإعدادات المتقدمة إن كان مقصوداً",
+                        ),
+                    );
+                    accepted = false;
+                } else {
+                    accepted = tap_combo(key, keys);
+                }
+            } else {
+                accepted = tap_combo(key, keys);
+            }
         }
         Action::DisplaySwitch(mode) => {
             // Changing the display setup can take tens of milliseconds; keep

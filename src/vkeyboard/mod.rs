@@ -1051,7 +1051,7 @@ impl VKbdApp {
                     self.typed_word.clear();
                     return;
                 }
-                if self.prefs.learn_words {
+                if self.public_text && self.prefs.learn_words {
                     crate::predict::learn(&word);
                 }
                 for _ in 0..count {

@@ -807,6 +807,24 @@ impl SettingsApp {
                     ui,
                     lang,
                     &t(
+                        "Allow system shell shortcuts while elevated",
+                        "السماح باختصارات النظام الحساسة بصلاحيات المسؤول",
+                        lang,
+                    ),
+                    &t_wrapped(
+                        "Blocks Win+R, Win+X, and Win+Pause when running as Administrator unless enabled here",
+                        "يحجب Win+R وWin+X وWin+Pause عند التشغيل كمسؤول ما لم يُفعّل هذا الخيار",
+                        lang,
+                        50,
+                    ),
+                    |ui| {
+                        toggle(ui, &mut self.working.allow_risky_elevated_combos);
+                    },
+                );
+                row(
+                    ui,
+                    lang,
+                    &t(
                         "Keyboard shortcut to toggle control",
                         "اختصار لوحة المفاتيح للتشغيل/الإيقاف",
                         lang,

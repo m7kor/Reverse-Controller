@@ -2314,4 +2314,23 @@ mod auto_reload_regressions {
             .iter()
             .any(|d| d.def.input == Input::A && d.def.modifier.is_none() && d.is_down));
     }
+
+    #[test]
+    fn risky_combos_are_blocked_when_elevated_unless_opted_in() {
+        let win_r = [Key::LWin, Key::R];
+        let win_x = [Key::LWin, Key::X];
+        let win_pause = [Key::LWin, Key::Pause];
+        let win_d = [Key::LWin, Key::D];
+
+        assert!(dispatch::combo_blocked_while_elevated(&win_r, false, true));
+        assert!(dispatch::combo_blocked_while_elevated(&win_x, false, true));
+        assert!(dispatch::combo_blocked_while_elevated(
+            &win_pause, false, true
+        ));
+        assert!(!dispatch::combo_blocked_while_elevated(&win_d, false, true));
+        assert!(!dispatch::combo_blocked_while_elevated(&win_r, true, true));
+        assert!(!dispatch::combo_blocked_while_elevated(
+            &win_r, false, false
+        ));
+    }
 }

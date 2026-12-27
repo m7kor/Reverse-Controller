@@ -112,8 +112,13 @@ fn check_config(b: &mut Builder, path: &Path, loaded: Result<Config, String>) ->
     }
     let risky = crate::config::risky_elevated_combos(&config.bindings);
     if !risky.is_empty() {
+        let mode = if config.allow_risky_elevated_combos {
+            "ALLOWED by allow_risky_elevated_combos=true"
+        } else {
+            "blocked while elevated (opt in under Advance)"
+        };
         b.warn(format!(
-            "System-shell shortcuts in writable config.json (run elevated if started as administrator): {}",
+            "System-shell shortcuts in writable config.json ({mode}): {}",
             risky.join(", ")
         ));
     }

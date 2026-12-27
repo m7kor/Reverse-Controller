@@ -833,18 +833,27 @@ fn main() {
         let risky = config::risky_elevated_combos(&config.bindings);
         if !risky.is_empty() {
             let summary = risky.join(", ");
+            let (log_prefix, osd_en, osd_ar) = if config.allow_risky_elevated_combos {
+                (
+                    "ALLOWED risky system shortcuts",
+                    "Risky elevated shortcuts allowed",
+                    "اختصارات النظام الحساسة مفعّلة",
+                )
+            } else {
+                (
+                    "BLOCKED risky system shortcuts",
+                    "Risky elevated shortcuts blocked",
+                    "تم حجب الاختصارات الحساسة",
+                )
+            };
             let msg = format!(
-                "[main] WARNING: elevated process loaded risky system shortcuts from config.json: {summary}"
+                "[main] WARNING: elevated process {log_prefix} from config.json: {summary}"
             );
             platform::log_debug(&msg);
             eprintln!("{msg}");
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(1200));
-                osd::show_info(
-                    "⚠",
-                    &osd::tr("Risky elevated shortcuts", "اختصارات حساسة بصلاحيات مسؤول"),
-                    &summary,
-                );
+                osd::show_info("🛡", &osd::tr(osd_en, osd_ar), &summary);
             });
         }
     }
@@ -968,86 +977,9 @@ fn main() {
         spawn_hotkey_listener(engine.clone(), running.clone());
     }
 
-    // --- Engine thread: fixed-rate poll loop (~125 Hz) ---
-    let eng = engine.clone();
-    let run = running.clone();
     let heartbeat = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let beat = heartbeat.clone();
-    let engine_thread = std::thread::spawn(move || {
-        platform::attach_thread_to_desktop();
-        let target = Duration::from_micros(8_000); // 125 Hz
-        let mut last = Instant::now();
-        while run.load(Ordering::Relaxed) {
-            beat.store((steady_seconds() * 1000.0) as u64, Ordering::Relaxed);
-            let start = Instant::now();
-            let elapsed = start.duration_since(last).as_secs_f64();
-            last = start;
-            // Monotonic seconds for repeaters/mouse.
-            let steady = steady_seconds();
-            let is_connected = if let Ok(mut e) = eng.lock() {
-                e.update(steady, elapsed.min(0.1));
-                e.connected_cached()
-            } else {
-                false
-            };
-            let spent = start.elapsed();
-            // Drop polling frequency from 125 Hz to 25 Hz when controller is disconnected to save CPU/battery
-            let sleep_target = if is_connected {
-                target
-            } else {
-                Duration::from_millis(40)
-            };
-            if spent < sleep_target {
-                std::thread::sleep(sleep_target - spent);
-            }
-        }
-        if let Ok(mut e) = eng.lock() {
-            e.shutdown();
-        }
-    });
-
-    // Watchdog: if the input loop stops ticking (stuck in a system call or
-    // waiting on a lock), let go of everything it might be holding so the user
-    // keeps a working mouse and keyboard, and record it for diagnosis.
-    {
-        let watch_running = running.clone();
-        std::thread::Builder::new()
-            .name("cc-input-watchdog".into())
-            .spawn(move || {
-                let mut stalled = false;
-                let mut last_emergency_release =
-                    Instant::now() - Duration::from_secs(10);
-                while watch_running.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(500));
-                    // A release rejected by UIPI remains pending until this
-                    // session can accept input again. Retry without touching
-                    // any key or button that still has an active owner.
-                    keys::retry_pending_key_releases();
-                    mouse::retry_pending_button_releases();
-                    win32::retry_pending_tap_releases();
-                    let last = heartbeat.load(Ordering::Relaxed);
-                    let now = (steady_seconds() * 1000.0) as u64;
-                    let silent_ms = now.saturating_sub(last);
-                    if last != 0 && silent_ms > 2000 {
-                        if !stalled {
-                            stalled = true;
-                            platform::log_debug(&format!("[watchdog] input loop silent for {silent_ms} ms; releasing held input"));
-                        }
-                        // Keep trying if the first emergency release was
-                        // denied while another desktop or privilege level
-                        // had focus. One failed attempt is not a recovery.
-                        if last_emergency_release.elapsed() >= Duration::from_secs(2) {
-                            platform::release_stuck_input();
-                            last_emergency_release = Instant::now();
-                        }
-                    } else if stalled {
-                        stalled = false;
-                        platform::log_debug("[watchdog] input loop recovered");
-                    }
-                }
-            })
-            .ok();
-    }
+    let engine_thread = spawn_engine_loop(engine.clone(), running.clone(), heartbeat.clone());
+    spawn_watchdog(running.clone(), heartbeat);
 
     // Publish the engine's real state for the separate settings process.
     let status_thread =
@@ -1118,24 +1050,7 @@ fn main() {
         );
     });
 
-    // Safety net: guarantee the process actually closes after a quit request,
-    // even if a thread is slow to join (user asked for tray Quit to end it).
-    let run_watch = running.clone();
-    std::thread::spawn(move || {
-        while run_watch.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        platform::log_debug("[main] run_watch detected running=false, waiting for clean shutdown");
-        std::thread::sleep(Duration::from_millis(3500));
-        platform::log_debug("[main] run_watch safety net timeout expired, exiting");
-        platform::release_stuck_input();
-        altsnap::restore_modified_windows();
-        if platform::navigation_changed_here() {
-            platform::restore_windows_gamepad_navigation();
-        }
-        set_timer_resolution(0);
-        std::process::exit(0);
-    });
+    spawn_run_watch_safety_net(running.clone());
 
     // Wait for the running flag to drop (Quit via tray or Enter).
     while running.load(Ordering::Relaxed) {
@@ -1262,6 +1177,95 @@ fn spawn_text_click_watcher(
         }
         platform::com_uninit_thread();
     })
+}
+
+fn spawn_engine_loop(
+    eng: Arc<Mutex<Engine>>,
+    run: Arc<AtomicBool>,
+    beat: Arc<std::sync::atomic::AtomicU64>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        platform::attach_thread_to_desktop();
+        let target = Duration::from_micros(8_000); // 125 Hz
+        let mut last = Instant::now();
+        while run.load(Ordering::Relaxed) {
+            beat.store((steady_seconds() * 1000.0) as u64, Ordering::Relaxed);
+            let start = Instant::now();
+            let elapsed = start.duration_since(last).as_secs_f64();
+            last = start;
+            let steady = steady_seconds();
+            let is_connected = if let Ok(mut e) = eng.lock() {
+                e.update(steady, elapsed.min(0.1));
+                e.connected_cached()
+            } else {
+                false
+            };
+            let spent = start.elapsed();
+            let sleep_target = if is_connected {
+                target
+            } else {
+                Duration::from_millis(40)
+            };
+            if spent < sleep_target {
+                std::thread::sleep(sleep_target - spent);
+            }
+        }
+        if let Ok(mut e) = eng.lock() {
+            e.shutdown();
+        }
+    })
+}
+
+fn spawn_watchdog(watch_running: Arc<AtomicBool>, heartbeat: Arc<std::sync::atomic::AtomicU64>) {
+    std::thread::Builder::new()
+        .name("cc-input-watchdog".into())
+        .spawn(move || {
+            let mut stalled = false;
+            let mut last_emergency_release = Instant::now() - Duration::from_secs(10);
+            while watch_running.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(500));
+                keys::retry_pending_key_releases();
+                mouse::retry_pending_button_releases();
+                win32::retry_pending_tap_releases();
+                let last = heartbeat.load(Ordering::Relaxed);
+                let now = (steady_seconds() * 1000.0) as u64;
+                let silent_ms = now.saturating_sub(last);
+                if last != 0 && silent_ms > 2000 {
+                    if !stalled {
+                        stalled = true;
+                        platform::log_debug(&format!(
+                            "[watchdog] input loop silent for {silent_ms} ms; releasing held input"
+                        ));
+                    }
+                    if last_emergency_release.elapsed() >= Duration::from_secs(2) {
+                        platform::release_stuck_input();
+                        last_emergency_release = Instant::now();
+                    }
+                } else if stalled {
+                    stalled = false;
+                    platform::log_debug("[watchdog] input loop recovered");
+                }
+            }
+        })
+        .ok();
+}
+
+fn spawn_run_watch_safety_net(run_watch: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        while run_watch.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        platform::log_debug("[main] run_watch detected running=false, waiting for clean shutdown");
+        std::thread::sleep(Duration::from_millis(3500));
+        platform::log_debug("[main] run_watch safety net timeout expired, exiting");
+        platform::release_stuck_input();
+        altsnap::restore_modified_windows();
+        if platform::navigation_changed_here() {
+            platform::restore_windows_gamepad_navigation();
+        }
+        set_timer_resolution(0);
+        std::process::exit(0);
+    });
 }
 
 fn spawn_hotkey_listener(engine: Arc<Mutex<Engine>>, running: Arc<AtomicBool>) {

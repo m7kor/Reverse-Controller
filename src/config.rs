@@ -498,6 +498,12 @@ pub struct Config {
     /// Minimalist floating OSD / HUD overlay for volume, battery, profiles, and snapping.
     #[serde(default = "d_true")]
     pub osd_enabled: bool,
+    /// Opt-in: allow privileged system-shell chords (`Win+R`, `Win+X`,
+    /// `Win+Pause`) to fire while running as Administrator. Blocked by default
+    /// so an untrusted process editing user-writable `config.json` cannot
+    /// launch elevated shell dialogs.
+    #[serde(default)]
+    pub allow_risky_elevated_combos: bool,
     /// Keep the on-screen keyboard geometry between sessions.
     #[serde(default)]
     pub keyboard: KeyboardPrefs,
@@ -581,6 +587,7 @@ impl Default for Config {
             toggle_hotkey: d_default_hotkey(),
             hotkey_ctrl_k_migrated: true,
             osd_enabled: true,
+            allow_risky_elevated_combos: false,
             keyboard: KeyboardPrefs::default(),
             mouse: MouseSettings::default(),
             controller: ControllerSettings::default(),
@@ -804,25 +811,33 @@ impl Config {
     }
 }
 
+/// Identify privileged system-shell chords (`Win+R`, `Win+X`, `Win+Pause`).
+pub fn risky_elevated_combo_label(keys: &[crate::keys::Key]) -> Option<&'static str> {
+    use crate::keys::Key;
+    if !keys.iter().any(|k| matches!(k, Key::LWin | Key::RWin)) {
+        return None;
+    }
+    if keys.contains(&Key::R) {
+        Some("Win+R")
+    } else if keys.contains(&Key::X) {
+        Some("Win+X")
+    } else if keys.contains(&Key::Pause) {
+        Some("Win+Pause")
+    } else {
+        None
+    }
+}
+
 /// Return bindings that trigger privileged system shell chords (`Win+R`,
 /// `Win+X`, `Win+Pause`) — useful for auditing user-writable configs when
 /// the engine runs elevated.
 pub fn risky_elevated_combos(bindings: &[PadBindingDef]) -> Vec<String> {
     use crate::actions::Action;
-    use crate::keys::Key;
     let mut found = Vec::new();
     for b in bindings {
         if let Action::Combo(keys) = &b.action {
-            let has_win = keys.iter().any(|k| matches!(k, Key::LWin | Key::RWin));
-            if !has_win {
-                continue;
-            }
-            if keys.contains(&Key::R) {
-                found.push(format!("{:?} -> Win+R", b.input));
-            } else if keys.contains(&Key::X) {
-                found.push(format!("{:?} -> Win+X", b.input));
-            } else if keys.contains(&Key::Pause) {
-                found.push(format!("{:?} -> Win+Pause", b.input));
+            if let Some(label) = risky_elevated_combo_label(keys) {
+                found.push(format!("{:?} -> {label}", b.input));
             }
         }
     }
