@@ -24,6 +24,7 @@ pub fn navigation_changed_here() -> bool {
 }
 
 /// Open a key in the current user's registry for reading.
+#[cfg(test)]
 pub(super) fn reg_open_for_read(subkey: &str) -> Option<HKEY> {
     const KEY_READ: DWORD = 0x20019;
     unsafe {
@@ -78,6 +79,7 @@ pub(super) fn reg_open_for_write(subkey: &str) -> Option<HKEY> {
 }
 
 /// Read a DWORD from the current user's registry, if it is there.
+#[cfg(test)]
 pub(super) fn reg_read_dword(subkey: &str, value: &str) -> Option<u32> {
     let hkey = reg_open_for_read(subkey)?;
     let name = to_wide(value);
@@ -178,6 +180,7 @@ pub(super) fn reg_write_string(subkey: &str, value: &str, text: &str) -> bool {
 }
 
 /// Read a string from the current user's registry, if it is there.
+#[cfg(test)]
 pub(super) fn reg_read_string(subkey: &str, value: &str) -> Option<String> {
     let hkey = reg_open_for_read(subkey)?;
     let name = to_wide(value);
@@ -283,6 +286,7 @@ pub(super) fn reg_delete_value_checked(subkey: &str, value: &str) -> Result<(), 
 }
 
 /// Delete a value from the current user's registry.
+#[cfg(test)]
 pub(super) fn reg_delete_value(subkey: &str, value: &str) -> bool {
     let Some(hkey) = reg_open_for_write(subkey) else {
         return false;

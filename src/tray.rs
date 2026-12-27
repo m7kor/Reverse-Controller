@@ -5,7 +5,7 @@
 //! Open Settings, Reload Config, Quit). Runs on its own thread with its own
 //! message loop.
 
-#![allow(non_snake_case, non_upper_case_globals, dead_code)]
+#![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::engine::Engine;
 use std::ffi::c_void;
@@ -41,7 +41,6 @@ const CBTRAY: u32 = WM_APP + 1;
 
 const WS_OVERLAPPED: u32 = 0x00000000;
 const WS_EX_TOOLWINDOW: u32 = 0x00000080;
-const CW_USEDEFAULT: i32 = i32::MIN;
 const IDI_APPLICATION: usize = 32512;
 const IDC_ARROW: usize = 32512;
 

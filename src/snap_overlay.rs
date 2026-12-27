@@ -8,7 +8,7 @@
 //! The window is sized to the frame it draws, so painting stays cheap on a
 //! 4K desktop. Requests are coalesced: only the latest one is kept.
 
-#![allow(non_snake_case, non_camel_case_types, dead_code)]
+#![allow(non_snake_case, non_camel_case_types)]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,8 +34,6 @@ const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 
 const LWA_COLORKEY: u32 = 0x0000_0001;
-const SWP_NOSIZE: u32 = 0x0001;
-const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_SHOWWINDOW: u32 = 0x0040;
 const HWND_TOPMOST: HWND = -1isize as HWND;
@@ -120,6 +118,7 @@ pub fn spawn() {
 }
 
 /// Show `rect` (screen coordinates) as a snap zone. Needs no active edges.
+#[cfg(test)]
 pub fn show_zone(rect: (i32, i32, i32, i32)) {
     if rect.2 <= 0 || rect.3 <= 0 {
         hide();

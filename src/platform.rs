@@ -2,7 +2,7 @@
 //! fullscreen detection (`FullScreenLoopDisabler`) and autostart registration
 //! (`StartupTaskInstaller`, non-Steam variant).
 
-#![allow(non_snake_case, non_upper_case_globals, dead_code)]
+#![allow(non_snake_case, non_upper_case_globals)]
 
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
@@ -65,7 +65,6 @@ extern "system" {
     fn PeekMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32, remove: u32) -> BOOL;
     fn WindowFromPoint(point: POINT) -> HWND;
     fn GetClassNameW(hwnd: HWND, buf: *mut u16, max: i32) -> i32;
-    fn LoadCursorW(inst: HINSTANCE, name: usize) -> HCURSOR;
     fn GetAsyncKeyState(vk: i32) -> i16;
 }
 
@@ -73,32 +72,12 @@ const WM_HOTKEY: u32 = 0x0312;
 const WM_USER_RELOAD_HOTKEY: u32 = 0x0400 + 201;
 static HOTKEY_THREAD_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-const WM_LBUTTONDOWN: i32 = 0x0201;
-const WM_LBUTTONUP: i32 = 0x0202;
-const WM_KEYDOWN: i32 = 0x0100;
-const WM_SYSKEYDOWN: i32 = 0x0104;
-
-/// Hotkey chords recognised by the global hotkey registrar.
-///
-/// Modifiers are **flags**, not virtual-key codes: the VK values (0x10, 0x11,
-/// 0x12, 0x5B) overlap bitwise, so OR-ing them together would make Ctrl and
-/// Shift indistinguishable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HotkeyChord {
-    pub modifiers: u32,
-    pub vk: u32,
-}
-
 pub const MOD_SHIFT: u32 = 1 << 0;
 pub const MOD_CONTROL: u32 = 1 << 1;
 pub const MOD_MENU: u32 = 1 << 2;
 pub const MOD_WIN: u32 = 1 << 3;
 
 pub const VK_LBUTTON: u32 = 0x01;
-pub const VK_SHIFT: u32 = 0x10;
-pub const VK_CONTROL: u32 = 0x11;
-pub const VK_MENU: u32 = 0x12;
-pub const VK_LWIN: u32 = 0x5B;
 
 /// Set when the configured hotkey fires, so the main loop can act on it.
 static HOTKEY_FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -212,15 +191,6 @@ pub fn set_hotkey(chord: Option<(u32, u32)>) {
             UnregisterHotKey(std::ptr::null_mut(), 1);
         }
     });
-}
-
-#[repr(C)]
-struct MSLLHOOKSTRUCT {
-    pt: POINT,
-    mouse_data: DWORD,
-    flags: DWORD,
-    time: DWORD,
-    dw_extra_info: usize,
 }
 
 /// Window classes that are text inputs in their own right.
@@ -465,33 +435,6 @@ extern "system" {
     fn DeleteObject(ho: *mut c_void) -> BOOL;
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct GUID {
-    data1: u32,
-    data2: u16,
-    data3: u16,
-    data4: [u8; 8],
-}
-
-#[link(name = "ole32")]
-extern "system" {
-    fn CoCreateInstance(
-        rclsid: *const GUID,
-        pUnkOuter: *mut c_void,
-        dwClsContext: u32,
-        riid: *const GUID,
-        ppv: *mut *mut c_void,
-    ) -> i32;
-}
-
-const CLSID_CUIAutomation: GUID = GUID {
-    data1: 0xff48dba4,
-    data2: 0x60ef,
-    data3: 0x4201,
-    data4: [0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e],
-};
-
 /// Is the pointer showing the hand cursor (a link or button in browsers,
 /// Electron apps and many modern programs)? Reading the cursor shape is a
 /// cheap local call, unlike accessibility queries, which also make browsers
@@ -654,6 +597,7 @@ pub struct TextFocus {
 }
 
 #[cfg(feature = "gui")]
+#[cfg(all(feature = "gui", not(test)))]
 pub fn focused_text_context() -> Option<TextFocus> {
     use windows::Win32::{
         System::{
@@ -704,6 +648,7 @@ pub fn focused_text_context() -> Option<TextFocus> {
 }
 
 #[cfg(feature = "gui")]
+#[cfg(all(feature = "gui", not(test)))]
 pub fn can_erase_before_caret(expected: &str) -> bool {
     use windows::Win32::{
         System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
@@ -966,11 +911,6 @@ const WS_EX_TOPMOST: isize = 0x0000_0008;
 const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
 const WS_EX_NOACTIVATE: isize = 0x0800_0000;
 
-/// `WM_MOUSEACTIVATE` / `MA_NOACTIVATE`: refuse activation but still deliver the
-/// click, which is what an on-screen keyboard needs.
-const WM_MOUSEACTIVATE: u32 = 0x0021;
-const MA_NOACTIVATE: isize = 3;
-
 const SW_HIDE: i32 = 0;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const SWP_NOSIZE: u32 = 0x0001;
@@ -993,7 +933,6 @@ extern "system" {
     ) -> BOOL;
     fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: BOOL) -> BOOL;
     fn GetAncestor(hwnd: HWND, flags: u32) -> HWND;
-    fn IsZoomed(hwnd: HWND) -> BOOL;
 }
 
 const SWP_NOZORDER: u32 = 0x0004;
@@ -1710,9 +1649,6 @@ pub fn request_input_language(arabic: bool, target: usize) -> bool {
     unsafe { PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, hkl as LPARAM) != 0 }
 }
 
-/// The child control that had keyboard focus, so it can be restored exactly.
-static FOREGROUND_FOCUS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 #[link(name = "user32")]
 extern "system" {
     fn IsWindow(hwnd: HWND) -> BOOL;
@@ -1825,7 +1761,6 @@ extern "system" {
 const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
 const MONITOR_DEFAULTTONEAREST: DWORD = 2;
 const HKEY_CURRENT_USER: HKEY = 0x8000_0001 as HKEY;
-const HKEY_LOCAL_MACHINE: HKEY = 0x8000_0002 as HKEY;
 const KEY_WRITE: DWORD = 0x20006;
 const REG_SZ: DWORD = 1;
 const REG_DWORD: DWORD = 4;
@@ -2430,11 +2365,6 @@ pub fn is_elevated() -> bool {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentProcess() -> HANDLE;
-        fn SetProcessWorkingSetSize(
-            hProcess: HANDLE,
-            dwMinimumWorkingSetSize: usize,
-            dwMaximumWorkingSetSize: usize,
-        ) -> BOOL;
     }
 
     const TOKEN_QUERY: DWORD = 0x0008;

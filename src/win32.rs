@@ -7,7 +7,7 @@
 //! family loaded dynamically by name (1.4 -> 1.3 -> 9.1.0), matching the probe
 //! order of the original `XInput.Instance` getter.
 
-#![allow(non_snake_case, non_camel_case_types, dead_code)]
+#![allow(non_snake_case, non_camel_case_types)]
 
 use std::mem::size_of;
 use std::sync::{Arc, Mutex, Once};
@@ -57,13 +57,11 @@ pub const MOUSEEVENTF_WHEEL: u32 = 0x0800;
 pub const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
 pub const XBUTTON1: u32 = 0x0001;
 pub const XBUTTON2: u32 = 0x0002;
-pub const WHEEL_DELTA: i32 = 120;
 
 // Keyboard event flags
 pub const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
 pub const KEYEVENTF_KEYUP: u32 = 0x0002;
 pub const KEYEVENTF_UNICODE: u32 = 0x0004;
-pub const KEYEVENTF_SCANCODE: u32 = 0x0008;
 pub const MAPVK_VK_TO_VSC: u32 = 0;
 
 #[repr(C)]
@@ -124,7 +122,9 @@ pub struct POINT {
 extern "system" {
     pub fn SendInput(nInputs: u32, pInputs: *const INPUT, cbSize: i32) -> u32;
     pub fn MapVirtualKeyW(uCode: u32, uMapType: u32) -> u32;
+    #[cfg(any(feature = "gui", test))]
     pub fn MapVirtualKeyExW(uCode: u32, uMapType: u32, dwhkl: usize) -> u32;
+    #[cfg(any(feature = "gui", test))]
     pub fn ToUnicodeEx(
         wVirtKey: u32,
         wScanCode: u32,
@@ -134,7 +134,9 @@ extern "system" {
         wFlags: u32,
         dwhkl: usize,
     ) -> i32;
+    #[cfg(test)]
     pub fn GetKeyboardLayout(idThread: u32) -> usize;
+    #[cfg(all(feature = "gui", not(test)))]
     pub fn GetAsyncKeyState(nVirtKey: i32) -> i16;
     pub fn SystemParametersInfoW(
         uiAction: u32,
@@ -146,10 +148,12 @@ extern "system" {
     pub fn SetCursorPos(x: i32, y: i32) -> i32;
 }
 
+#[cfg(any(feature = "gui", test))]
 pub const MAPVK_VSC_TO_VK_EX: u32 = 3;
 
 /// Query the character produced by a scan code under a specific Windows keyboard layout (HKL).
 /// `shift`: whether Shift is held.
+#[cfg(any(feature = "gui", test))]
 pub fn scancode_to_char(scan: u32, shift: bool, hkl: usize) -> Option<char> {
     unsafe {
         let vk = MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, hkl);
@@ -198,7 +202,6 @@ pub fn set_cursor_pos(x: i32, y: i32) -> bool {
 
 #[link(name = "kernel32")]
 extern "system" {
-    fn GetModuleHandleA(lpModuleName: *const u8) -> *mut std::ffi::c_void;
     fn GetProcAddress(
         hModule: *mut std::ffi::c_void,
         lpProcName: *const u8,
@@ -390,6 +393,7 @@ pub fn send_inputs(inputs: &[INPUT]) -> u32 {
 ///
 /// A blocked foreground window makes every call fail; logging each one would
 /// write to disk on the input thread ~125 times a second and churn the log.
+#[cfg(not(test))]
 fn log_send_input_failure(count: usize, err: u32) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST_LOG_MS: AtomicU64 = AtomicU64::new(0);
@@ -423,6 +427,7 @@ pub fn map_vk_to_scancode(vk: u16) -> u16 {
     }
 }
 
+#[cfg(all(feature = "gui", not(test)))]
 pub fn async_key_down(vk: i32) -> bool {
     unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 }
 }

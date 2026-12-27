@@ -11,7 +11,7 @@
 //! - Drag-Lock toggling
 //! - Dual-Stick Split Keyboard mode notifications
 
-#![allow(non_snake_case, non_camel_case_types, dead_code)]
+#![allow(non_snake_case, non_camel_case_types)]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,7 +25,6 @@ type HBRUSH = *mut c_void;
 type HPEN = *mut c_void;
 type HRGN = *mut c_void;
 type HBITMAP = *mut c_void;
-type HINSTANCE = *mut c_void;
 type HRESULT = i32;
 type WPARAM = usize;
 type LPARAM = isize;
@@ -45,18 +44,14 @@ const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 
 const LWA_ALPHA: u32 = 0x0000_0002;
-const SWP_NOSIZE: u32 = 0x0001;
-const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_SHOWWINDOW: u32 = 0x0040;
 const HWND_TOPMOST: HWND = -1isize as HWND;
 
 const SW_HIDE: i32 = 0;
-const SW_SHOWNOACTIVATE: i32 = 4;
 
 const DT_LEFT: u32 = 0x0000_0000;
 const DT_CENTER: u32 = 0x0000_0001;
-const DT_RIGHT: u32 = 0x0000_0002;
 const DT_VCENTER: u32 = 0x0000_0004;
 const DT_SINGLELINE: u32 = 0x0000_0020;
 const DT_NOPREFIX: u32 = 0x0000_0800;

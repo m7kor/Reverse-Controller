@@ -164,12 +164,6 @@ pub fn is_fullscreen() -> bool {
             }
         }
 
-        // Check window title: Reverse Controller's own windows (Settings, etc.) are never fullscreen games
-        #[link(name = "user32")]
-        extern "system" {
-            fn GetWindowTextW(hWnd: HWND, lpString: *mut u16, nMaxCount: i32) -> i32;
-        }
-
         // Known Windows system, shell, and Settings processes are never fullscreen games
         if let Some(exe) = foreground_process_name() {
             let exe_lower = exe.to_lowercase();
