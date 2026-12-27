@@ -33,4 +33,4 @@ jobs:
         with:
           subject-path: |
             dist/*.zip
-            dist/*.exe
+            dist/**/*.exe
