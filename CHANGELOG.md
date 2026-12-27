@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [2.0.8] — 2026-12-28
+
+### Internal Refactoring (Zero Behavior Change)
+- **Win32 Wrapper Consolidation (`src/win32.rs`)**: Consolidated 8 duplicated manual Win32 `extern "system"` declarations into shared wrapper functions (one function per commit, zero test files modified):
+  - `win32::close_handle` (`CloseHandle`) — removed 5 duplicates in `src/platform.rs`.
+  - `win32::post_message` (`PostMessageW`) — unified across `altsnap.rs`, `altsnap/actions.rs`, `install.rs`, `osd.rs`, `platform.rs`, `snap_overlay.rs`, `tray.rs`, and `vkeyboard/mod.rs` (also dropped unused `type WPARAM` in `altsnap.rs`).
+  - `win32::set_foreground_window` (`SetForegroundWindow`) — unified across `altsnap.rs`, `platform.rs`, `tray.rs`, and `engine/window.rs`.
+  - `win32::get_window_thread_process_id` (`GetWindowThreadProcessId`) — unified across `altsnap.rs`, `file_security.rs`, `install.rs`, `platform.rs`, and `platform/overlay.rs`.
+  - `win32::is_window` (`IsWindow`) — reused across `altsnap.rs`, `altsnap/actions.rs`, `install.rs`, and `platform.rs`.
+  - `win32::get_current_process` (`GetCurrentProcess`) — unified across `file_security.rs` and `platform.rs`.
+  - `win32::open_process` (`OpenProcess`) — unified across `file_security.rs`, `install.rs`, and `platform.rs`.
+  - `win32::get_window_rect` (`GetWindowRect`) — unified across `altsnap.rs`, `altsnap/actions.rs`, `platform.rs`, and `engine/window.rs` (keeping `#[cfg(test)] fn GetWindowRect` in `altsnap.rs` so test files remained untouched).
+- **Verification**: Every commit passed `cargo clippy --all-targets -- -D warnings` and `cargo test -- --test-threads=1` (`506 passed; 0 failed; 11 ignored`), plus `cargo fmt --all -- --check`.
+
 ## [2.0.7] — 2026-12-28
 
 ### Typing & Auto-Switch Improvements
