@@ -762,10 +762,11 @@ impl Engine {
             );
             // A window that is already wider or taller than the screen has
             // no inside to line up from; leave that axis alone.
-            if vis_w < wa_w - snap_dist * 3 {
+            let margin = snap_dist.saturating_mul(3);
+            if vis_w < wa_w.saturating_sub(margin) {
                 display_x = mx.round() as i32 - border_left;
             }
-            if vis_h < wa_h - snap_dist * 3 {
+            if vis_h < wa_h.saturating_sub(margin) {
                 display_y = my.round() as i32 - border_top;
             }
         } else {

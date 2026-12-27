@@ -691,10 +691,19 @@ impl Config {
         if self.controller.controller_index > 3 {
             return Err("controller.controller_index must be between 0 and 3".into());
         }
+        if self.controller.trigger_threshold == 0 {
+            return Err("controller.trigger_threshold must be between 1 and 255".into());
+        }
         if self.controller.left_stick_dead_zone > 32767
             || self.controller.right_stick_dead_zone > 32767
         {
             return Err("controller dead zones must be between 0 and 32767".into());
+        }
+        if !(0..=200).contains(&self.altsnap.snap_distance) {
+            return Err("altsnap.snap_distance must be between 0 and 200".into());
+        }
+        if !(1..=100).contains(&self.altsnap.transparency_step) {
+            return Err("altsnap.transparency_step must be between 1 and 100".into());
         }
         if let Some(bad) = self
             .custom_pad_layouts
@@ -1130,6 +1139,31 @@ mod tests {
             gui_language_is_arabic("auto"),
             crate::win32::user_ui_primary_language() == 0x01
         );
+    }
+
+    #[test]
+    fn configuration_validates_altsnap_and_trigger_bounds() {
+        let mut cfg = Config::default();
+        cfg.altsnap.snap_distance = i32::MAX;
+        assert!(cfg.validate().unwrap_err().contains("snap_distance"));
+        cfg.altsnap.snap_distance = -1;
+        assert!(cfg.validate().unwrap_err().contains("snap_distance"));
+        cfg.altsnap.snap_distance = 201;
+        assert!(cfg.validate().unwrap_err().contains("snap_distance"));
+        cfg.altsnap.snap_distance = 200;
+        assert!(cfg.validate().is_ok());
+
+        cfg.altsnap.transparency_step = 0;
+        assert!(cfg.validate().unwrap_err().contains("transparency_step"));
+        cfg.altsnap.transparency_step = 101;
+        assert!(cfg.validate().unwrap_err().contains("transparency_step"));
+        cfg.altsnap.transparency_step = 1;
+        assert!(cfg.validate().is_ok());
+
+        cfg.controller.trigger_threshold = 0;
+        assert!(cfg.validate().unwrap_err().contains("trigger_threshold"));
+        cfg.controller.trigger_threshold = 1;
+        assert!(cfg.validate().is_ok());
     }
 
     #[test]

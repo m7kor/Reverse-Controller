@@ -337,10 +337,10 @@ pub fn update_config(cfg: &crate::config::AltSnapSettings) {
         _ => 0x12,
     };
     ALTSNAP_MODIFIER_VK.store(vk, Ordering::Relaxed);
-    ALTSNAP_SNAP_DIST.store(cfg.snap_distance, Ordering::Relaxed);
+    ALTSNAP_SNAP_DIST.store(cfg.snap_distance.clamp(0, 200), Ordering::Relaxed);
     ALTSNAP_SNAP_EDGES.store(cfg.snap_to_edges, Ordering::Relaxed);
     ALTSNAP_AUTO_MAXIMIZE.store(cfg.auto_maximize, Ordering::Relaxed);
-    ALTSNAP_TRANSPARENCY_STEP.store(cfg.transparency_step, Ordering::Relaxed);
+    ALTSNAP_TRANSPARENCY_STEP.store(cfg.transparency_step.clamp(1, 100), Ordering::Relaxed);
 }
 
 pub fn set_desktop_active(active: bool) {
@@ -1959,7 +1959,8 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                                 let vis_h = height - borders.1 - borders.3;
 
                                 // Prevent horizontal edge trap: only snap if window fits with room to spare
-                                if vis_w < work_area.2 - snap_dist * 3 {
+                                let margin = snap_dist.saturating_mul(3);
+                                if vis_w < work_area.2.saturating_sub(margin) {
                                     if (vis_x - wa_x).abs() <= snap_dist {
                                         outer_x = wa_x - borders.0;
                                     } else if (vis_x + vis_w - wa_right).abs() <= snap_dist {
@@ -1969,8 +1970,10 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
 
                                 // Prevent vertical edge trap: only snap if window fits and not in unmaximize grace zone
                                 let in_unmaximize_grace =
-                                    *unmaximized && (pt.y - start_cursor.1).abs() < snap_dist * 3;
-                                if !in_unmaximize_grace && vis_h < work_area.3 - snap_dist * 3 {
+                                    *unmaximized && (pt.y - start_cursor.1).abs() < margin;
+                                if !in_unmaximize_grace
+                                    && vis_h < work_area.3.saturating_sub(margin)
+                                {
                                     if (vis_y - wa_y).abs() <= snap_dist {
                                         outer_y = wa_y - borders.1;
                                     } else if (vis_y + vis_h - wa_bottom).abs() <= snap_dist {
@@ -2117,7 +2120,7 @@ unsafe extern "system" fn altsnap_mouse_proc(code: i32, wparam: usize, lparam: i
                     let corner = snap_dist;
 
                     let total_moved = (pt.x - start_cursor.0).abs() + (pt.y - start_cursor.1).abs();
-                    if !(unmaximized && total_moved < snap_dist * 2) {
+                    if !(unmaximized && total_moved < snap_dist.saturating_mul(2)) {
                         if pt.y <= wa_y {
                             ShowWindowAsync(hwnd as HWND, SW_MAXIMIZE);
                         } else if pt.x <= wa_x && pt.y <= wa_y + corner {
