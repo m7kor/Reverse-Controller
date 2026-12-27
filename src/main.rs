@@ -1045,211 +1045,22 @@ fn main() {
     }
 
     // Publish the engine's real state for the separate settings process.
-    let status_engine = engine.clone();
-    let status_running = running.clone();
-    let status_path = runtime_status::path_for_config(&config_path);
-    let status_thread = std::thread::spawn(move || {
-        let mut publish_failed = false;
-        let mut last: Option<(runtime_status::RuntimeStatus, Instant)> = None;
-        while status_running.load(Ordering::Relaxed) {
-            let current = status_engine.lock().ok().map(|engine| {
-                (
-                    engine.runtime_status(),
-                    engine.config().gui_language.clone(),
-                )
-            });
-            if let Some((status, gui_language)) = current {
-                // Write when something changed, plus a heartbeat so readers can
-                // tell a running engine from a stale file.
-                if runtime_status::should_publish(last.as_ref(), &status) {
-                    match runtime_status::publish(&status_path, &status) {
-                        Ok(()) => publish_failed = false,
-                        Err(error) if !publish_failed => {
-                            eprintln!("[status] publish failed: {error}");
-                            publish_failed = true;
-                        }
-                        Err(_) => {}
-                    }
-                    last = Some((status.clone(), Instant::now()));
-                }
-                tray::refresh_status(
-                    &status,
-                    crate::config::gui_language_is_arabic(&gui_language),
-                );
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        let _ = std::fs::remove_file(status_path);
-    });
+    let status_thread =
+        spawn_status_publisher(engine.clone(), running.clone(), config_path.clone());
 
     // Auto-switch the active profile when a program listed in a profile's
-    // process rules takes focus. Polled rather than event-driven: it is a
-    // foreground-window check, and a slow poll costs nothing at this scale.
-    {
-        let sw_engine = engine.clone();
-        let sw_running = running.clone();
-        let _sw_path = config_path.clone();
-        std::thread::spawn(move || {
-            let dir = crate::config::profiles_dir();
-            // Our own windows (keyboard, settings) must not count as switching apps.
-            let own_exe = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-            let mut cached: Option<(String, Option<crate::profiles::ProfileEntry>, Instant)> = None;
-            while sw_running.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(900));
-                let enabled = sw_engine
-                    .lock()
-                    .map(|e| e.config().auto_profile_switch)
-                    .unwrap_or(false);
-                if !enabled {
-                    if let Ok(mut e) = sw_engine.lock() {
-                        e.clear_auto_profile();
-                    }
-                    continue;
-                }
-                let Some(exe) = crate::platform::foreground_process_name() else {
-                    continue;
-                };
-                if own_exe.as_deref() == Some(exe.as_str()) {
-                    continue;
-                }
-                // Re-read the profile folder when focus moves to another
-                // program, and every few seconds in case profiles were edited.
-                let stale = cached
-                    .as_ref()
-                    .is_none_or(|(e, _, at)| *e != exe || at.elapsed() > Duration::from_secs(10));
-                if stale {
-                    cached = Some((
-                        exe.clone(),
-                        crate::profiles::match_process(&dir, &exe),
-                        Instant::now(),
-                    ));
-                }
-                let Some((_, hit, _)) = &cached else { continue };
-                if let Some(h) = hit {
-                    let stem = h
-                        .path
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
-                    let already_active = sw_engine
-                        .lock()
-                        .map(|e| e.auto_profile() == Some(stem.as_str()))
-                        .unwrap_or(false);
-                    if already_active && !stale {
-                        continue;
-                    }
-                    match crate::profiles::load(&h.path) {
-                        Ok(p) => {
-                            if let Ok(mut e) = sw_engine.lock() {
-                                if e.auto_profile() == Some(stem.as_str())
-                                    && e.config().bindings == p.bindings
-                                {
-                                    continue;
-                                }
-                                println!("[main] auto-switch -> '{stem}' for {exe}");
-                                e.set_auto_profile(&stem, p.bindings);
-                                crate::osd::show_profile(&stem);
-                            }
-                        }
-                        Err(err) => eprintln!("[main] auto-switch to '{stem}' failed: {err}"),
-                    }
-                } else if let Ok(mut e) = sw_engine.lock() {
-                    if e.auto_profile().is_some() {
-                        e.clear_auto_profile();
-                        let name = if e.config().active_profile.is_empty() {
-                            crate::profiles::DEFAULT_NAME.to_string()
-                        } else {
-                            e.config().active_profile.clone()
-                        };
-                        println!("[main] auto-switch back to '{name}'");
-                        crate::osd::show_profile(&name);
-                    }
-                }
-            }
-        });
-    }
+    // process rules takes focus.
+    spawn_auto_profile_switcher(engine.clone(), running.clone());
 
     // Auto-reload config whenever config.json is modified (e.g. by Settings UI or profile switcher)
-    let watch_engine = engine.clone();
-    let watch_path = config_path.clone();
-    let watch_running = running.clone();
-    let watch_elevated = elevated;
-    let watch_is_diagnostic = demo_or_test;
-    std::thread::spawn(move || {
-        let mut last_mod = std::fs::metadata(&watch_path)
-            .and_then(|m| m.modified())
-            .ok();
-        // An unknown applied state forces the first reconciliation and retries
-        // failures even if the file itself never changes again.
-        let mut last_autostart: Option<bool> = None;
-        let mut attempted_autostart: Option<bool> = None;
-        let mut next_autostart_retry = Instant::now();
-        let mut previous_disk = Config::try_load(&watch_path).unwrap_or_default();
-        while watch_running.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(400));
-            if let Ok(m) = std::fs::metadata(&watch_path).and_then(|m| m.modified()) {
-                if Some(m) != last_mod {
-                    // Read and parse before taking the engine lock: the engine
-                    // is the 125 Hz input loop, and a redirected/slow %APPDATA%
-                    // must not stall it.
-                    match Config::try_load(&watch_path) {
-                        Ok(fresh) => {
-                            if let Ok(mut e) = watch_engine.lock() {
-                                e.apply_disk_config(fresh.clone(), &previous_disk);
-                                previous_disk = fresh;
-                                let hotkey = e.config().toggle_hotkey.clone();
-                                let osd_on = e.config().osd_enabled;
-                                let sfx = e.config().keyboard.mechanical_sfx;
-                                drop(e);
-                                if !watch_is_diagnostic {
-                                    platform::set_hotkey(crate::config::parse_hotkey(&hotkey));
-                                }
-                                osd::set_osd_enabled(osd_on);
-                                sound::set_sfx_enabled(sfx);
-                            }
-                            last_mod = Some(m);
-                            println!(
-                                "[main] reloaded updated config from {}",
-                                watch_path.display()
-                            );
-                        }
-                        Err(error) => eprintln!("[main] config reload deferred: {error}"),
-                    }
-                }
-            }
-            let desired = watch_engine.lock().ok().map(|e| e.config().autostart);
-            if let Some(desired) = desired.filter(|_| !watch_is_diagnostic && !elevated_wrong_user)
-            {
-                if attempted_autostart != Some(desired) {
-                    attempted_autostart = Some(desired);
-                    next_autostart_retry = Instant::now();
-                }
-                if last_autostart != Some(desired) && Instant::now() >= next_autostart_retry {
-                    let result = std::env::current_exe()
-                        .map_err(|error| error.to_string())
-                        .and_then(|exe| {
-                            platform::sync_autostart(
-                                desired,
-                                &exe.to_string_lossy(),
-                                watch_elevated,
-                            )
-                        });
-                    match result {
-                        Ok(()) => last_autostart = Some(desired),
-                        Err(error) => {
-                            platform::log_debug(&format!(
-                                "[main] autostart update deferred: {error}"
-                            ));
-                            next_autostart_retry = Instant::now() + Duration::from_secs(10);
-                        }
-                    }
-                }
-            }
-        }
-    });
+    spawn_config_watcher(
+        engine.clone(),
+        config_path.clone(),
+        running.clone(),
+        elevated,
+        demo_or_test,
+        elevated_wrong_user,
+    );
 
     // First run: open the tutorial so a new user learns the controller in a
     // minute instead of guessing.
@@ -1353,39 +1164,10 @@ fn main() {
     }
 
     // Write back only what changed at runtime (on/off, a profile chosen from
-    // the controller, the keyboard position). Everything else stays exactly as
-    // saved, so an auto-switched game profile or a scanned controller slot can
-    // never overwrite the user's settings.
+    // the controller, the keyboard position).
     if !elevated_wrong_user && !matches!(load_outcome, config::LoadOutcome::RecoveryDeferred { .. })
     {
-        if let Ok(e) = engine.lock() {
-            #[cfg(feature = "gui")]
-            let keyboard_position = vkeyboard::last_position();
-            #[cfg(not(feature = "gui"))]
-            let keyboard_position = None;
-            let changes = config::RuntimeChanges {
-                enabled: e.is_enabled(),
-                profile: e.changed_base_profile(),
-                keyboard_position,
-            };
-            let saved = if config_path.exists() {
-                Config::try_load(&config_path).map(|disk| changes.apply_to(disk))
-            } else {
-                Ok(changes.apply_to(e.config().clone()))
-            };
-            match saved {
-                Ok(cfg) => {
-                    if let Err(error) = cfg.save(&config_path) {
-                        platform::log_debug(&format!(
-                            "[main] saving settings on exit failed: {error}"
-                        ));
-                    }
-                }
-                Err(error) => {
-                    platform::log_debug(&format!("[main] settings left untouched on exit: {error}"))
-                }
-            }
-        }
+        save_runtime_changes_on_exit(&engine, &config_path);
     }
     platform::log_debug("[main] bye");
     println!("[main] bye");
@@ -1398,6 +1180,232 @@ fn main() {
     }
     set_timer_resolution(0);
     std::process::exit(0);
+}
+
+fn spawn_status_publisher(
+    status_engine: Arc<Mutex<Engine>>,
+    status_running: Arc<AtomicBool>,
+    config_path: std::path::PathBuf,
+) -> std::thread::JoinHandle<()> {
+    let status_path = runtime_status::path_for_config(&config_path);
+    std::thread::spawn(move || {
+        let mut publish_failed = false;
+        let mut last: Option<(runtime_status::RuntimeStatus, Instant)> = None;
+        while status_running.load(Ordering::Relaxed) {
+            let current = status_engine.lock().ok().map(|engine| {
+                (
+                    engine.runtime_status(),
+                    engine.config().gui_language.clone(),
+                )
+            });
+            if let Some((status, gui_language)) = current {
+                if runtime_status::should_publish(last.as_ref(), &status) {
+                    match runtime_status::publish(&status_path, &status) {
+                        Ok(()) => publish_failed = false,
+                        Err(error) if !publish_failed => {
+                            eprintln!("[status] publish failed: {error}");
+                            publish_failed = true;
+                        }
+                        Err(_) => {}
+                    }
+                    last = Some((status.clone(), Instant::now()));
+                }
+                tray::refresh_status(
+                    &status,
+                    crate::config::gui_language_is_arabic(&gui_language),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let _ = std::fs::remove_file(status_path);
+    })
+}
+
+fn spawn_auto_profile_switcher(sw_engine: Arc<Mutex<Engine>>, sw_running: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let dir = crate::config::profiles_dir();
+        let own_exe = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+        let mut cached: Option<(String, Option<crate::profiles::ProfileEntry>, Instant)> = None;
+        while sw_running.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(900));
+            let enabled = sw_engine
+                .lock()
+                .map(|e| e.config().auto_profile_switch)
+                .unwrap_or(false);
+            if !enabled {
+                if let Ok(mut e) = sw_engine.lock() {
+                    e.clear_auto_profile();
+                }
+                continue;
+            }
+            let Some(exe) = crate::platform::foreground_process_name() else {
+                continue;
+            };
+            if own_exe.as_deref() == Some(exe.as_str()) {
+                continue;
+            }
+            let stale = cached
+                .as_ref()
+                .is_none_or(|(e, _, at)| *e != exe || at.elapsed() > Duration::from_secs(10));
+            if stale {
+                cached = Some((
+                    exe.clone(),
+                    crate::profiles::match_process(&dir, &exe),
+                    Instant::now(),
+                ));
+            }
+            let Some((_, hit, _)) = &cached else { continue };
+            if let Some(h) = hit {
+                let stem = h
+                    .path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                let already_active = sw_engine
+                    .lock()
+                    .map(|e| e.auto_profile() == Some(stem.as_str()))
+                    .unwrap_or(false);
+                if already_active && !stale {
+                    continue;
+                }
+                match crate::profiles::load(&h.path) {
+                    Ok(p) => {
+                        if let Ok(mut e) = sw_engine.lock() {
+                            if e.auto_profile() == Some(stem.as_str())
+                                && e.config().bindings == p.bindings
+                            {
+                                continue;
+                            }
+                            println!("[main] auto-switch -> '{stem}' for {exe}");
+                            e.set_auto_profile(&stem, p.bindings);
+                            crate::osd::show_profile(&stem);
+                        }
+                    }
+                    Err(err) => eprintln!("[main] auto-switch to '{stem}' failed: {err}"),
+                }
+            } else if let Ok(mut e) = sw_engine.lock() {
+                if e.auto_profile().is_some() {
+                    e.clear_auto_profile();
+                    let name = if e.config().active_profile.is_empty() {
+                        crate::profiles::DEFAULT_NAME.to_string()
+                    } else {
+                        e.config().active_profile.clone()
+                    };
+                    println!("[main] auto-switch back to '{name}'");
+                    crate::osd::show_profile(&name);
+                }
+            }
+        }
+    });
+}
+
+fn spawn_config_watcher(
+    watch_engine: Arc<Mutex<Engine>>,
+    watch_path: std::path::PathBuf,
+    watch_running: Arc<AtomicBool>,
+    watch_elevated: bool,
+    watch_is_diagnostic: bool,
+    elevated_wrong_user: bool,
+) {
+    std::thread::spawn(move || {
+        let mut last_mod = std::fs::metadata(&watch_path)
+            .and_then(|m| m.modified())
+            .ok();
+        let mut last_autostart: Option<bool> = None;
+        let mut attempted_autostart: Option<bool> = None;
+        let mut next_autostart_retry = Instant::now();
+        let mut previous_disk = Config::try_load(&watch_path).unwrap_or_default();
+        while watch_running.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(400));
+            if let Ok(m) = std::fs::metadata(&watch_path).and_then(|m| m.modified()) {
+                if Some(m) != last_mod {
+                    match Config::try_load(&watch_path) {
+                        Ok(fresh) => {
+                            if let Ok(mut e) = watch_engine.lock() {
+                                e.apply_disk_config(fresh.clone(), &previous_disk);
+                                previous_disk = fresh;
+                                let hotkey = e.config().toggle_hotkey.clone();
+                                let osd_on = e.config().osd_enabled;
+                                let sfx = e.config().keyboard.mechanical_sfx;
+                                drop(e);
+                                if !watch_is_diagnostic {
+                                    platform::set_hotkey(crate::config::parse_hotkey(&hotkey));
+                                }
+                                osd::set_osd_enabled(osd_on);
+                                sound::set_sfx_enabled(sfx);
+                            }
+                            last_mod = Some(m);
+                            println!(
+                                "[main] reloaded updated config from {}",
+                                watch_path.display()
+                            );
+                        }
+                        Err(error) => eprintln!("[main] config reload deferred: {error}"),
+                    }
+                }
+            }
+            let desired = watch_engine.lock().ok().map(|e| e.config().autostart);
+            if let Some(desired) = desired.filter(|_| !watch_is_diagnostic && !elevated_wrong_user)
+            {
+                if attempted_autostart != Some(desired) {
+                    attempted_autostart = Some(desired);
+                    next_autostart_retry = Instant::now();
+                }
+                if last_autostart != Some(desired) && Instant::now() >= next_autostart_retry {
+                    let result = std::env::current_exe()
+                        .map_err(|error| error.to_string())
+                        .and_then(|exe| {
+                            platform::sync_autostart(
+                                desired,
+                                &exe.to_string_lossy(),
+                                watch_elevated,
+                            )
+                        });
+                    match result {
+                        Ok(()) => last_autostart = Some(desired),
+                        Err(error) => {
+                            platform::log_debug(&format!(
+                                "[main] autostart update deferred: {error}"
+                            ));
+                            next_autostart_retry = Instant::now() + Duration::from_secs(10);
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn save_runtime_changes_on_exit(engine: &Arc<Mutex<Engine>>, config_path: &std::path::Path) {
+    if let Ok(e) = engine.lock() {
+        #[cfg(feature = "gui")]
+        let keyboard_position = vkeyboard::last_position();
+        #[cfg(not(feature = "gui"))]
+        let keyboard_position = None;
+        let changes = config::RuntimeChanges {
+            enabled: e.is_enabled(),
+            profile: e.changed_base_profile(),
+            keyboard_position,
+        };
+        let saved = if config_path.exists() {
+            Config::try_load(config_path).map(|disk| changes.apply_to(disk))
+        } else {
+            Ok(changes.apply_to(e.config().clone()))
+        };
+        match saved {
+            Ok(cfg) => {
+                if let Err(error) = cfg.save(config_path) {
+                    platform::log_debug(&format!("[main] saving settings on exit failed: {error}"));
+                }
+            }
+            Err(error) => {
+                platform::log_debug(&format!("[main] settings left untouched on exit: {error}"))
+            }
+        }
+    }
 }
 
 /// A monotonically increasing seconds counter for repeater/mouse timing.
